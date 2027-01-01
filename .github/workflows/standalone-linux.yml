@@ -26,10 +26,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
       - name: Build the standalone package and check the synthetic launcher
         run: |
           rustup toolchain install --no-self-update
-          Scripts/build-standalone-linux.sh built
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked -j 4
+          npm install --global pnpm@10.33.0
+          WITH_WEB=1 Scripts/build-standalone-linux.sh built
           python3 Scripts/fixtures/standalone-linux/compare.py built/bin
       - name: Prepare a hosted x64 runner with KVM
         env:
@@ -52,7 +59,10 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64"
           Tools/LakesideDemo/build-android.sh "$RUNNER_TEMP/lakeside"
           cp "$RUNNER_TEMP/lakeside/LakesideDemo.apk" built/app.apk
-          python3 Scripts/fixtures/standalone-linux/compare.py built/bin --hosted-apk built/app.apk
+          chromedriver --port=48642 > /dev/null 2>&1 &
+          driver=$!
+          trap 'kill "$driver" || true' EXIT
+          python3 -B Scripts/fixtures/standalone-linux/compare.py built/bin --hosted-apk built/app.apk
       - name: Pack only programs, fixtures and the sample app
         if: github.event_name == 'workflow_dispatch'
         run: |
@@ -97,4 +107,12 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $guest = '-d', $env:DISTRO, '--cd', '/opt/standalone', '--exec'
           wsl @guest bash Scripts/fixtures/fleet-windows-wsl/sdk.sh
-          wsl @guest bash -ec 'test -c /dev/kvm && ANDROID_HOME=$HOME/android-sdk GITHUB_ACTIONS=true python3 Scripts/fixtures/standalone-linux/compare.py built/bin --hosted-apk built/app.apk'
+          $binary = Join-Path $env:CHROMEWEBDRIVER 'chromedriver.exe'
+          $driver = Start-Process -FilePath $binary -ArgumentList '--port=48642' -PassThru -NoNewWindow
+          try {
+            Start-Sleep -Seconds 1
+            if ($driver.HasExited) { throw 'ChromeDriver did not start on Windows.' }
+            wsl @guest bash -ec 'test -c /dev/kvm && ANDROID_HOME=$HOME/android-sdk GITHUB_ACTIONS=true WINDOWS_BROWSER=1 python3 -B Scripts/fixtures/standalone-linux/compare.py built/bin --hosted-apk built/app.apk'
+          } finally {
+            if (-not $driver.HasExited) { $driver.Kill() }
+          }

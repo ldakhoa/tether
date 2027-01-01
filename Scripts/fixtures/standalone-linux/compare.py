@@ -18,6 +18,8 @@ def check(folder, binaries, apk):
     program = str(binaries / "tether")
     args = [program, "serve", "--no-web", "--state-dir", str(folder / "state"), "--json"]
     if apk:
+        args.remove("--no-web")
+        args.extend(["--web-port", "48632"])
         env["ANDROID_HOME"] = os.environ["ANDROID_HOME"]
         args.extend(["--android-only", "--boot-avd", "left=small-phone@android-35",
                      "--allow", "install_app"])
@@ -49,12 +51,36 @@ def check(folder, binaries, apk):
         raise TimeoutError(kind)
 
     def checkout(target):
-        call("install", str(apk), "--device", target)
         call("launch", "com.example.lakeside", "--device", target, "--restart", "--",
              "-LakesideSignedIn", "YES", "-LakesideScenario", "success")
-        call("wait-for", "--id", "reserve", "--within", "30", "--device", target)
-        assert "reserve" in call("elements", "--device", target)
+        call("wait-for", "Reserve", "--within", "30", "--device", target)
+        assert "Reserve" in call("elements", "--device", target)
         call("flow", "run", str(ROOT / "Tools/LakesideDemo/checkout.yaml"), "--device", target)
+
+    def compare_android(left, right):
+        flow = str(ROOT / "Tools/LakesideDemo/checkout.yaml")
+        pair = ["flow", "run", flow, "--each-device", "--exact-devices", "--device", left,
+                "--device", right, "--json"]
+
+        def listing(device, scenario):
+            call("launch", "com.example.lakeside", "--device", device, "--restart", "--",
+                 "-LakesideSignedIn", "YES", "-LakesideScenario", scenario)
+            call("wait-for", "Reserve", "--within", "30", "--device", device)
+
+        for scenario in ["success", "reject"]:
+            listing(left, "success")
+            listing(right, scenario)
+            run = json.loads(call(*pair, expected=int(scenario == "reject")))
+            assert run["flows"][0]["status"] == "passed"
+            if scenario == "success":
+                assert run["flows"][1]["status"] == "passed" and not run["divergences"]
+                continue
+            failed = run["flows"][1]
+            assert failed["status"] == "failed" and run["divergences"][0]["step"] == 3
+            evidence = folder / failed["artifacts"] / "failure.json"
+            listing(right, "success")
+            call("flow", "run", flow, "--device", right, "--after-reset", "--rerun-failed", str(evidence))
+            assert "View trip" in call("elements", "--device", left)
 
     def compare():
         flow = folder / "login.yaml"
@@ -84,22 +110,34 @@ def check(folder, binaries, apk):
 
     previous = None
     for attempt in range(2 if apk else 1):
+        if apk and attempt:
+            args.extend(["--boot-avd", "right=small-phone@android-35"])
         with subprocess.Popen(args, env=env, cwd=folder, stdout=subprocess.PIPE, bufsize=0) as host:
             try:
+                if apk:
+                    page = event(host, "browser")
                 event(host, "ready")
                 assert socket.stat().st_mode & 0o077 == 0
                 if apk:
-                    message = event(host, "android")
-                    assert message["state"] == "booted" and message["slot"] == "left"
-                    target = message["device"]
+                    messages = [event(host, "android") for _ in range(1 + attempt)]
+                    assert all(m["state"] == "booted" for m in messages)
+                    slots = {m["slot"]: m["device"] for m in messages}
+                    target = slots["left"]
                     assert target != previous
-                    checkout(target)
-                    if previous:
-                        assert previous not in call("devices")
                     if not attempt:
+                        from browser import check_page
+                        check_page(page, target, apk)
+                        checkout(target)  # Installed by the paired browser.
                         previous = target
-                        host.kill()  # Only the disposable host we started. Exercise marker recovery.
+                        host.kill()  # Only this test's host. Exercise marker recovery.
                     else:
+                        assert previous not in call("devices")
+                        other = slots["right"]
+                        assert other != target
+                        for device in [target, other]:
+                            call("install", str(apk), "--device", device)
+                        compare_android(target, other)
+                        call("shutdown", other)
                         call("shutdown", target)
                 else:
                     compare()
