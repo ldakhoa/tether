@@ -117,6 +117,12 @@ def watch(program, app, options):
         print(f"Installing Swift {version} and Tether's SwiftUI compiler", file=sys.stderr)
         subprocess.run([str(folder / "setup-linux.sh")], check=True, stdin=subprocess.DEVNULL,
                        stdout=sys.stderr, env=env)
+        # Swift's own download of its WebAssembly SDK sometimes crashes, and then works the next time.
+        tools = [sys.executable, "-E", "-s", "-c", "import build; build.check_tools()"]
+        for last in (False, False, True):
+            if not subprocess.run(tools, cwd=folder, check=last, stdin=subprocess.DEVNULL,
+                                  stdout=sys.stderr, env=env).returncode:
+                break
         ready.touch()
     command = [sys.executable, "-E", "-s", str(folder / "build.py"), "watch", str(app),
                "--tether", str(program), *options]

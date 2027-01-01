@@ -229,9 +229,11 @@ class CodexPreviewTests(unittest.TestCase):
         folder.mkdir(parents=True)
         (folder / "build.py").write_bytes((package.HERE / "swiftui/build.py").read_bytes())
         answers = {"rev-parse": setup.REVISION, "status": ""}
+        crashes = [0, 1]  # The first download of the SDK fails.
 
         def run(args, **_):
-            return Mock(stdout=answers.get(args[1], "") if args[0] == "git" else None)
+            return Mock(stdout=answers.get(args[1], "") if args[0] == "git" else None,
+                        returncode=crashes.pop() if "-c" in args else 0)
 
         with patch.dict(os.environ, NODE_OPTIONS="--require app.js", PYTHONPATH="app"), \
                 patch.object(setup.subprocess, "run", side_effect=run) as ran, \
@@ -240,6 +242,7 @@ class CodexPreviewTests(unittest.TestCase):
                 setup.watch(program, Path("/app"), ["--runner-port", "4101", "--browser"])
             installs = [call for call in ran.call_args_list if call.args[0] == [str(folder / "setup-linux.sh")]]
             self.assertEqual(len(installs), 1)
+            self.assertEqual(crashes, [])
             _, command, env = execve.call_args.args
             self.assertEqual(command[3:], [str(folder / "build.py"), "watch", "/app", "--tether", str(program),
                                            "--runner-port", "4101", "--browser"])

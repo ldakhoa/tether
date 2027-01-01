@@ -69,9 +69,9 @@ build=$(python3 -I -c 'import json, sys, urllib.request as u
 print(json.load(u.urlopen(f"http://127.0.0.1:{sys.argv[1]}/changes", timeout=30))["build"])' "$port")
 ```
 
-If the source does not compile, fix the Swift files and run the command again. If the compiler
-cannot be installed, or the command stops for a reason that is not in the app's source, tell the
-user why and [use the built-in compiler](references/built-in-compiler.md). Say that each edit then
+If the source does not compile, fix the Swift files and run the command again. If it stops
+for another reason, such as a failed download, run it once more with the same cache: it goes on from
+what is already there. If the compiler still cannot be installed or started, tell the user why and [use the built-in compiler](references/built-in-compiler.md). Say that each edit then
 needs a new build and starts the app again. Never work around a blocked host.
 
 ## Choose the viewer address
