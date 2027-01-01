@@ -242,13 +242,16 @@ func recordTestFlow(
         try await fixture.expectCleanup()
     }
 
-    @Test(arguments: [true, false]) func losingTheHoldDiscardsBothActiveAndFinishedMovies(stopped: Bool) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func losingTheHoldDiscardsBothActiveAndFinishedMovies(stopped: Bool) async throws {
         let fixture = try await Fixture()
         let (device, owner, videos) = (fixture.device, fixture.owner, fixture.videos)
         try await fixture.start()
         if stopped { _ = await videos.handle(device: device, owner: owner, request: .stop) }
         #expect(await fixture.sessions.agentDone(device, agent: .agent(name: owner)))
         try await fixture.expectCleanup()
+        // The movie can disappear before the session finishes releasing the device.
+        #expect(await fixture.sessions.finishedCleanup(of: device))
         #expect(await fixture.sessions.claimAgent(device, owner: "second") == .granted)
         for current in [owner, "second"] {
             #expect(await videos.handle(device: device, owner: current, request: .read(offset: 0, limit: 8)) == .unavailable)
