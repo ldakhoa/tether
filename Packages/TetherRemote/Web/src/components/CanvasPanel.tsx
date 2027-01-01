@@ -33,6 +33,7 @@ import {
 } from '../ui/MacMenu.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import type { CanvasModel } from './canvasModel.ts';
+import { CompareDevices } from './CompareDevices.tsx';
 import { DevicePlaceholder } from './DevicePlaceholder.tsx';
 import { MediaInput, MediaNotice, useMediaImport } from './MediaImport.tsx';
 import { pageSessions, useSessionClock, useSessions, useTakingOver } from './Sessions.tsx';
@@ -203,6 +204,14 @@ export function CanvasPanel(props: CanvasPanelProps) {
     apply(zoomAbout(viewportRef.current, factor, point), false);
   }, [apply]);
 
+  const reveal = useCallback((id: string) => {
+      const index = membersRef.current.findIndex((member) => member.id === id);
+      const box = boxesRef.current[index];
+      if (!box) return;
+      const next = revealBox(viewportRef.current, box, viewSize());
+      if (!sameViewport(next, viewportRef.current)) apply(next, false);
+  }, [apply]);
+
   useImperativeHandle(handleRef, () => ({
     zoomIn: () => zoomBy(ZOOM_STEP),
     zoomOut: () => zoomBy(1 / ZOOM_STEP),
@@ -211,14 +220,8 @@ export function CanvasPanel(props: CanvasPanelProps) {
       const view = viewSize();
       apply(zoomTo(viewportRef.current, 1, { x: view.width / 2, y: view.height / 2 }), false);
     },
-    reveal: (id: string) => {
-      const index = membersRef.current.findIndex((member) => member.id === id);
-      const box = boxesRef.current[index];
-      if (!box) return;
-      const next = revealBox(viewportRef.current, box, viewSize());
-      if (!sameViewport(next, viewportRef.current)) apply(next, false);
-    },
-  }), [apply, fit, zoomBy]);
+    reveal,
+  }), [apply, fit, reveal, zoomBy]);
 
   // Shown first, and while following Zoom to Fit, every device is in view.
   const shownOnce = useRef(false);
@@ -582,6 +585,10 @@ export function CanvasPanel(props: CanvasPanelProps) {
         <div className="canvas-bar">
           <div className="capsule">
             <MacTooltip label="Add Device" side="top">{addMenu}</MacTooltip>
+            {connection && !connection.config?.fleetHub && <CompareDevices
+              devices={devices} members={members} link={connection} booting={props.bootingIds}
+              add={onAdd} boot={props.onBoot} inspect={id => { onSelect(id); reveal(id); }}
+            />}
           </div>
           <div className="canvas-bar-controls">{toolbar}</div>
           <div className="capsule">

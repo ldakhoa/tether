@@ -447,6 +447,18 @@ save the samples in recordings, flow steps or logs. A browser and host need prot
 
 ### The canvas
 
+**Compare Devices** on the directly paired canvas runs a short YAML flow on two chosen
+iPhone simulators or Android emulators. Add the pair, get control of both, then start the
+stopped devices. If only one boot fails, start that device again. Paste the
+[Lakeside example](../Tools/LakesideDemo/checkout.yaml) from the listing screen, or use
+up to 100 `tap`, `visible` and `absent` steps with an `id` or `label`. The host checks
+every step for both selections before input. The results show the first difference and
+each step's duration. **Inspect** reveals the device on the canvas. After a failed check,
+put just that device back on the starting screen and confirm the reset to run it again.
+Closing a running comparison stops it. Losing control ends that attempt.
+Keep the page open to keep the results. For the full YAML grammar, private failure files
+or JUnit output, use [the command line](flows.md).
+
 The Several Devices button in the title bar lays several devices side by side on one dotted
 surface, each live and controlled where it stands; a second click goes back to one device. Its
 context menu chooses between the canvas, which is what the button shows until you choose, and the
