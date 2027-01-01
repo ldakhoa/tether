@@ -2288,7 +2288,9 @@ if (process.env.TETHER_LIVE_FRAME) {
                             context.diagnostic('First Pulse iOS accessibility read in ' + sample.firstTreeMs + ' ms')
                         }
                         const send = (name, fields, timeout) => call(target.sessionId, name, fields, false, timeout)
-                        Object.assign(sample, await checkKeyboard(platform, send, check))
+                        Object.assign(sample, await checkKeyboard(platform, send, check, {
+                            onReadFailure: observation => { sample.failedTree = observation },
+                        }))
                         check()
                         sample.screenshotBytes = await send('screenshot')
                         check()
@@ -2309,6 +2311,7 @@ if (process.env.TETHER_LIVE_FRAME) {
                     platform, attempt, elapsedMs: Math.round(performance.now() - granted),
                     receivedFrame: Boolean(sample.width), verifiedTaps: sample.inputMs?.length,
                     verifiedKeyboard: sample.keyboard === 'verified', screenshot: Boolean(sample.screenshotBytes),
+                    failedTree: sample.failedTree,
                     endings: leaseEndings(daemon.errors.slice(hostOffset)),
                 }))
                 throw error
