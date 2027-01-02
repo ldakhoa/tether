@@ -73,8 +73,11 @@ BOOL TVPInsertWebText(UIView *responder, NSString *text, BOOL replace, NSString 
     NSDictionary *arguments = @{@"text": text, @"replace": @(replace), @"address": web.URL.absoluteString,
                                 @"focus": focus ?: @"", @"prepare": @(prepare),
                                 @"deadline": @(NSDate.date.timeIntervalSince1970 * 1000 + 1000)};
-    [web callAsyncJavaScript:TVPWebEdit arguments:arguments inFrame:nil
-              inContentWorld:[WKContentWorld worldWithName:@"dev.tether.typing"]
+    // Keep the isolated world alive between preparation and the edit. Looking it up
+    // by name alone can yield a fresh world with no record of the checked field.
+    static WKContentWorld *world;
+    if (!world) world = [WKContentWorld worldWithName:@"dev.tether.typing"];
+    [web callAsyncJavaScript:TVPWebEdit arguments:arguments inFrame:nil inContentWorld:world
            completionHandler:^(id result, NSError *error) {
         if (error || ![result isKindOfClass:NSString.class] ||
             ![@[@"changed", @"identical", @"unchanged", @"unavailable", @"refused", @"unsupported", @"ready"] containsObject:result]) {
