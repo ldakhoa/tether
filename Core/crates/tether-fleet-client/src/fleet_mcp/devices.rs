@@ -264,16 +264,18 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
     }
     add(
         "connect_device",
-        if access.live_grid && access.share_verified_flows {
+        if access.watch_private {
+            "Call get_testing_guide first. Holding one virtual device shares its unredacted screen only with the signed-in device token owner. Give that owner watchUrl privately before acting. Never enter secrets. Call disconnect_device when done."
+        } else if access.live_grid && access.share_verified_flows {
             "Call get_testing_guide first. Hold a virtual device. ALL signed-in teammates see its unredacted screen in Live Grid. Watch link viewers also see capture names and verified YAML including non-secret input. Give the user watchUrl before acting. Never enter secrets. Call disconnect_device when done."
         } else if access.live_grid {
             "Call get_testing_guide first. Hold a virtual device. ALL signed-in teammates see its unredacted screen in Live Grid. Give the user watchUrl before acting. Never enter secrets. Call disconnect_device when done."
         } else if access.share_verified_flows {
-            "Call get_testing_guide first. Hold one virtual device and share its unredacted screen, capture names and verified YAML including non-secret input. Give the user watchUrl before acting. Never enter secrets. Call disconnect_device when done."
+            "Call get_testing_guide first. Hold one virtual device. Signed-in teammates with the link see its unredacted screen, capture names and verified YAML including non-secret input. Give the user watchUrl before acting. Never enter secrets. Call disconnect_device when done."
         } else if access.share_live {
-            "Call get_testing_guide first. Hold one free virtual device and share its unredacted screen. Give the user watchUrl before acting. Call disconnect_device when done."
+            "Call get_testing_guide first. Hold one free virtual device and share its unredacted screen with signed-in teammates who have the link. Give the user watchUrl before acting. Call disconnect_device when done."
         } else {
-            "Call get_testing_guide first. Hold one free virtual device for this connection. Call disconnect_device when done."
+            "Call get_testing_guide first. Hold one free virtual device for this connection. Watch is off. Call disconnect_device when done."
         },
         connect_fields,
         &[],
@@ -572,6 +574,7 @@ pub(crate) struct Devices {
     /// system's trust.
     download_tls: Option<tokio_rustls::TlsConnector>,
     share_live: bool,
+    watch_private: bool,
     live_grid: bool,
     share_verified_flows: bool,
     state: Arc<Mutex<State>>,
@@ -1112,6 +1115,7 @@ impl Devices {
             private_downloads: access.private_downloads,
             download_tls: None,
             share_live: access.share_live,
+            watch_private: access.watch_private,
             live_grid: access.live_grid,
             share_verified_flows: access.share_verified_flows,
             state: Arc::new(Mutex::new(State {
@@ -1926,11 +1930,20 @@ impl Devices {
                 ready["installedFromUrl"] = json!(true);
             }
             if self.share_live {
-                let (_, url) = connection.share(&self.dialer, self.live_grid).await?;
+                let (_, url) = connection
+                    .share(&self.dialer, self.live_grid, self.watch_private)
+                    .await?;
                 if self.live_grid {
                     ready["liveGrid"] = json!(true);
                 }
                 ready["watchUrl"] = json!(url);
+                ready["watchAudience"] = json!(if self.watch_private {
+                    "owner"
+                } else if self.live_grid {
+                    "grid"
+                } else {
+                    "team"
+                });
                 ready["sharingVerifiedFlows"] =
                     json!(connection.share_capture(self.share_verified_flows).await?);
             }
@@ -2624,6 +2637,7 @@ mod tests {
             installs: false,
             private_downloads: false,
             share_live: false,
+            watch_private: false,
             live_grid: false,
             share_verified_flows: false,
             physical: false,
@@ -2947,6 +2961,7 @@ mod tests {
         let mut devices = Devices::new(&origin, "test", false, access).unwrap();
         devices.download_tls = Some(trusting(site.certificate.clone()));
         let fleet = Fleet {
+            build_project: None,
             client: Arc::new(HttpClient::hub(&origin, "--hub", Some("test")).unwrap()),
             devices: Some(Arc::new(devices)),
             permits: Arc::new(tokio::sync::Semaphore::new(2)),

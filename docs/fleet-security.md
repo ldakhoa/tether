@@ -19,6 +19,27 @@ report through the repository's Security tab, not a public issue.
 A Device control token can take any eligible virtual device unless you restrict it by
 [device pool](fleet-device-control.md#restrict-device-control-by-pool).
 
+### Letting an agent build on your Mac
+
+With [a Fleet build project](fleet-cloud-ios.md), the owner starts a worker on the Mac
+and chooses a repository, branch, scheme and one agent’s public token ID. The agent’s
+Device control token can submit a Git commit. The worker checks that the requested
+commit is approved and matches the branch tip it fetched. The Mac’s separate Build
+write token uploads the result to the team library. Device pool limits govern device
+access. They do not restrict what an Xcode build script can do on the Mac.
+
+Review the code, scripts and dependencies before approving a commit. A fresh checkout
+and a cleared environment still leave the build running as the Mac user. Use an isolated
+account and keep signing keys and personal files out of it. Standing approval with
+`--trust-branch` lets every writer of that branch supply code. Stop the worker to pause
+builds. Revoke an agent’s token to withdraw its access. Compiler diagnostics can contain
+source text and are shared with the requesting token only if you opt in with `--share-errors`.
+
+[Private Watch](fleet-device-control.md#watch-a-fleet-agent) limits live viewing to
+the account that owns the agent’s token. Anyone signed in to that account who has
+the link can watch. Screens are unredacted. The live audience, device retention and
+access to the uploaded build are separate settings.
+
 ### What an administrator can change from afar
 
 A signed-in administrator can do [most of what the hub's own computer

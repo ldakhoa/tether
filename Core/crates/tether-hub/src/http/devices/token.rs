@@ -6,6 +6,8 @@ pub(super) const STATUS_PATH: &str = "/api/v1/status";
 
 /// What this hub does beyond the first version of its API, for a client to look up.
 const FEATURES: &[&str] = &[
+    tether_hub_link::builder::FEATURE,
+    "watch-private",
     "codes",
     "explain-blockers",
     "explain-hosts",

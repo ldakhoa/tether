@@ -745,6 +745,12 @@ pub enum Reply {
         id: String,
         origin: Option<String>,
     },
+    /// Hub confirms that only the device token's owner may subscribe.
+    /// A team link is never an acceptable reply to an owner-only request.
+    WatchingPrivate {
+        id: String,
+        origin: Option<String>,
+    },
     Gesture {
         point: [f64; 2],
         end: Option<[f64; 2]>,

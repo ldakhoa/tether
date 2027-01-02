@@ -375,9 +375,7 @@ impl Route {
     }
 }
 
-#[path = "../library/archives.rs"]
-#[allow(dead_code)]
-mod archives;
+use super::archives;
 use super::fixtures::{apk, jpeg, mp4, png, webp};
 use Who::*;
 
@@ -393,6 +391,7 @@ pub fn table() -> Vec<Route> {
     let mut routes = Vec::new();
     routes.extend(accounts());
     routes.extend(library());
+    routes.extend(builders());
     routes.extend(runs());
     routes.extend(team_settings());
     routes.extend(fleet_status());
@@ -407,6 +406,121 @@ pub fn table() -> Vec<Route> {
     routes.extend(sign_in_proxy());
     routes.extend(away());
     routes
+}
+
+fn builders() -> Vec<Route> {
+    let path = "/api/v1/builders";
+    let revision = "a".repeat(40);
+    let project = "notes@{builder_token}";
+    let id = "1".repeat(32);
+    let claim = "c".repeat(32);
+    let unknown = "0".repeat(32);
+    let request =
+        |id: &str| json!({"action":"request","id":id,"project":project,"commit":revision});
+    let next = |claim: &str| json!({"action":"next","project":"notes","agent":"{devtoken_admin}","claim":claim});
+    let status = |id: &str| json!({"action":"status","id":id});
+    let cancel = |id: &str| json!({"action":"cancel","id":id,"project":project});
+    let pulse = |id: &str| json!({"action":"pulse","id":id,"claim":claim});
+    let upload =
+        json!({"id":id,"claim":claim,"commit":revision,"scheme":"Notes","xcode":"Xcode 27"});
+    let api = |action: &str, probe| {
+        Route::new(&format!("POST {path} action={action}"))
+            .probe(path, probe)
+            .member_refusal(401)
+    };
+    let second = "2".repeat(32);
+    let third = "3".repeat(32);
+    let fail = |id: &str| json!({"action":"fail","id":id,"claim":second,"reason":"compile","errors":["View.swift:2: error: missing value"]});
+    vec![
+        api("check", json!({"action":"check","project":project}))
+            .call(DeviceToken, path, 200)
+            .json(json!({"action":"check","project":project}))
+            .call(DeviceToken, path, 200)
+            .json(json!({"action":"check","project":project,"commit":revision})),
+        api("request", request(&unknown))
+            .call(DeviceToken, path, 400)
+            .json(json!({"action":"request","id":id,"project":project,"commit":"HEAD"}))
+            .call(DeviceToken, path, 200)
+            .json(request(&id))
+            .call(DeviceToken, path, 200)
+            .json(request(&id))
+            .call(DeviceToken, path, 409)
+            .json(json!({"action":"request","id":id,"project":project,"commit":"b".repeat(40)}))
+            .elsewhere(429),
+        api("status", status(&unknown))
+            .call(DeviceToken, path, 404)
+            .json(status(&unknown))
+            .call(DeviceToken, path, 200)
+            .json(status(&id)),
+        api("next", next(&unknown))
+            .call(WriteToken, path, 200)
+            .json(json!({"action":"next","project":"notes","agent":"{devtoken_admin}","claim":claim,"recover":true}))
+            .call(WriteToken, path, 200)
+            .json(
+                json!({"action":"next","project":"notes","agent":"{devtoken_admin}",
+                "claim":claim,"busy":true,"commit":revision}),
+            )
+            .call(WriteToken, path, 200)
+            .json(next(&claim))
+            .call(WriteToken, path, 200)
+            .json(next(&second)),
+        api("pulse", pulse(&unknown))
+            .call(WriteToken, path, 404)
+            .json(pulse(&unknown))
+            .call(WriteToken, path, 200)
+            .json(pulse(&id)),
+        Route::new("POST /api/v1/builds")
+            .call(WriteToken, "/api/v1/builds", 201)
+            .form(
+                "Notes.app.zip",
+                archives::simulator_bundle(),
+                &[("label", &revision), ("builder", &upload.to_string())],
+            ),
+        api("next", next(&unknown))
+            .call(WriteToken, path, 409)
+            .json(next(&claim)),
+        api("status", status(&unknown))
+            .call(DeviceToken, path, 200)
+            .json(json!({"action":"status","id":id,"project":project})),
+        api("pulse", pulse(&unknown))
+            .call(WriteToken, path, 200)
+            .json(pulse(&id)),
+        api("request", request(&unknown))
+            .call(DeviceToken, path, 200)
+            .json(request(&id))
+            .call(DeviceToken, path, 200)
+            .json(request(&second))
+            .call(DeviceToken, path, 200)
+            .json(request(&third)),
+        api("next", next(&unknown))
+            .call(WriteToken, path, 200)
+            .json(next(&second)),
+        api("fail", fail(&unknown))
+            .call(WriteToken, path, 404)
+            .json(fail(&unknown))
+            .call(WriteToken, path, 200)
+            .json(fail(&second))
+            .call(WriteToken, path, 409)
+            .json(json!({"action":"fail","id":second,"claim":second,"reason":"revision"})),
+        api("status", status(&unknown))
+            .call(DeviceToken, path, 200)
+            .json(status(&second)),
+        api("cancel", cancel(&unknown))
+            .call(DeviceToken, path, 404)
+            .json(cancel(&unknown))
+            .call(DeviceToken, path, 409)
+            .json(cancel(&id))
+            .call(DeviceToken, path, 200)
+            .json(cancel(&third))
+            .call(DeviceToken, path, 200)
+            .json(json!({"action":"cancel","id":third})),
+        api("pulse", pulse(&unknown))
+            .call(WriteToken, path, 200)
+            .json(json!({"action":"pulse","id":second,"claim":second})),
+        api("request", request(&unknown))
+            .call(DeviceToken, path, 200)
+            .json(request(&second)),
+    ]
 }
 
 // MARK: Accounts
@@ -558,6 +672,7 @@ fn accounts() -> Vec<Route> {
             .save(id, "/profile/id");
         read = match who {
             Admin => read
+                .save("builder_token", "/tokens/1/id")
                 .save("devtoken_admin", "/tokens/2/id")
                 .save("mac_token", "/tokens/3/id"),
             Developer => read.save("devtoken_developer", "/tokens/0/id"),

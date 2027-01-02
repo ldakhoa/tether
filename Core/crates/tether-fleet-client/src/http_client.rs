@@ -735,6 +735,7 @@ impl HttpClient {
         size: u64,
         prefix: String,
         boundary: &str,
+        stop: &tokio_util::sync::CancellationToken,
     ) -> Result<Bytes, Problem> {
         let suffix = format!("\r\n--{boundary}--\r\n");
         let length = size + (prefix.len() + suffix.len()) as u64;
@@ -743,23 +744,35 @@ impl HttpClient {
             .chain(std::io::Cursor::new(suffix.into_bytes()));
         let stream = ReaderStream::with_capacity(reader, 64 * 1024).map_ok(Frame::data);
         let timeout = Duration::from_secs(600);
-        // The body is read from the file once, so this request is not repeated.
-        let reply = self
-            .send(
-                Method::POST,
-                StreamBody::new(stream).boxed_unsync(),
-                timeout,
-                Some(HubRequest {
-                    path: "/api/v1/builds",
-                    mime: &format!("multipart/form-data; boundary={boundary}"),
-                    accept: "application/json",
-                    limit: 1024 * 1024,
-                    upload_length: Some(length),
-                    video_chunk: None,
-                    upload_guard: None,
-                }),
-            )
-            .map_err(|error| describe(error, timeout))?;
+        // The body streams once. A cancellation can race a committed upload,
+        // so the builder must still read the original request's receipt.
+        let mime = format!("multipart/form-data; boundary={boundary}");
+        let send = self.send_async(
+            Method::POST,
+            StreamBody::new(stream).boxed_unsync(),
+            timeout,
+            Some(HubRequest {
+                path: "/api/v1/builds",
+                mime: &mime,
+                accept: "application/json",
+                limit: 1024 * 1024,
+                upload_length: Some(length),
+                video_chunk: None,
+                upload_guard: None,
+            }),
+        );
+        let mut reply = self.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => Err(Problem::new(Code::Cancelled, "Build upload interrupted. Check the original request.")),
+                reply = send => reply.map_err(|error| describe(error,timeout)),
+            }
+        })?;
+        // Only the hub's untouched marker plus Retry-After permits a new
+        // stream. Never infer that from 503 or the JSON refusal alone.
+        if reply.refusal.code() == Some(Code::HubBusy) {
+            reply.refusal.retry_after = reply.retry_after.map(|delay| delay.as_secs());
+        }
         expect(reply, StatusCode::CREATED)
     }
 

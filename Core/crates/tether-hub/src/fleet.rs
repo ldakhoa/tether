@@ -2364,6 +2364,7 @@ impl Shared {
                 (false, true) => "library changes",
                 (false, false) => "library",
             },
+            "id": token.id,
             "label": token.label,
             "expiresAt": token.expires,
             "pools": pools,

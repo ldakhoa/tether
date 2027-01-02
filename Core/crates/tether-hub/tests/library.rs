@@ -2,6 +2,8 @@ mod support;
 
 #[path = "library/archives.rs"]
 mod archives;
+#[path = "library/builders.rs"]
+mod builders;
 #[path = "library/devices.rs"]
 mod devices;
 #[path = "library/lease.rs"]

@@ -173,6 +173,8 @@ export interface Explanation {
 
 /** The caller's own token, and the hub's version and features. */
 export interface TokenStatus {
+  /** Public identity for project setup. Older hubs omit it. */
+  id?: string;
   kind: 'device' | 'library';
   scope: string;
   label: string;
@@ -251,7 +253,7 @@ export interface Receipt {
   /** What the operator's admission program gave the booking; 0 without one. */
   priority?: number;
   /** The device this booking has; null while the hub chooses. An older hub leaves it out. */
-  device?: { host: string; name: string; platform: string; kind: string | null; osVersion: string | null; model: string | null; metro?: Metro } | null;
+  device?: { host: string; name: string; platform: string; kind: string | null; osVersion: string | null; model: string | null; modelKey?: string; metro?: Metro } | null;
   /** The build requested for this pin. This says nothing about whether it was installed. */
   preloadBuildId?: number;
   /** The tier asked for, what the Mac says the device runs in, and what a start confirmed. */
@@ -361,6 +363,20 @@ export interface BookingStats extends Pin {
   grantedMs?: Timing;
   totalGrantedMs?: number | null;
 }
+
+/** Recent availability for this project and the calling device token. */
+export interface BuildAccess {
+  project: string;
+  agentId: string;
+  availability: 'ready' | 'busy' | 'otherRevision' | 'notSeen';
+}
+
+/** The request ID exists before dispatch. Only ready carries a simulator build number. */
+export type BuildRequest = { id: string; project: string; commit: string } & (
+  | { state: 'queued' | 'building' }
+  | { state: 'ready'; build: number; bundle: string; scheme: string; xcode: string; sha256: string }
+  | { state: 'failed'; reason: typeof buildFailures[number]; errors?: string[] }
+);
 
 /** A build in the hub's library. */
 export interface Build {
@@ -603,6 +619,42 @@ async function refusal(response: Response): Promise<Reason | undefined> {
 
 export function bookingId(): string {
   return Math.floor(Date.now() / 1000) + '-' + crypto.randomUUID();
+}
+
+/** Generate and save one ID per intended build, before contacting the hub. */
+export function buildRequestId(): string {
+  return crypto.randomUUID().replaceAll('-', '');
+}
+
+const buildFailures = ['offline', 'timeout', 'cancelled', 'revoked', 'revision', 'fetch', 'checkout',
+  'dependencies', 'compile', 'package', 'upload', 'capacity'] as const;
+
+function buildCommit(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
+}
+
+function buildText(value: unknown, bytes: number): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && !/\p{Cc}/u.test(value)
+    && new TextEncoder().encode(value).length <= bytes;
+}
+
+function buildRequest(value: unknown): value is BuildRequest {
+  if (!object(value) || !buildCommit(value.commit) || typeof value.project !== 'string'
+    || typeof value.id !== 'string' || !/^[a-f0-9]{32}$/.test(value.id)) return false;
+  const only = (...fields: string[]) => Object.keys(value).every(k =>
+    ['project', 'commit', 'id', 'state', ...fields].includes(k));
+  switch (value.state) {
+    case 'building':
+    case 'queued': return only();
+    case 'ready': return only('build', 'bundle', 'scheme', 'xcode', 'sha256')
+      && count(value.build) && value.build > 0 && buildText(value.bundle, 512)
+      && buildText(value.scheme, 128) && buildText(value.xcode, 128)
+      && typeof value.sha256 === 'string' && /^[0-9a-f]{64}$/.test(value.sha256);
+    case 'failed': return only('reason', 'errors') && buildFailures.some(reason => reason === value.reason)
+      && (value.errors === undefined || (names(value.errors) && (value.errors.length === 0 ||
+        (value.reason === 'compile' && value.errors.length <= 5 && value.errors.every(line => buildText(line, 320))))));
+    default: return false;
+  }
 }
 
 function pairs(value: unknown): boolean {
@@ -1236,6 +1288,34 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       const matched = data.matched;
       if (data.status !== 'closed' || typeof matched !== 'number' || !Number.isSafeInteger(matched) || matched < 0) throw new FleetError();
       return { runId, status: 'closed' as const, matched };
+    },
+    /** Pin every call to the address supplied by the Mac. Never retry a lost request implicitly. */
+    buildProject(project: string) {
+      check(typeof project === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}@[A-Za-z0-9_-]{22}$/.test(project));
+      const job = async (action: 'request' | 'status' | 'cancel', id: string, commit?: string,
+        signal?: AbortSignal): Promise<BuildRequest> => {
+        check(typeof id === 'string' && /^[0-9a-f]{32}$/.test(id));
+        if (action === 'request') check(buildCommit(commit));
+        const { job } = await send('builders', { action, id, project, commit }, signal);
+        if (!buildRequest(job) || job.id !== id || job.project !== project
+          || (commit !== undefined && job.commit !== commit)
+          || (action === 'cancel' && (job.state !== 'failed' || job.reason !== 'cancelled'))) throw new FleetError();
+        return job;
+      };
+      return {
+        async check(commit?: string, signal?: AbortSignal): Promise<BuildAccess> {
+          if (commit !== undefined) check(buildCommit(commit));
+          const result = await send('builders', { action: 'check', project, commit }, signal);
+          const { agentId, availability } = result;
+          if (result.project !== project || typeof agentId !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(agentId)
+            || (availability !== 'ready' && availability !== 'notSeen' && availability !== 'busy'
+              && availability !== 'otherRevision')) throw new FleetError();
+          return { project, agentId, availability };
+        },
+        request: (id: string, commit: string, signal?: AbortSignal) => job('request', id, commit, signal),
+        status: (id: string, signal?: AbortSignal) => job('status', id, undefined, signal),
+        cancel: (id: string, signal?: AbortSignal) => job('cancel', id, undefined, signal),
+      };
     },
     /** A page of the builds in the library, newest first unless sorted. */
     async builds(filters: BuildQuery = {}, signal?: AbortSignal): Promise<{ items: Build[]; total: number }> {

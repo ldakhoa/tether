@@ -1,0 +1,31 @@
+{
+  "name": "tether-cloud",
+  "version": "0.1.0",
+  "description": "Use a connected Mac or a private Tether Fleet project to build an approved revision and verify it on a disposable iOS simulator.",
+  "author": {
+    "name": "Tether contributors",
+    "url": "https://github.com/ldakhoa/tether"
+  },
+  "homepage": "https://tethercli.space/",
+  "repository": "https://github.com/ldakhoa/tether",
+  "license": "GPL-3.0-only",
+  "keywords": [
+    "ios",
+    "mac",
+    "simulator",
+    "xcode",
+    "fleet",
+    "cloud"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Tether Cloud",
+    "shortDescription": "Check an exact change on your Mac from a cloud workspace",
+    "longDescription": "Guide an agent through a connected Mac, Fleet or an existing CI result. You choose the repository and build settings. The skill uses the connection you provide and starts no local server.",
+    "developerName": "Tether contributors",
+    "category": "Developer Tools",
+    "defaultPrompt": [
+      "Use my Mac to check this change on a disposable iOS simulator. Report the revision you tested and release the simulator."
+    ]
+  }
+}

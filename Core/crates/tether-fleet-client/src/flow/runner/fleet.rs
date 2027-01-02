@@ -884,7 +884,7 @@ impl Device {
             &self.stop,
             Duration::from_secs(15),
             LOST,
-            connection.share(&fleet.dialer, false),
+            connection.share(&fleet.dialer, false, false),
         )
         .map_err(|_| {
             self.lose_hold();

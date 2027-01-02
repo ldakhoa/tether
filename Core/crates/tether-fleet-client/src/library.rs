@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 use std::fmt::Write;
 use std::path::Path;
 use tether_hub_link::baseline::report::keep_newest;
+use tether_hub_link::builder::{self, Action, Job, State};
 use tether_hub_link::creation;
 use tether_hub_link::refusal::Code;
 
@@ -13,7 +14,132 @@ fn unreadable(sentence: &'static str) -> Problem {
     Problem::new(Code::ConnectionLost, sentence)
 }
 
+pub fn builder_identity(client: &HttpClient, worker: bool) -> Result<String, Problem> {
+    let status = token_status(client)?;
+    if !crate::choosing::names(&status, builder::FEATURE) {
+        return Err(Problem::new(
+            Code::HubTooOld,
+            "Update the Fleet hub to a version with the ios-builder feature.",
+        ));
+    }
+    if worker {
+        if status["scope"] != "library changes" {
+            return Err(Problem::new(
+                Code::WrongScope,
+                "Use a dedicated Build write token on the Mac.",
+            ));
+        }
+    } else if status["kind"] != "device" {
+        return Err(Problem::new(
+            Code::WrongScope,
+            "Use a Device control token to request a build.",
+        ));
+    }
+    Ok(status["id"]
+        .as_str()
+        .filter(|s| builder::token_id(s))
+        .ok_or("The hub did not identify this token.")?
+        .into())
+}
+
+fn build_call(client: &HttpClient, action: &Action) -> Result<Value, Problem> {
+    action.validate()?;
+    let body = serde_json::to_vec(action).map_err(|_| "Cannot encode the build request.")?;
+    let bytes = client.post_hub(builder::PATH, body, http::StatusCode::OK)
+        .map_err(|problem| match problem.status {
+            Some(404) if matches!(action, Action::Check { .. }) => problem.with_message(
+                "No matching builder. Check the project address, the account and the Fleet hub version.",
+            ),
+            Some(404) => problem.with_message("No matching build request. Check the ID, token and hub version."),
+            Some(409) => problem.with_message("The request already ended or this ID belongs to another request. Check the original status."),
+            _ => problem,
+        })?;
+    serde_json::from_slice(&bytes).map_err(|_| unreadable("Invalid answer to the build request."))
+}
+
+pub fn builder_access(
+    client: &HttpClient,
+    project: &str,
+    commit: Option<String>,
+) -> Result<builder::Access, Problem> {
+    let invalid = || unreadable("Invalid answer to the project check.");
+    let value = build_call(
+        client,
+        &Action::Check {
+            project: project.into(),
+            commit,
+        },
+    )?;
+    let access: builder::Access = serde_json::from_value(value).map_err(|_| invalid())?;
+    if access.project != project || !builder::token_id(&access.agent_id) {
+        return Err(invalid());
+    }
+    Ok(access)
+}
+
+/// Shared by the CLI and MCP. Do not let an unexpected answer select an
+/// artifact, change the project or make a second claim on a lost reply.
+pub fn builder(client: &HttpClient, action: &Action) -> Result<Option<Job>, Problem> {
+    let invalid = || unreadable("Invalid answer to the build request.");
+    let value = build_call(client, action)?;
+    let value = value.get("job").ok_or_else(invalid)?;
+    if matches!(action, Action::Next { .. }) && value.is_null() {
+        return Ok(None);
+    }
+    let job: Job = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    let matches = match action {
+        Action::Check { .. } => false,
+        Action::Request {
+            id,
+            project,
+            commit,
+        } => job.id == *id && job.project == *project && job.commit == *commit,
+        Action::Next {
+            project,
+            busy,
+            commit,
+            ..
+        } => {
+            !busy
+                && commit.as_ref().is_none_or(|sha| sha == &job.commit)
+                && job.state == State::Building
+                && builder::project_parts(&job.project).is_some_and(|(name, _)| name == project)
+        }
+        Action::Status { id, project } | Action::Cancel { id, project } => {
+            job.id == *id
+                && project.as_ref().is_none_or(|p| p == &job.project)
+                && (!matches!(action, Action::Cancel { .. })
+                    || job.state == State::failed(builder::Failure::Cancelled))
+        }
+        Action::Pulse { id, .. } => job.id == *id && job.state != State::Queued,
+        Action::Fail {
+            id, reason, errors, ..
+        } => {
+            job.id == *id
+                && matches!(&job.state, State::Failed{reason:r,errors:e} if r==reason && e==errors)
+        }
+    };
+    if !matches || !job.valid() {
+        return Err(invalid());
+    }
+    Ok(Some(job))
+}
+
 pub fn upload(client: &HttpClient, path: &Path, fields: &[(&str, &str)]) -> Result<Value, Problem> {
+    upload_cancellable(
+        client,
+        path,
+        fields,
+        &tokio_util::sync::CancellationToken::new(),
+    )
+}
+
+pub fn upload_cancellable(
+    client: &HttpClient,
+    path: &Path,
+    fields: &[(&str, &str)],
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<Value, Problem> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -48,6 +174,7 @@ pub fn upload(client: &HttpClient, path: &Path, fields: &[(&str, &str)]) -> Resu
     let mut seen = std::collections::HashSet::new();
     for &(key, value) in fields {
         let valid = match key {
+            "builder" => serde_json::from_str::<builder::Upload>(value).is_ok_and(|u| u.valid()),
             "app_id" => value.parse::<i64>().is_ok_and(|number| number > 0),
             "status" => matches!(value, "Backlog" | "In Progress" | "Done" | "Rejected"),
             "version_name" | "build_number" | "label" => {
@@ -66,7 +193,7 @@ pub fn upload(client: &HttpClient, path: &Path, fields: &[(&str, &str)]) -> Resu
         .unwrap();
     }
     write!(prefix, "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").unwrap();
-    let bytes = client.upload_build(file, info.len(), prefix, &boundary)?;
+    let bytes = client.upload_build(file, info.len(), prefix, &boundary, stop)?;
     serde_json::from_slice::<Value>(&bytes)
         .ok()
         .filter(|item| {

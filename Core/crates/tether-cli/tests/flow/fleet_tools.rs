@@ -368,8 +368,10 @@ fn the_flows_topic_teaches_checks_and_refuses_unknown_topics() {
             .clone();
         assert_eq!(
             guide["inputSchema"]["properties"]["topic"]["enum"],
-            json!(["testing", "migration", "flows", "ci"])
+            json!(["testing", "migration", "flows", "ci", "cloud"])
         );
+        let cloud = text(&client.tool("get_testing_guide", json!({"topic":"cloud"})));
+        assert!(cloud.contains("get_build_access") && cloud.contains("builder local"));
         let flows = text(&client.tool("get_testing_guide", json!({"topic":"flows"})));
         for phrase in [
             "query_ui_tree",

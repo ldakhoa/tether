@@ -24,6 +24,8 @@ use tether_hub_link::{
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 
+#[path = "real_hub/builder.rs"]
+mod builder;
 #[path = "real_hub/two_host.rs"]
 mod two_host;
 
@@ -126,6 +128,8 @@ impl DeviceAgent for StandInMac {
     async fn call(&self, request: Request, _: CancellationToken) -> Reply {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match request.tool.as_str() {
+            "check_flow" => Reply::Done { text: "flow-ready".into() },
+            agent::PREPARE_NETWORK => Reply::Done { text: agent::NETWORK_READY.into() },
             "query_ui_tree" => Reply::Done {
                 text: json!({"screen":{"width":390,"height":844},
                     "elements":[{"ref":"@e1","role":"button","label":"Sign In","enabled":true,"center":{"x":195,"y":722}}]})
@@ -312,10 +316,15 @@ impl Fleet {
 
     /// Stops the hub and starts it again on the same address and state.
     fn restart(&mut self) {
+        self.restart_with(|_| {});
+    }
+
+    fn restart_with(&mut self, configure: impl FnOnce(&mut HubConfig)) {
         if let Some(hub) = self.hub.take() {
             self.runtime.block_on(hub.shutdown());
         }
-        let config = config(self.address, self.state_dir.path().into());
+        let mut config = config(self.address, self.state_dir.path().into());
+        configure(&mut config);
         self.hub = Some(self.runtime.block_on(Hub::start(config)).unwrap());
     }
 

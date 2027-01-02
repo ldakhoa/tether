@@ -88,7 +88,7 @@ Tether 把 Swift 源代码编译成 WebAssembly，并在浏览器标签页里的
 
 在这台 Mac 上运行 Fleet、iOS 模拟器和 Android 模拟器。受邀的同事可以直接在浏览器中选择设备并测试应用，即使用的是 Windows 或 Linux 也可以。
 
-**[部署 Fleet](docs/team-simulators.md#set-up-a-fleet)** · [试用示例构建](https://tethercli.space/fleet/#testing)（无需登录）
+**[部署 Fleet](docs/team-simulators.md#set-up-a-fleet)** · [让云端智能体在你的 Mac 上构建应用](docs/fleet-cloud-ios.md) · [试用示例构建](https://tethercli.space/fleet/#testing)（无需登录）
 
 <a href="https://tethercli.space/fleet/#how-it-works">
   <picture>

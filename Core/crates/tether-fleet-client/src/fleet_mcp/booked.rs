@@ -429,7 +429,7 @@ impl Fleet {
             && (selection.as_ref()).is_some_and(|asked| asked.get("retention").is_some())
         {
             return Err(McpError::invalid_params(
-                "This server shares the live view (--share-live), which retention none rules out.",
+                "This server shares the live view (--share-live or --watch-private), which retention none rules out.",
                 None,
             ));
         }

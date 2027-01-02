@@ -54,6 +54,7 @@ const SHARED: &[&str] = &[
     "allow-installs",
     "allow-clear-state",
     "allow-recordings",
+    "watch-private",
     "allow-files",
     "allow-ports",
     "allow-device-changes",
@@ -378,6 +379,14 @@ fn take(
     };
     let permissions = client::permissions(parsed)?;
     let unkept = choosing::keeps_nothing(parsed).map_err(usage)?;
+    if unkept && permissions.watch_private {
+        return Err(usage("--retention none rules out --watch-private"));
+    }
+    if permissions.watch_private && (parsed.value("shell").is_some() || !parsed.rest.is_empty()) {
+        return Err(usage(
+            "Use --watch-private without --shell or a command so you can open the link before acting.",
+        ));
+    }
     if unkept && parsed.has("allow-recordings") {
         return Err(usage(
             "--allow-recordings keeps something of the device, which --retention none rules out",
@@ -629,6 +638,9 @@ fn held(record: &Record, several: bool) -> String {
     });
     if !record.permissions.is_empty() {
         lines.push(format!("  allowed {}", record.permissions.join(", ")));
+    }
+    if let Some(url) = &record.watch_url {
+        lines.push(format!("  watch {url}"));
     }
     if record.bound_pid.is_none() {
         let name = match several {

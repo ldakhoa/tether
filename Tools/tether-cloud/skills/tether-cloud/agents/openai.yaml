@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tether Cloud"
+  short_description: "Build on your Mac and check the app from a cloud workspace"
+  default_prompt: "Use $tether-cloud to test this change on my Mac and tell me exactly which revision ran."

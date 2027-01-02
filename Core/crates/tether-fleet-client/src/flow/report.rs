@@ -63,6 +63,9 @@ pub struct Case {
     pub(super) screenshot_missed: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// Only for a local flow check. No device action has run yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) assertions: Option<usize>,
     pub(super) steps: Vec<StepResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
@@ -99,6 +102,7 @@ impl Case {
             screenshot_missed: None,
             device: None,
             duration_ms: 0,
+            assertions: None,
             steps: Vec::new(),
             problem: None,
             selector_path: None,

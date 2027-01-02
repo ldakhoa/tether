@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { bookingId, CLIENT, fleetClient, FleetError } from '../../Fleet/Client/fleet.ts';
+import { bookingId, buildRequestId, CLIENT, fleetClient, FleetError } from '../../Fleet/Client/fleet.ts';
 import { HubRefusal } from '../../Fleet/Web/src/hubRequest.ts';
 import { nextRead, receiptMessage, reserve } from '../../Fleet/Web/src/newBooking.ts';
 
@@ -51,6 +51,55 @@ async function hub(t) {
     },
   };
 }
+
+test('Node pins a build to one Mac project and recovers a lost reply by ID', async t => {
+  const { origin, reply, sent } = await hub(t);
+  const client = fleetClient(origin, 'synthetic');
+  const project = 'notes@' + 'a'.repeat(22);
+  const commit = 'b'.repeat(40);
+  const agentId = 'c'.repeat(22);
+  const id = buildRequestId();
+  assert.match(id, /^[0-9a-f]{32}$/);
+  assert.throws(() => client.buildProject('notes'), TypeError);
+  const mac = client.buildProject(project);
+  await assert.rejects(mac.request(id, 'HEAD'), TypeError);
+  await assert.rejects(mac.status(bookingId()), TypeError);
+  await assert.rejects(mac.check('main'), TypeError);
+  const path = '/api/v1/builders';
+  const access = { project, agentId, availability: 'ready' };
+  reply(access);
+  assert.deepEqual(await mac.check(commit), access);
+  sent('POST', path, { action: 'check', project, commit });
+  reply({ ...access, availability: 'unknown' });
+  await assert.rejects(mac.check(), FleetError);
+  sent('POST', path, { action: 'check', project });
+
+  reply(null);
+  await assert.rejects(mac.request(id, commit), FleetError);
+  sent('POST', path, { action: 'request', project, commit, id });
+  const active = { id, project, commit, state: 'building' };
+  const ready = { ...active, state: 'ready', build: 7, bundle: 'org.example.notes',
+    sha256: 'c'.repeat(64), xcode: 'Xcode 27', scheme: 'Notes' };
+  for (const state of [active, ready, { ...active, state: 'failed', reason: 'compile',
+    errors: ['Notes.swift:17: error: unresolved identifier'] }]) {
+    reply({ job: state });
+    assert.deepEqual(await mac.status(id), state);
+    sent('POST', path, { action: 'status', project, id });
+  }
+  for (const bad of [{ id: buildRequestId() }, { commit: 'b'.repeat(64) }, { build: 0 },
+    { project: 'other@' + agentId }, { sha256: 'old' }, { state: 'queued' }, { reason: 'compile' }]) {
+    reply({ job: { ...ready, ...bad } });
+    await assert.rejects(mac.request(id, commit), FleetError);
+    sent('POST', path, { action: 'request', project, commit, id });
+  }
+  reply({ job: ready });
+  await assert.rejects(mac.cancel(id), FleetError);
+  sent('POST', path, { action: 'cancel', project, id });
+  const cancelled = { ...active, state: 'failed', reason: 'cancelled' };
+  reply({ job: cancelled });
+  assert.deepEqual(await mac.cancel(id), cancelled);
+  sent('POST', path, { action: 'cancel', project, id });
+});
 
 test('Node keeps the pin, refusal details and terminal booking states without a second dispatch', async t => {
   const { origin, reply, sent } = await hub(t);

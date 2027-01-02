@@ -5,6 +5,14 @@ It needs neither Xcode nor the Tether app, daemon, local MCP helper or `tether` 
 The Macs in the fleet still host the devices. Use `tether` for local work and `tether-hub` or
 `tether hub` to run the server.
 
+For [cloud agents](fleet-cloud-ios.md), `builder local` runs a reviewed project check on the
+connected machine. Xcode builds and `builder serve` require a Mac. Use `builder setup`
+on the Mac, `builder check` on the agent, then `builder request`, `builder status` and
+`builder cancel` from either Linux or macOS. `tether-fleet instructions cloud` includes
+the setup and recovery steps. Use `tether-fleet instructions cloud --export-skill DIR` to create
+`DIR/tether-cloud` with the guide, references and check script. This works offline and refuses to
+overwrite an existing folder.
+
 ## Install
 
 On an Apple silicon Mac, the standalone package of releases after 0.6.1 includes `tether-fleet`
@@ -2050,6 +2058,8 @@ Without it the hub's default length (`lease-default`) applies; where the hub has
 asks for 10 minutes, or for the hub's longest booking if that is shorter. A refusal is shown in the
 hub's own words. A small background process, the holder, keeps the connection and answers later
 commands; it is the only process with the token.
+
+Use `device connect NAME --watch-private` to give the device token’s owner a view-only link. Check for `watchAudience` set to `owner` and give that person the link before acting. See [Watch from a shell without interactive input](fleet-cloud-ios.md#watch-from-a-shell-without-interactive-input) for a bounded session with separate install, launch, check and disconnect commands.
 
 The actions are `elements`, `screenshot [FILE]`, `tap TEXT|@eN` (or `--id`, `--label`, `--x`
 and `--y`, with `--hold-ms` for a long press and `--at X,Y` for a place inside the element as

@@ -88,7 +88,7 @@ Tether は Swift のソースを WebAssembly にコンパイルし、ブラウ�
 
 1 台の Mac で Fleet と iOS シミュレータ、Android エミュレータを動かします。招待されたメンバーは、Windows や Linux でもブラウザからデバイスを選んでアプリをテストできます。
 
-**[Fleet をセットアップ](docs/team-simulators.md#set-up-a-fleet)** · [サンプルビルドを試す](https://tethercli.space/fleet/#testing)（ログイン不要）
+**[Fleet をセットアップ](docs/team-simulators.md#set-up-a-fleet)** · [クラウドのエージェントから自分の Mac でビルドする](docs/fleet-cloud-ios.md) · [サンプルビルドを試す](https://tethercli.space/fleet/#testing)（ログイン不要）
 
 <a href="https://tethercli.space/fleet/#how-it-works">
   <picture>

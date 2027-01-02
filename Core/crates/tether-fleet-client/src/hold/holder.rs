@@ -183,6 +183,8 @@ pub(super) struct Permissions {
     pub clear_state: bool,
     pub recordings: bool,
     pub share_live: bool,
+    #[serde(default)]
+    pub watch_private: bool,
     pub live_grid: bool,
     pub share_verified_flows: bool,
 }
@@ -205,6 +207,7 @@ impl Permissions {
             (self.save_baseline, "allow-save-baseline"),
             (self.adb, "allow-adb"),
             (self.share_live, "share-live"),
+            (self.watch_private, "watch-private"),
             (self.live_grid, "live-grid"),
             (self.share_verified_flows, "share-verified-flows"),
         ]
@@ -233,7 +236,8 @@ impl Permissions {
             clear_state: self.clear_state,
             installs: self.installs,
             private_downloads: self.private_downloads,
-            share_live: self.share_live,
+            share_live: self.share_live || self.watch_private,
+            watch_private: self.watch_private,
             live_grid: self.live_grid,
             share_verified_flows: self.share_verified_flows,
         }

@@ -477,6 +477,14 @@ fn instructions_prints_each_guide_without_a_hub_or_a_token() {
         assert_eq!(json["topic"], topic);
         assert_eq!(json["text"], text);
     }
+    // Cloud instructions cover two environments: the connected Mac uses
+    // tether locally, while the remote agent uses the standalone Fleet CLI.
+    let cloud = print(&["cloud"], 0);
+    assert!(cloud.contains("tether-fleet builder serve") && cloud.contains("tether flow check"));
+    assert!(!cloud.contains("](references/"));
+    let json: Value = serde_json::from_str(&print(&["cloud", "--json"], 0)).unwrap();
+    assert_eq!(json["topic"], "cloud");
+    assert_eq!(json["text"], cloud);
     for words in [&["deploy"][..], &["ci", "flows"]] {
         assert!(print(words, 2).contains("name one topic"), "{words:?}");
     }
@@ -1452,6 +1460,16 @@ fn a_folder_of_flows_reads_its_launch_defaults_as_defaults() {
     assert_eq!(report["flows"].as_array().unwrap().len(), 1);
     assert_eq!(report["flows"][0]["status"], "checked");
 
+    assert_eq!(report["flows"][0]["assertions"], 0);
+    fs::write(
+        flows.join("a.yaml"),
+        "app_id: com.example.Notes\nsteps:\n  - tap: Save\n  - visible: Done\n  - absent: Error\n",
+    )
+    .unwrap();
+    let out = invoke(cli(root).args(["flow", "check", "flows", "--json"]), 0);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["flows"][0]["assertions"], 2);
+
     fs::write(&defaults, "com.example.Notes: {colour: red}\n").unwrap();
     let refused = invoke(cli(root).args(["flow", "check", "flows"]), 2);
     assert!(refused.contains("unknown setting colour"), "{refused}");
@@ -1859,6 +1877,9 @@ fn mcp_with_device_access_names_a_token_that_may_not_control_devices_when_it_sta
         "{stderr}"
     );
 }
+
+#[path = "cli/builder.rs"]
+mod builder;
 
 #[cfg(target_os = "macos")]
 #[path = "cli/external.rs"]

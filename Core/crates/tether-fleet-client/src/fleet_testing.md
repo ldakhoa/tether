@@ -1,3 +1,8 @@
+For a change in a cloud checkout, read get_testing_guide with topic cloud. Check the exact
+commit and return the request ID before waiting. A build can finish without a simulator.
+When the owner asks to watch privately, require watchAudience "owner", provide watchUrl
+privately and wait for confirmation before acting. Never substitute a team link.
+
 Start with the requested behavior and a known build. Use list_builds to identify the platform,
 version and build number, list_runs to find relevant checks, then get_run for failed steps.
 The report URL opens the dashboard. An imageIndex counts from zero among attached images only.

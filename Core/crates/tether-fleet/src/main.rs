@@ -2,6 +2,7 @@ mod admin;
 mod android;
 mod baseline;
 mod bookings;
+mod builder;
 mod component;
 mod doctor;
 mod external;
@@ -35,6 +36,7 @@ const HELP: &str = "tether-fleet — control a remote fleet without a local Mac 
 
 Usage: tether-fleet [--hub <origin>] [--token-file <path>] <command> [options] [--json]
 
+  --version                Print the installed Fleet client version
   login [origin]           Verify TETHER_HUB_API_TOKEN and save only the hub origin
   login [origin] --browser Get a token by agreeing on the hub's page, into --token-file <path>
                            (private) or printed once with --print [--name TEXT]
@@ -78,6 +80,15 @@ Usage: tether-fleet [--hub <origin>] [--token-file <path>] <command> [options] [
   bookings revoke-handover ID  End that secret; a device it holds is free again
   bookings cancel ID       Stop waiting or end the connection
   bookings close-run ID    Cancel this token’s bookings for a run and stop new ones
+  builder setup PROJECT    Print a project address for an agent from the Mac’s write token
+  builder local            Build a reviewed revision here with --commit SHA --repo URL --branch NAME
+                           and --make TARGET or --project FILE --scheme NAME --output NEW_DIR
+  builder check [PROJECT@ID]  Check the hub, agent ID and recent Mac availability [--commit SHA]
+  builder serve PROJECT    Build for --allow-agent ID with --commit SHA or --trust-branch
+                           --repo URL --branch NAME --project FILE --scheme NAME
+  builder request NAME@ID  --commit SHA  Ask for an iOS simulator build and print its ID
+  builder status ID        Follow a build request with the same device token [--wait SECONDS]
+  builder cancel ID        Cancel an unfinished request; no device is held by the builder
   builds list              [--limit 1..100] [--page 0..] [--app-id ID] [--platform ios|android]
                            [--target simulator|device]
   builds latest            --app-id ID --platform ios|android [--label exact-label]
@@ -115,8 +126,10 @@ Local host tools, without --hub:
   doctor worker            Inspect worker cleanup markers (--state-dir <path>, --pool-slot <path>, --json)
   doctor workers <file>    Compare a pool's devices with its records and name what to recover (--json)
   doctor net-filter        Require Tether Network approval and a matching version (Mac, --json)
-  instructions [testing|flows|migration|ci]
+  instructions [testing|flows|migration|ci|cloud]
                            Print what an agent should know, as the MCP server's guide gives it
+  instructions cloud --export-skill DIR
+                           Create DIR/tether-cloud with the complete skill and check script
   setup [ios|android]      Guide Xcode or Android SDK setup in a local terminal
   setup agent <client>     Connect a coding agent to the hub: shows the change, --write makes it
   component list|install|remove  The iOS runtimes and Android images of this Mac (--json)
@@ -250,6 +263,12 @@ const RUNS: &[Opt] = &[
     ),
 ];
 
+const EXPORT_SKILL: Opt = Opt::value(
+    "export-skill",
+    "directory",
+    "Cloud only. Create a new tether-cloud folder in this agent skills directory.",
+);
+
 fn main() {
     let given = Given::from_environment();
     let admin = admin::given();
@@ -365,10 +384,12 @@ fn run(
             println!("{HELP}");
             return Ok(exit::OK);
         }
-        "logout" | "whoami" | "token" | "baselines" | "instructions" => (),
+        "logout" | "whoami" | "token" | "baselines" => (),
+        "instructions" => options.push(&EXPORT_SKILL),
         "login" => options.extend(login::OPTIONS),
         "devices" => options.extend(DEVICES.iter().chain(PIN).chain(ABOUT).chain([&REQUIRE])),
         "bookings" => options.extend(bookings::options(PIN)),
+        "builder" => options.extend(builder::OPTIONS),
         "apps" => options.extend(APPS),
         "builds" => options.extend(BUILDS),
         "runs" => options.extend(RUNS),
@@ -454,6 +475,23 @@ fn run(
         Ok(HttpClient::hub(&origin, "--hub", token.as_deref())?)
     };
     if name == "instructions" {
+        if let Some(path) = parsed.value("export-skill") {
+            if words != ["cloud"] {
+                return Err("Use instructions cloud --export-skill DIR.".into());
+            }
+            let folder = tether_fleet_client::skill::cloud::export(Path::new(path))?;
+            if json {
+                print_json(
+                    &json!({"topic":"cloud","folder":folder,"script":folder.join("scripts/check.py")}),
+                );
+            } else {
+                println!(
+                    "Created {}. Your connections and permissions are unchanged.",
+                    folder.display()
+                );
+            }
+            return Ok(exit::OK);
+        }
         let topic = match words.as_slice() {
             [] => Some(fleet_mcp::TOPICS[0]),
             [topic] => Some(*topic),
@@ -473,6 +511,9 @@ fn run(
         return bookings::run(&parsed, &words, PIN, json, || {
             Ok(connect(hub)?.with_agent_label(caller::agent(&parsed)?))
         });
+    }
+    if name == "builder" {
+        return builder::run(&parsed, &words, || connect(hub));
     }
     if name == "run" {
         if words != ["run"] || parsed.rest.is_empty() || json {
@@ -584,6 +625,7 @@ fn run(
             read_token(&origin)?.as_deref(),
             parsed.has("allow-screenshots"),
             access,
+            fleet_mcp::build_project(&parsed)?,
             caller,
         ));
     }

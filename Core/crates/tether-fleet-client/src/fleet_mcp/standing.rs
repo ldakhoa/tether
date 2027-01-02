@@ -500,6 +500,7 @@ mod tests {
         let origin = "http://127.0.0.1:1";
         let devices = Arc::new(Devices::new(origin, "test", false, Default::default()).unwrap());
         let fleet = Fleet {
+            build_project: None,
             client: Arc::new(HttpClient::hub(origin, "--hub", Some("test")).unwrap()),
             devices: Some(devices.clone()),
             permits: Arc::new(tokio::sync::Semaphore::new(2)),

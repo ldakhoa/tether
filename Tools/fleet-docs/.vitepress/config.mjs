@@ -32,6 +32,8 @@ const groups = [
   ['Automate', [
     ['fleet-agents.md', 'Connect agents and CI',
       'Give Claude Code, Codex, Cursor and CI jobs an iOS simulator or Android emulator on your own Macs, step by step.'],
+    ['fleet-cloud-ios.md', 'Use your Mac from a cloud agent',
+      'Build an exact Git revision on your Mac, check it on one disposable iPhone simulator and watch from a signed-in browser.'],
     ['fleet-device-control.md', 'Device control',
       'Let AI agents and CI jobs control virtual iOS and Android devices on your Macs, and limit which tokens may.'],
     ['fleet-files-and-ports.md', 'Files, ports and adb',

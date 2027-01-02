@@ -524,8 +524,12 @@ fn mcp(p: &Parsed) -> Built {
             origin: positional(p, 1, "hub origin")?.to_owned(),
             screenshots: p.has("allow-screenshots"),
             devices: access,
+            build_project: tether_fleet_client::fleet_mcp::build_project(p)?,
         })
         .without_launch());
+    }
+    if p.value("build-project").is_some() {
+        return Err("--build-project only applies to mcp fleet".into());
     }
     if p.has("allow-screenshots") {
         return Err("--allow-screenshots only applies to mcp fleet".into());
@@ -3960,13 +3964,15 @@ pub static COMMANDS: &[Cmd] = &[
         name: "mcp",
         group: Group::Control,
         summary: "Show or switch Tether's MCP server, and connect agents to it.",
-        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--token-file <path>] [--allow-devices [--physical] [--allow-flow-files] [--allow-save-flows] [--allow-installs] [--allow-private-downloads] [--allow-clear-state] [--allow-recordings] [--allow-files <folder>] [--allow-ports [--allow-hosts <host[:port],…>] [--allow-egress]] [--allow-adb] [--allow-device-changes] [--allow-logs] [--allow-guest-commands] [--allow-save-baseline] [--share-live [--live-grid] [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
+        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--token-file <path>] [--build-project <name@id>] [--allow-devices [--physical] [--allow-flow-files] [--allow-save-flows] [--allow-installs] [--allow-private-downloads] [--allow-clear-state] [--allow-recordings] [--allow-files <folder>] [--allow-ports [--allow-hosts <host[:port],…>] [--allow-egress]] [--allow-adb] [--allow-device-changes] [--allow-logs] [--allow-guest-commands] [--allow-save-baseline] [--watch-private | --share-live [--live-grid] [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
         options: &[
+            tether_fleet_client::fleet_mcp::BUILD_PROJECT,
             tether_fleet_client::fleet_mcp::ALLOW_DEVICES,
             tether_fleet_client::fleet_mcp::PHYSICAL,
             tether_fleet_client::fleet_mcp::ALLOW_INSTALLS,
             tether_fleet_client::fleet_mcp::ALLOW_PRIVATE_DOWNLOADS,
             tether_fleet_client::fleet_mcp::ALLOW_CLEAR_STATE,
+            tether_fleet_client::fleet_mcp::WATCH_PRIVATE,
             tether_fleet_client::fleet_mcp::SHARE_LIVE,
             tether_fleet_client::fleet_mcp::LIVE_GRID,
             tether_fleet_client::fleet_mcp::SHARE_VERIFIED_FLOWS,

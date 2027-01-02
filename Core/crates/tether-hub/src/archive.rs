@@ -8,6 +8,7 @@ use flate2::bufread::GzDecoder;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use rawzip::extra_fields::ExtraFieldId;
+use rawzip::time::{UtcDateTime, ZipDateTimeKind};
 use rawzip::{CompressionMethod, RECOMMENDED_BUFFER_SIZE, ZipArchive, ZipArchiveWriter};
 use unicode_normalization::UnicodeNormalization;
 
@@ -256,6 +257,7 @@ impl Contents {
         directory: bool,
         mode: u32,
         size: u64,
+        modified: Option<UtcDateTime>,
         data: &mut dyn Read,
     ) -> Result<()> {
         self.remaining = self.remaining.checked_sub(size).ok_or(TOO_LARGE)?;
@@ -321,8 +323,8 @@ impl Contents {
         self.profile |= relative == PROFILE && size != 0;
         if relative == "Info.plist" {
             self.manifest = read_small(data, size, MAX_MANIFEST)?;
-            write_file(ipa, &name, mode, &mut self.manifest.as_slice())?;
-        } else if write_file(ipa, &name, mode, data)? != size {
+            write_file(ipa, &name, mode, modified, &mut self.manifest.as_slice())?;
+        } else if write_file(ipa, &name, mode, modified, data)? != size {
             return Err("An archive file has the wrong size.".into());
         }
         Ok(())
@@ -351,10 +353,16 @@ fn write_file(
     archive: &mut ZipArchiveWriter<impl Write>,
     name: &str,
     mode: u32,
+    modified: Option<UtcDateTime>,
     data: &mut dyn Read,
 ) -> Result<u64> {
-    let (mut entry, config) = archive
-        .new_file(name)
+    // CoreSimulator can keep an old binary when a replacement has the
+    // same size and mtime. Don't flatten all revisions to the ZIP epoch.
+    let mut file = archive.new_file(name);
+    if let Some(time) = modified.filter(|time| (1980..=2107).contains(&time.year())) {
+        file = file.last_modified(time);
+    }
+    let (mut entry, config) = file
         .unix_permissions(0o100644 | (mode & 0o111))
         .compression_method(CompressionMethod::DEFLATE)
         .start()?;
@@ -429,6 +437,20 @@ fn read_zip(mut source: File, contents: &mut Contents) -> Result<()> {
                 header.is_dir(),
                 mode,
                 header.uncompressed_size_hint(),
+                match header.last_modified() {
+                    ZipDateTimeKind::Utc(time) => Some(time),
+                    // DOS dates have no zone. Keep the writer's wall time,
+                    // independent of which machine is running the hub.
+                    ZipDateTimeKind::Local(time) => UtcDateTime::from_components(
+                        time.year(),
+                        time.month(),
+                        time.day(),
+                        time.hour(),
+                        time.minute(),
+                        time.second(),
+                        time.nanosecond(),
+                    ),
+                },
                 &mut entry.verifying_reader(data),
             )
         };
@@ -498,6 +520,12 @@ fn read_tar(source: File, contents: &mut Contents) -> Result<()> {
                     kind.is_dir(),
                     entry.header().mode()?,
                     size,
+                    entry
+                        .header()
+                        .mtime()
+                        .ok()
+                        .and_then(|t| i64::try_from(t).ok())
+                        .map(UtcDateTime::from_unix),
                     &mut entry,
                 )?;
             }
