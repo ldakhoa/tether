@@ -11,20 +11,22 @@ iOS build still needs Xcode.
 ## From a Cloud chat to Tether
 
 The [preview skill](codex-plugin/skills/preview/SKILL.md) finds the SwiftUI target
-in the user's project. It asks the Cloud environment's iPhone and iPad skill to
-compile the app and serve the result on loopback. The compiler and its runner
-stay in that environment. The plugin supplies the other half of the preview.
+in the user's project. Tether's [own compiler](swiftui/hot/README.md) builds the
+app on the Cloud computer, serves it on loopback and turns each saved edit into
+code for the running app. Where that compiler cannot be installed, the skill asks
+the Cloud environment's iPhone and iPad skill to compile the app, without hot reload.
 
 - The [setup helper](codex-plugin/skills/preview/scripts/prepare.py) fetches a
-  fixed Tether commit and runs `make web-preview` in a temporary checkout
-  outside the app. It reuses a private cache and checks the program's digest.
+  fixed Tether commit and runs `make web-preview` in a checkout in a private cache
+  outside the app. It reuses that cache and checks the program's digest. With
+  `--watch` it installs Swift and runs `build.py watch` from the same checkout.
 - The [packager](package_codex.py) also has a `--bundled` mode for isolated
   environments. Its separate skill restores the server, browser files, model
   and notices from the ZIP. It checks each file and stops on damage.
 - The skill passes the runner port and build ID to Tether. It checks for a
   separate owner-only HTTP port and links to the Tether viewer through that
   portal. The shared Cloud browser can also reach the viewer on loopback.
-  For edits, the previous app stays available until the new build passes a check.
+  Each viewer follows the same compiler, so an edit reaches all of them.
   Launching a preview does not require a layout tool call.
 
 For an owner-only HTTP preview, Cloud forwards the public host and scheme.

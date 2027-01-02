@@ -18,8 +18,9 @@ skills-only package has no hosted layout tools.
 
 ## What the preview uses
 
-- Codex reads the selected project and uses the Cloud SwiftUI compiler to build
-  it. The compiler serves the app and its license notices on the Cloud computer.
+- Codex reads the selected project. Tether's SwiftUI compiler builds it on the
+  Cloud computer and reads its files again when they change. If that compiler
+  cannot be installed, Codex uses the built-in one. The compiler serves the app and its license notices on the Cloud computer.
   Tether reads that build, its name and identifier to show the right app.
 - The SwiftUI runner stays on the Cloud computer's loopback interface.
   With an owner-only link, OpenAI delivers the Tether page, the compiled app
@@ -40,7 +41,8 @@ skills-only package has no hosted layout tools.
 
 ## Where data stays and how to remove it
 
-The server holds the compiled build in memory. Quit the simulated app to
+The server holds the compiled build in memory. Compiled code of the app is also in
+the plugin's cache folder on the Cloud computer. Quit the simulated app to
 discard its running state. Stop the preview and compiler runner to release both
 services. The browser tab uses session storage for simulator names, selections
 and build identifiers. Close the tab and clear its site data to remove them.
@@ -48,11 +50,12 @@ and build identifiers. Close the tab and clear its site data to remove them.
 Saved review files, downloaded captures, recordings, compiler output and the
 plugin's runtime cache can outlast the preview. They remain until you delete
 the files or the Cloud environment removes them. The runtime cache contains
-Tether code and browser assets. It does not contain the app project. Ask Codex
+Tether code, browser assets, the SwiftUI runtime and code compiled from the app.
+Swift and its WebAssembly SDK are installed in the home folder. Ask Codex
 to identify the files created for the preview before removing them.
 
-The source marketplace and default ZIP download Tether and dependencies from GitHub
-and the npm registry. Those services can receive ordinary download information
+The source marketplace and default ZIP download Tether, its SwiftUI runtime and dependencies
+from GitHub and the npm registry, and Swift from download.swift.org and www.swift.org. Those services can receive ordinary download information
 such as the computer's network address and the requested package versions.
 Setup does not send them your app. The bundled ZIP includes its runtime.
 

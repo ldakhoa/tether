@@ -22,8 +22,8 @@ MANIFEST = ".codex-plugin/plugin.json"
 COMMON = ("assets/icon.png", f"{SKILL}/agents/openai.yaml")
 FILES = (
     MANIFEST, ".mcp.json", *COMMON, f"{SKILL}/SKILL.md", f"{SKILL}/references/hosted.md",
-    f"{SKILL}/references/layout.md", f"{SKILL}/scripts/prepare.py", f"{SKILL}/scripts/measure.py",
-    f"{SKILL}/scripts/profiles.json", f"{SKILL}/scripts/portal.patch",
+    f"{SKILL}/references/built-in-compiler.md", f"{SKILL}/references/layout.md", f"{SKILL}/scripts/prepare.py",
+    f"{SKILL}/scripts/measure.py", f"{SKILL}/scripts/profiles.json",
 )
 
 
