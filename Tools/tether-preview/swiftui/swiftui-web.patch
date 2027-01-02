@@ -30,6 +30,79 @@ index f27e69aa..f64022e0 100644
      /// The screen's brightness, 0 to 1. Setting a new value posts `brightnessDidChangeNotification`
      /// (the page cannot dim the display, so the value is only kept).
      public var brightness: CGFloat = 1 {
+diff --git a/Packages/WebGraphics/Sources/WebFoundation/DarwinSurface.swift b/Packages/WebGraphics/Sources/WebFoundation/DarwinSurface.swift
+index 468fb0aa..30a435a9 100644
+--- a/Packages/WebGraphics/Sources/WebFoundation/DarwinSurface.swift
++++ b/Packages/WebGraphics/Sources/WebFoundation/DarwinSurface.swift
+@@ -25,7 +25,7 @@ public func dlsym(_ handle: UnsafeMutableRawPointer?, _ symbol: UnsafePointer<CC
+     _WebStub.used("dlsym(_:_:)", "nil, as no symbol can be looked up at run time")
+     return nil
+ }
+-public func dlclose(_ handle: UnsafeMutableRawPointer) -> Int32 { 0 }
++public func dlclose(_ handle: UnsafeMutableRawPointer?) -> Int32 { 0 }
+ /// The last loader error: none is recorded, so nil.
+ public func dlerror() -> UnsafeMutablePointer<CChar>? { nil }
+ 
+diff --git a/Packages/WebGraphics/Sources/WebFoundation/NSNumber.swift b/Packages/WebGraphics/Sources/WebFoundation/NSNumber.swift
+index 6a849447..38ba0789 100644
+--- a/Packages/WebGraphics/Sources/WebFoundation/NSNumber.swift
++++ b/Packages/WebGraphics/Sources/WebFoundation/NSNumber.swift
+@@ -181,11 +181,15 @@ extension NSNumber {
+     public func compare(_ otherNumber: NSNumber) -> ComparisonResult {
+         if self < otherNumber { return .orderedAscending }
+         if otherNumber < self { return .orderedDescending }
+-        return .orderedSame
++        // What is not a number comes before every number.
++        let missing = doubleValue.isNaN, otherMissing = otherNumber.doubleValue.isNaN
++        return missing == otherMissing ? .orderedSame : missing ? .orderedAscending : .orderedDescending
+     }
+ 
+     public func isEqual(to number: NSNumber) -> Bool { self == number }
+ 
++    // Apple's has no operators of its own, and packages write theirs (SwiftyJSON).
++    @_disfavoredOverload
+     public static func == (lhs: NSNumber, rhs: NSNumber) -> Bool {
+         switch (lhs.storage, rhs.storage) {
+         case (.int(let a), .int(let b)): return a == b
+@@ -194,6 +198,7 @@ extension NSNumber {
+         }
+     }
+ 
++    @_disfavoredOverload
+     public static func < (lhs: NSNumber, rhs: NSNumber) -> Bool {
+         switch (lhs.storage, rhs.storage) {
+         case (.int(let a), .int(let b)): return a < b
+diff --git a/Packages/WebGraphics/Sources/WebFoundation/Responder.swift b/Packages/WebGraphics/Sources/WebFoundation/Responder.swift
+index 69c962cf..ac43c555 100644
+--- a/Packages/WebGraphics/Sources/WebFoundation/Responder.swift
++++ b/Packages/WebGraphics/Sources/WebFoundation/Responder.swift
+@@ -40,6 +40,8 @@ public struct CharacterSet: @unchecked Sendable {
+         return CharacterSet { self.predicate($0) && !other.predicate($0) }
+     }
+     public mutating func insert(charactersIn string: String) { self = union(CharacterSet(charactersIn: string)) }
++    public mutating func remove(charactersIn string: String) { self = subtracting(CharacterSet(charactersIn: string)) }
++    public mutating func remove(_ character: Unicode.Scalar) { self = subtracting(CharacterSet(scalars: [character])) }
+     public mutating func formUnion(_ other: CharacterSet) { self = union(other) }
+ 
+     /// Whether every member is also in `other`. A set given only by its predicate is checked
+diff --git a/Packages/WebGraphics/Sources/WebFoundationFormats/NSObjects.swift b/Packages/WebGraphics/Sources/WebFoundationFormats/NSObjects.swift
+index 3bbbab55..7efcaf5d 100644
+--- a/Packages/WebGraphics/Sources/WebFoundationFormats/NSObjects.swift
++++ b/Packages/WebGraphics/Sources/WebFoundationFormats/NSObjects.swift
+@@ -394,6 +394,13 @@ public final class NSURL: _WebNSValue, _WebValueObject, @unchecked Sendable {
+         self.init(_webValue: url)
+     }
+     public convenience init(fileURLWithPath path: String) { self.init(_webValue: URL(fileURLWithPath: path)) }
++    /// Sets one of the values that `URL.setResourceValues(_:)` keeps, which are the file's dates.
++    public func setResourceValue(_ value: Any?, forKey key: URLResourceKey) throws {
++        var url = _webValue, values = URLResourceValues()
++        if key == .creationDateKey { values.creationDate = value as? Date }
++        if key == .contentModificationDateKey { values.contentModificationDate = value as? Date }
++        try url.setResourceValues(values)
++    }
+     #if canImport(ObjectiveC)
+     // `@objc`, as on Apple, so a key path can run through a URL: Hipstapaper's
+     // `#keyPath(CD_Website.cd_resolvedURL.absoluteString)` in an `NSPredicate`.
 diff --git a/Packages/WebGraphics/Sources/WebGraphics/Input/HostedScene.swift b/Packages/WebGraphics/Sources/WebGraphics/Input/HostedScene.swift
 index 8aa14bf2..05979854 100644
 --- a/Packages/WebGraphics/Sources/WebGraphics/Input/HostedScene.swift

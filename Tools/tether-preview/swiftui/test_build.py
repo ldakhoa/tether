@@ -39,8 +39,12 @@ class BuildTests(unittest.TestCase):
         self.write("Other.swift", "@main struct B: App {}")
         with self.assertRaisesRegex(ValueError, "More than one @main"):
             build.check_entry(build.swift_sources(self.folder))
+        # A package inside the app's folder has source of its own.
+        self.write("Kit/Package.swift")
+        self.write("Kit/Sources/Kit/Kit.swift")
+        self.assertEqual(len(build.swift_sources(self.folder)), 3)
         self.write("Package.swift")
-        with self.assertRaisesRegex(ValueError, "manifest"):
+        with self.assertRaisesRegex(ValueError, "is a package"):
             build.swift_sources(self.folder)
 
     def test_an_edit_replaces_only_the_changed_files(self):
@@ -106,6 +110,22 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(" ".join(read.split()), " ".join(
             text.replace("#if os(iOS) &&", "#if true &&").replace("targetEnvironment( simulator ) || os( iOS )", "true || true")
             .replace("#if !os(iOS)", "#if !true").split()))
+
+    def test_source_does_without_what_only_apple_or_a_test_has(self):
+        def read(text, c_modules=frozenset()):
+            read = build.read_source(self.write("App.swift", text), c_modules).decode()
+            self.assertEqual(len(read.splitlines()), len(text.splitlines()))
+            return " ".join(read.split())
+        self.assertEqual(read("#if canImport(XCTest) && os(WASI)\n#endif"), "#if false && os(WASI) #endif")
+        self.assertEqual(read("#if os(WASI)\nimport XCTest\n#endif"), "#if false import XCTest #endif")
+        self.assertEqual(read("#if DEBUG && os(iOS)\nimport MachO\n#endif"), "#if false && true import MachO #endif")
+        self.assertEqual(read("task.urlSession?(session, task: task)\nself.onTap?(1)"), "task.urlSession (session, task: task) self.onTap?(1)")
+        self.assertEqual(read("@main\nclass AppDelegate: NSObject, UIApplicationDelegate {}"),
+                         "@main final class AppDelegate: NSObject, UIApplicationDelegate {}")
+        self.assertEqual(read("@objcMembers class A { @objc(go:) dynamic func go(_ a: Int) {} }"), "class A { dynamic func go(_ a: Int) {} }")
+        # The header of a C module has to see the same platform, unless the file is about views.
+        self.assertEqual(read("import Shims\n#if os(iOS)\n#endif", {"Shims"}), "import Shims #if os(iOS) #endif")
+        self.assertEqual(read("import Shims\nimport UIKit\n#if os(iOS)\n#endif", {"Shims"}), "import Shims import UIKit #if true #endif")
 
     def test_an_app_keeps_its_own_name_for_a_color(self):
         self.write("App/Assets.xcassets/brand.colorset/Contents.json")

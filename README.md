@@ -80,7 +80,7 @@ Three edits to the app’s source, each saved while the app runs. Recorded in re
 - **Codex Cloud:** For hot reload, ask Codex to [set up Tether’s own compiler](Tools/tether-preview/swiftui/README.md#set-up-once) and run [`build.py watch`](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app) with `--browser`. The [Tether Preview plugin](Tools/tether-preview/README.md#with-the-tether-preview-plugin) opens your app too, but it uses Codex’s compiler, which needs a new build for each edit.
 - **Your Linux computer:** [Set up the compiler](Tools/tether-preview/swiftui/README.md#set-up-once), then [watch your source](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app).
 
-An independent implementation of SwiftUI draws the app, not Apple’s, and it covers only part of the API. Swift package dependencies and projects with more than one target aren’t supported. Check your app in a simulator before you ship. [All limits](Tools/tether-preview/swiftui/README.md#limits)
+An independent implementation of SwiftUI draws the app, not Apple’s, and it covers only part of the API. It compiles the Swift packages that your app uses, but not ones that are only a binary or a macro. Check your app in a simulator before you ship. [All limits](Tools/tether-preview/swiftui/README.md#limits)
 
 ## Tether Fleet
 

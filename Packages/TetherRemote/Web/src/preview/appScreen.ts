@@ -47,7 +47,7 @@ export interface Picture { bitmap: ImageBitmap; shown: string }
 export type AppCommand = AppScreen & (AppRequest | PictureRequest);
 
 /** One of the things that make up an app whose source is followed (swiftui/hot/engine.py). */
-export interface AppPart { kind: 'assets' | 'app' | 'edit'; code: string; forget: string[] }
+export interface AppPart { kind: 'assets' | 'library' | 'app' | 'edit'; code: string; forget: string[] }
 
 interface ArtifactDocument { exists: boolean; data(): unknown }
 interface ArtifactData {

@@ -80,7 +80,7 @@ Tether は Swift のソースを WebAssembly にコンパイルし、ブラウ�
 - **Codex Cloud：** ホットリロードを使うには、[Tether のコンパイラをセットアップ](Tools/tether-preview/swiftui/README.md#set-up-once)し、`--browser` を付けて [`build.py watch`](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app) を実行するよう Codex に頼みます。[Tether Preview プラグイン](Tools/tether-preview/README.md#with-the-tether-preview-plugin)でもアプリを開けますが、Codex のコンパイラを使うため、変更のたびにビルドし直す必要があります。
 - **手元の Linux：** [コンパイラをセットアップ](Tools/tether-preview/swiftui/README.md#set-up-once)し、[ソースの変更を監視](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app)します。
 
-アプリの描画には Apple の SwiftUI ではなく独立した実装を使い、対応する API は一部です。Swift パッケージへの依存や、複数のターゲットを持つプロジェクトには対応していません。公開する前にシミュレータで確認してください。[すべての制限](Tools/tether-preview/swiftui/README.md#limits)
+アプリの描画には Apple の SwiftUI ではなく独立した実装を使い、対応する API は一部です。アプリが使う Swift パッケージも一緒にコンパイルしますが、バイナリやマクロだけのパッケージには対応していません。公開する前にシミュレータで確認してください。[すべての制限](Tools/tether-preview/swiftui/README.md#limits)
 
 ## Tether Fleet
 

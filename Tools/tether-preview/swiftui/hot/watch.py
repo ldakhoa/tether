@@ -11,6 +11,7 @@ import traceback
 from urllib.parse import parse_qs, urlsplit
 
 import build
+from packages import Packages
 from hot.engine import CompileError, Engine
 
 POLL_SECONDS = 0.1
@@ -55,12 +56,12 @@ class Handler(build.Handler):
         self.answer(item)
 
 
-def stamps(source):
-    """When each file of the app was last written. None while an editor is replacing one."""
+def stamps(*sources):
+    """When each file of the app and its own packages was last written. None while an editor is replacing one."""
     try:
-        files = [source] if source.is_file() else [
+        files = [file for source in sources for file in ([source] if source.is_file() else [
             path for path in source.rglob("*")
-            if path.is_file() and not build.SKIPPED.intersection(path.relative_to(source).parts)]
+            if path.is_file() and not build.SKIPPED.intersection(path.relative_to(source).parts)])]
         return {path: path.stat().st_mtime_ns for path in files} or None
     except OSError:
         return None
@@ -70,12 +71,12 @@ def follow(engine, state, seen):
     """Bring the running app up to date after each save. `seen` is from before the app was read."""
     while True:
         time.sleep(POLL_SECONDS)
-        now = stamps(engine.source)
+        now = stamps(engine.source, *engine.folders)
         # A save of several files, or in several steps, counts once it is over.
         if now is None or now == seen:
             continue
         time.sleep(POLL_SECONDS)
-        if stamps(engine.source) != now:
+        if stamps(engine.source, *engine.folders) != now:
             continue
         seen = now
         update(engine, state)
@@ -109,7 +110,9 @@ def watch(source, name, port, tether, options):
     if tether and not tether.is_file():
         raise ValueError(f"{tether} is missing. Run make web-preview at the root of the checkout.")
     engine = Engine(source, name)
-    seen = stamps(engine.source)
+    files = build.swift_sources(engine.source)
+    build.check_tools()
+    seen = stamps(engine.source, *Packages(engine.source, files).folders())
     try:
         state = State(engine.start())
     except CompileError as error:

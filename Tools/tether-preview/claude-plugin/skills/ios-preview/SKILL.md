@@ -24,7 +24,8 @@ environment's settings, and that a new session then has it.
 ## Write the app
 
 One `@main` App with a `WindowGroup`, in one Swift file or one folder. Keep an existing app's files
-where they are and pass only the app target's folder. Use a labeled `Button` for everything that is
+where they are and pass only the app target's folder. Swift packages that its Xcode project or a
+`Package.swift` around the folder names are compiled with it. Use a labeled `Button` for everything that is
 tapped. Let backgrounds ignore the safe area and keep text and controls inside it.
 
 ## Build and check

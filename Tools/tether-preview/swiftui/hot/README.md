@@ -12,7 +12,10 @@ page without an app. That takes a few minutes, once for all apps and until the p
 changes. It has every optional part of the runtime, every framework in `FRAMEWORKS`
 ([build.py](../build.py)) and all of Swift's libraries, so that no app and no edit needs another
 build. It is optimized for size, and the app is not. An app is then only its own code, which
-[engine.py](engine.py) compiles into a WebAssembly module for that page.
+[engine.py](engine.py) compiles into a WebAssembly module for that page. Its Swift packages are
+another module, which [library.py](library.py) makes and the page loads before the app. Each target of
+a package is compiled once and kept in `hot/packages` of the cache for every app that uses the same
+source.
 
 ## What an edit becomes
 
@@ -23,6 +26,8 @@ with the ones the app runs. Then the engine compiles as little as it can.
 |---|---|---|
 | Bodies of functions and computed properties, new functions and types | Only those, as `@_dynamicReplacement` | Everything |
 | Anything else in Swift: stored properties, enum cases, the `App`, removed code | The files it affects, linked as the app's module again | State, as described below |
+| Bodies of functions and computed properties, in a package of the app's own repository | Only those, in the same patch | Everything |
+| Anything else in a package | The files of that package, and the app | Nothing. The app is opened again |
 | Assets and other resources | Nothing. The page gets a new list of them | Everything |
 | Anything in an app with an application delegate, a `main.swift` or a UIKit start, unless a patch is enough | The files it affects | Nothing. The app is opened again |
 
@@ -43,8 +48,8 @@ so this also works for an app that stops as it opens.
    [hot.js](hot.js) keeps that memory and that part of the function table free. A relocatable
    (`-shared`) module does not work: the linker writes Swift's relative pointers wrong there. Each
    module has a stack of its own.
-3. The app is a list of at most three parts: its assets, the latest whole module and the patch after
-   it. A page that opens later loads them all, and one that is open loads the new ones.
+3. The app is a list of at most four parts: its assets, its packages, the latest whole module and the
+   patch after it. A page that opens later loads them all, and one that is open loads the new ones.
 
 Where the parts come from depends on where the app runs:
 

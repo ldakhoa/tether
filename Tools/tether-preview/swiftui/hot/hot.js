@@ -13,7 +13,7 @@ export function hotReload(fail) {
   stopped.catch(() => {});
   const shown = new Promise(resolve => document.addEventListener('swiftuiwebready', resolve, { once: true }));
   const instantiate = WebAssembly.instantiate;
-  let runtime, app;
+  let runtime, library = {}, app;
   WebAssembly.instantiate = async (source, imports) => {
     const result = await instantiate(source, imports);
     WebAssembly.instantiate = instantiate;
@@ -23,6 +23,23 @@ export function hotReload(fail) {
     runtime.__indirect_function_table.grow(ROOM_TABLE);
     return result;
   };
+
+  /** A package can declare a function of the runtime with other parameters than it has, as
+      swift-collections does. JavaScript's functions fit any. The browser says which one it is about. */
+  async function adapt(module, imports) {
+    for (const adapted = new Set(); ;) {
+      try {
+        return await instantiate(module, imports);
+      } catch (error) {
+        const words = new Set(String(error?.message).split(/[^\w$]+/));
+        const name = Object.keys(imports.env).find(name => words.has(name) && !adapted.has(name) && typeof imports.env[name] === 'function');
+        if (!(error instanceof WebAssembly.LinkError) || !name) throw error;
+        const found = imports.env[name];
+        imports.env[name] = (...values) => found(...values);
+        adapted.add(name);
+      }
+    }
+  }
 
   /** `around` has what a patch uses of the app it is for. */
   async function link(bytes, around = {}) {
@@ -34,7 +51,7 @@ export function hotReload(fail) {
     };
     for (const { module: from, name } of WebAssembly.Module.imports(module)) {
       if (name in imports[from]) continue;
-      const found = around[name] ?? runtime[name];
+      const found = around[name] ?? library[name] ?? runtime[name];
       if (!found) throw new Error('Missing from the running app: ' + name);
       if (from === 'env') {
         // In place of a private method that it never calls, the runtime has one that takes nothing and
@@ -50,7 +67,7 @@ export function hotReload(fail) {
       }
       imports[from][name] = new WebAssembly.Global({ value: 'i32', mutable: true }, address);
     }
-    const { exports } = await instantiate(module, imports);
+    const { exports } = await adapt(module, imports);
     exports.__wasm_apply_data_relocs?.();
     exports.__wasm_call_ctors();
     return exports;
@@ -107,6 +124,11 @@ export function hotReload(fail) {
         continue;
       }
       const made = await link(bytes(code), app);
+      if (kind === 'library') {
+        // The app's packages. Nothing in them runs by itself.
+        library = made;
+        continue;
+      }
       made.tether_hot_register();
       if (kind === 'app') app = made;
     }
