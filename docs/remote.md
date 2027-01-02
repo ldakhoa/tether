@@ -319,8 +319,13 @@ other apps, web views, or when it cannot identify the foreground app or active f
 If delivery is uncertain, check the field before retrying. Tether never resends the text
 automatically. US keyboard input and explicit clipboard actions are unchanged.
 
-When a tool or flow explicitly asks for direct typing with `clear`, the helper asks the
-app to replace the whole field in one edit. A refusal does not trigger a separate Delete.
+For direct typing with `clear`, the helper asks the app to replace the whole field in one
+edit. This includes replacements where `auto` or `fill` selects direct typing. Tether checks
+that the same app process is still in front. For automatic replacements the helper also
+checks that the original field still has focus, including inside a web page. If the helper
+predates that check, relaunch the app through Tether. If a populated field already has keyboard focus,
+`fill` checks the field again and skips the tap that would collapse the selection.
+A refusal does not trigger a separate Delete.
 In a web view the helper must be able to verify the full selection before replacing a
 nonempty field. Some inputs, including email fields, may not expose that selection.
 

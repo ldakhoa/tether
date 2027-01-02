@@ -37,16 +37,18 @@ struct DirectTyping {
             let advice = sandboxed
                 ? "Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input."
                 : "Tether could not connect to the app's typing helper. Launch the app through Tether."
-            throw DeviceError.operationFailed("\(advice) If you used clear with auto or fill, the field may already be empty.")
+            throw DeviceError.operationFailed(advice)
         case .unavailable: throw DeviceError.operationFailed("Launch the app through Tether and focus an editable field for direct typing.")
-        case .unknown: throw DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")
+        case .ready, .unknown: throw DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")
         }
     }
 }
 
 extension DirectTyping {
-    /// Decide again at dispatch. A successful check before Select All is not permission
-    /// to send text to an app that came to the front during the clear.
+    private static let blocked = DeviceError.operationFailed("The simulator sandbox blocks automatic typing for this text. The field was not cleared. Use keys for US keyboard input.")
+    private static let focus = DeviceError.operationFailed("Focus a field in an app enabled for direct typing on this Mac.")
+
+    /// An app on the web list can take printable keyboard text as well as Unicode.
     func automaticTarget(
         for text: String, keyboard: Bool, foreground: () async throws -> AppInfo?
     ) async throws -> (app: AppInfo, pid: Int32, web: Bool)? {
@@ -54,30 +56,50 @@ extension DirectTyping {
         try Task.checkCancellation()
         let app = try? await foreground()
         try Task.checkCancellation()
-        let focus = DeviceError.operationFailed("Focus a field in an app enabled for direct typing on this Mac.")
-        guard let app, let pid = app.processID else { throw focus }
+        guard let app, let pid = app.processID else { throw Self.focus }
         let web = webBundles.contains(app.bundleID)
         if allows(app) && (!keyboard || web) { return (app, pid, web) }
-        guard keyboard else { throw focus }
+        guard keyboard else { throw Self.focus }
         return nil
     }
 
     /// With a direct typing policy, auto never pastes non-keyboard text. Without one,
     /// check the pasteboard policy without reading or writing any clipboard contents.
+    @discardableResult
     static func checkReplacement(
         _ text: String, policy: DirectTyping?, sandboxed: Bool, clipboard: SimulatorClipboardAccess,
         foreground: () async throws -> AppInfo?
-    ) async throws {
+    ) async throws -> (app: AppInfo, pid: Int32, web: Bool)? {
         let keyboard = USKeyboardLayout.keystrokes(for: text) != nil
         guard let policy else {
             if !keyboard, let reason = clipboard.typingRefusal(of: text) {
                 throw DeviceError.operationFailed(reason)
             }
-            return
+            return nil
         }
-        let blocked = DeviceError.operationFailed("The simulator sandbox blocks automatic typing for this text. The field was not cleared. Use keys for US keyboard input.")
         if sandboxed && !keyboard { throw blocked }
-        let target = try await policy.automaticTarget(for: text, keyboard: keyboard, foreground: foreground)
-        if sandboxed && target != nil { throw blocked }
+        guard let target = try await policy.automaticTarget(for: text, keyboard: keyboard, foreground: foreground) else {
+            return nil
+        }
+        if sandboxed { throw blocked }
+        guard target.pid > 0 else { throw focus }
+        return target
+    }
+
+    /// Even another approved app must not receive a replacement intended for the first one.
+    /// Losing the route between the two checks stops the edit without falling back to keys.
+    static func replaceInApp(
+        _ text: String, processID: Int32, policy: DirectTyping?, sandboxed: Bool,
+        foreground: () async throws -> AppInfo?, replace: (String, Bool) async throws -> SimulatorTextInput.Outcome
+    ) async throws {
+        guard !sandboxed else { throw blocked }
+        guard processID > 0, let policy else { throw focus }
+        let keyboard = USKeyboardLayout.keystrokes(for: text) != nil
+        guard let target = try await policy.automaticTarget(for: text, keyboard: keyboard, foreground: foreground),
+              target.pid == processID else { throw focus }
+        try Task.checkCancellation()
+        let outcome = try await replace(target.app.bundleID, target.web)
+        try Task.checkCancellation()
+        try confirm(target.web && outcome == .unsupported ? .unavailable : outcome)
     }
 }

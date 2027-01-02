@@ -223,6 +223,13 @@ pub enum TypingRoute {
     Keys,
 }
 
+/// The process and focused field checked for one automatic replacement.
+/// Pass the opaque focus value back to the device without displaying or recording it.
+pub struct ReplacementTarget {
+    pub process_id: i32,
+    pub focus: String,
+}
+
 /// An open connection to one running device.
 #[async_trait]
 pub trait DeviceSession: Send + Sync {
@@ -451,6 +458,22 @@ pub trait DeviceSession: Send + Sync {
     /// This check sends no input. The edit itself may still fail.
     async fn check_auto_replacement(&self, _text: &str) -> DeviceResult<()> {
         Ok(())
+    }
+
+    /// Return the app and field that can accept a replacement in one edit, or use the
+    /// ordinary keyboard path. Reject unsupported input before either path sends anything.
+    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<ReplacementTarget>> {
+        self.check_auto_replacement(text).await?;
+        Ok(None)
+    }
+
+    /// Recheck the process and focus at dispatch. Never fall back to deletion or typing.
+    async fn replace_text_in_app(
+        &self,
+        _text: &str,
+        _target: ReplacementTarget,
+    ) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("in-app replacement".into()))
     }
 
     /// Types into whatever has keyboard focus.

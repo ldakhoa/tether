@@ -317,7 +317,30 @@ static NSString *TVPInsertFlutterText(UIView *view, NSString *text, BOOL replace
     return nil;
 }
 
-static NSString *TVPInsertText(NSString *text, BOOL web, BOOL replace, void (^finish)(NSString *)) {
+// Main thread only. A pending check must not keep the field alive.
+@interface TVPReplacement : NSObject
+@property (nonatomic, weak) UIView *responder;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic, copy) NSString *focus;
+@property (nonatomic) NSNumber *flutterClient;
+@property (nonatomic) BOOL web;
+@end
+
+@implementation TVPReplacement
+@end
+
+static NSString *TVPInsertText(NSString *text, BOOL web, BOOL replace, NSString *focus,
+                               BOOL prepare, void (^finish)(NSString *)) {
+    // Consume a matching request even if the app lost its window or keyboard focus.
+    static TVPReplacement *pending;
+    TVPReplacement *expected = nil;
+    if (prepare) {
+        pending = nil;
+    } else if (focus) {
+        if (![pending.focus isEqualToString:focus]) return @"unavailable";
+        expected = pending;
+        pending = nil;
+    }
     UIApplication *application = UIApplication.sharedApplication;
     if (application.applicationState != UIApplicationStateActive) return @"unavailable";
     UIWindow *window = nil;
@@ -337,8 +360,22 @@ static NSString *TVPInsertText(NSString *text, BOOL web, BOOL replace, void (^fi
             [stack addObjectsFromArray:view.subviews];
             continue;
         }
-        if (web && TVPInsertWebText(view, text, replace, finish)) return nil;
-        if ([view isKindOfClass:NSClassFromString(@"FlutterTextInputView")]) {
+        BOOL flutter = [view isKindOfClass:NSClassFromString(@"FlutterTextInputView")];
+        if (expected && (expected.responder != view || expected.window != view.window || expected.web != web ||
+                         (flutter && ![expected.flutterClient isEqual:TVPFlutterClient(view)]))) return @"unavailable";
+        if (prepare) {
+            NSNumber *client = flutter ? TVPFlutterClient(view) : nil;
+            if (flutter && !client) return @"unavailable";
+            pending = [TVPReplacement new];
+            pending.responder = view;
+            pending.window = view.window;
+            pending.focus = focus;
+            pending.flutterClient = client;
+            pending.web = web;
+        }
+        if (web && TVPInsertWebText(view, text, replace, focus, prepare, finish)) return nil;
+        if (flutter) {
+            if (prepare) return @"ready";
             return TVPInsertFlutterText(view, text, replace, finish);
         }
         BOOL field = [view isKindOfClass:UITextField.class];
@@ -346,6 +383,7 @@ static NSString *TVPInsertText(NSString *text, BOOL web, BOOL replace, void (^fi
         if (field ? !((UITextField *)view).enabled : !((UITextView *)view).editable) return @"refused";
         id<UITextInput> input = (id<UITextInput>)view;
         if (input.markedTextRange || view.window != window) return @"unavailable";
+        if (prepare) return @"ready";
         NSString *before = [(field ? ((UITextField *)view).text : ((UITextView *)view).text) copy] ?: @"";
         UITextRange *selection = input.selectedTextRange;
         UITextRange *range = TVPEditRange(input, selection, replace);
@@ -376,9 +414,17 @@ static TVPReply *TVPHandle(NSString *method, NSDictionary *params, NSInteger *ag
     }
     __block NSError *error = nil;
     if (TVPTypingHost) {
-        BOOL replace = [method isEqualToString:@"replaceText"];
+        BOOL prepare = [method isEqualToString:@"prepareReplacement"];
+        BOOL bound = [method isEqualToString:@"replaceFocusedText"];
+        BOOL replace = prepare || bound || [method isEqualToString:@"replaceText"];
         if (!replace && ![method isEqualToString:@"insertText"]) return [TVPReply error:TVPMakeError(@"unknownMethod", @"Typing only.")];
-        NSString *text = params[@"text"];
+        NSString *focus = nil;
+        if (prepare || bound) {
+            focus = params[@"focus"];
+            if (![focus isKindOfClass:NSString.class] || ![[NSUUID alloc] initWithUUIDString:focus] ||
+                (prepare && params[@"text"])) return [TVPReply error:TVPMakeError(@"badRequest", @"Invalid field check.")];
+        }
+        NSString *text = prepare ? @"" : params[@"text"];
         if (![text isKindOfClass:NSString.class] || (!text.length && !replace) || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 262144)
             return [TVPReply error:TVPMakeError(@"badRequest", @"Invalid text.")];
         __block NSString *status = @"unknown";
@@ -386,7 +432,7 @@ static TVPReply *TVPHandle(NSString *method, NSDictionary *params, NSInteger *ag
         dispatch_semaphore_t completed = dispatch_semaphore_create(0);
         if (!TVPRunOnMain(1, ^{
             @try {
-                status = TVPInsertText(text, TVPBool(params, @"web", NO), replace, ^(NSString *result) {
+                status = TVPInsertText(text, TVPBool(params, @"web", NO), replace, focus, prepare, ^(NSString *result) {
                     deferredResult = result;
                     dispatch_semaphore_signal(completed);
                 });

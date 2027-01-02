@@ -792,6 +792,23 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         }
     }
 
+    public func replaceTextInApp(_ text: String, target: ReplacementTarget) async throws {
+        guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
+        try checkOpen()
+        try await DirectTyping.replaceInApp(
+            text, processID: target.processID, policy: directTyping, sandboxed: capabilities.contains(.sandboxed)
+        ) {
+            // Preparing the guest can take time. Read the foreground process after it finishes.
+            _ = await GuestPreparation.passwordAutoFill.prepare(guest)
+            try checkOpen()
+            return try await foregroundApp()
+        } replace: { bundleID, web in
+            try checkOpen()
+            return await SimulatorTextInput.insert(text, simulator: device.id.rawValue, bundleID: bundleID,
+                                                   processID: target.processID, web: web, replace: true, focus: target.focus)
+        }
+    }
+
     var directTyping: DirectTyping? {
         guard device.platform == .iOS || device.platform == .iPadOS else { return nil }
         let environment = ProcessInfo.processInfo.environment

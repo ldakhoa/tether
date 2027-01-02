@@ -543,6 +543,25 @@ private final class MultiTouchSession: DeviceSession, @unchecked Sendable {
 }
 
 @Suite struct NewSessionDefaultsTests {
+    @Test func automaticReplacementKeepsTheExistingCheckAndRequiresExplicitAppSupport() async throws {
+        final class CheckedSession: DeviceSession {
+            let device = FakeBackend.sampleDevices()[0]
+            let capabilities: DeviceCapabilities = [.keyboard]
+            func checkAutoReplacement(_ text: String) async throws {
+                if text == "東京" { throw DeviceError.operationFailed("Unsupported text") }
+            }
+        }
+        let session: any DeviceSession = CheckedSession()
+        let target = try await session.autoReplacementTarget("ABC")
+        #expect(target == nil)
+        await #expect(throws: DeviceError.operationFailed("Unsupported text")) {
+            try await session.autoReplacementTarget("東京")
+        }
+        await #expect(throws: DeviceError.unsupported("replacing text in an app")) {
+            try await session.replaceTextInApp("ABC", target: ReplacementTarget(processID: 1, focus: "field"))
+        }
+    }
+
     @Test func liveTouchesGoThroughSendTouchesUnchanged() async throws {
         let session = MultiTouchSession()
         let touches = [

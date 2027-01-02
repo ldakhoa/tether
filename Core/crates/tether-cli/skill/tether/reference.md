@@ -297,8 +297,10 @@ app IDs if missing. Approval is per install. Check for partial success before an
   `typing` (`auto`, `direct` with the Mac's opt-in, `keys` for US characters) picks the route.
   With `direct` and `clear: true`, the app gets a single replacement. A refused edit sends no
   Delete or Return. The simulator sandbox does not support `direct`, even with the Mac's opt-in.
-  Use `typing: keys` for US keyboard input. With `clear: true`, `auto` or `fill` may already have
-  cleared the field when typing fails. Check the field before retrying.
+  Use `typing: keys` for US keyboard input. When `auto` or `fill` selects direct typing for a
+  replacement, the app checks that the same field has focus and gets one edit. If the helper
+  is out of date, relaunch the app through Tether. Keyboard and paste routes can still clear the field
+  before typing fails. Check the field before retrying.
 - `fill`: `fields`* (each one of `label`, `identifier` or `ref`, `text`*, `clear`), `submit`. A
   `ref` field takes the same live checks as a tap by ref, and is refused the same way.
   On a simulator, `fill` and automatic `type_text` check the route before clearing each field.
@@ -1365,8 +1367,8 @@ tether-fleet device disconnect ci
   refuses some steps with a sentence that says so: do not retry them there.
   `--typing direct|keys` picks how `device type` enters text. If `keys` refuses a character
   on a sandboxed simulator and the host has no apps enabled for direct typing, try `auto`
-  without `--clear` to paste. With direct typing enabled on the host, `auto` with `--clear`
-  can empty the field before the sandbox blocks the edit.
+  without `--clear` to paste. If `auto` needs direct typing, the sandbox refuses the
+  replacement before clearing the field.
 - Pass `--lease-seconds`: without it the hub's default length applies, or 10 minutes if it has none.
   The hub's own limit decides (one hour unless changed); its refusal says what it is.
 - More actions: `tap --label Tags --at 0.9,0.5` for a place inside an element, `rotate`,

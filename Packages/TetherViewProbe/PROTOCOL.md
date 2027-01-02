@@ -13,8 +13,17 @@ socket directory without discovery files. Both ends check the peer PID. The clie
 checks the simulator UDID, process ID, bundle ID, protocol version and `typingOnly: true`
 in `hello` before sending text. The typing host accepts `insertText` for the selection
 and `replaceText` for the entire field. Both take a `text` string of up to 256 KiB in
-UTF-8. Only `replaceText` accepts an empty string. The inspector rejects both methods.
+UTF-8. Only replacements accept an empty string. The inspector rejects typing methods.
 An older typing host rejects the unknown method. The client never retries with an insertion.
+
+When automatic typing or form fill selects the typing helper for a replacement, the host
+first sends `prepareReplacement` with a fresh `focus` UUID and the `web` flag, without text.
+Only `ready` permits the host to continue. After its final checks the host sends
+`replaceFocusedText` with the same UUID, the flag and the text. The app checks the original
+window and first responder before editing. Flutter also checks the client, and WebKit
+checks the same DOM element in the isolated content world. A new check supersedes the
+previous one. A matching request consumes the UUID even if the delegate refuses.
+No field value or field identifier is returned.
 
 The host reports a connection or handshake failure before sending an edit as
 `helperUnavailable`. Only the host can make this determination. A reply with this status after

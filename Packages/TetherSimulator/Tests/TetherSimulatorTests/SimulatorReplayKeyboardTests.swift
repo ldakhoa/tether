@@ -312,6 +312,12 @@ struct SimulatorReplayKeyboardLiveTests {
             try #require(refusal.contains { $0.identifier == "refusedReplacement" })
             let preserved = try #require(refusal.first { $0.identifier == "codeField" })
             try #require(preserved.value == "1234")
+            let automatic = try #require(try await session.autoReplacementTarget("é00"))
+            await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
+                try await session.replaceTextInApp("é00", target: automatic)
+            }
+            let unchanged = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234" } }
+            try #require(unchanged.contains { $0.identifier == "codeField" && $0.value == "1234" })
             try await session.typeText("đổi", route: .directReplace)
             let changed = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "đổi" } }
             try #require(changed.contains { $0.identifier == "codeField" && $0.value == "đổi" })
@@ -336,12 +342,19 @@ struct SimulatorReplayKeyboardLiveTests {
             }
             let handled = try await elements { $0.contains { $0.identifier == "codeField" } }
             #expect(handled.first { $0.identifier == "codeField" }?.value == "handled")
+            let previous = try #require(try await session.autoReplacementTarget("東京"))
             for name in ["secureField", "notesField", "boundField"] {
                 let tree = try await elements { $0.contains { $0.identifier == name } }
                 let target = try #require(tree.first { $0.identifier == name }).frame
                 try await session.tap(at: CGPoint(x: target.midX, y: target.midY))
                 // real-time: let UIKit move focus to fields that cannot expose verified text, including secure fields.
                 try await Task.sleep(for: .milliseconds(500))
+                if name == "secureField" {
+                    // The secureAccepted marker below requires exactly the next insertion.
+                    await #expect(throws: DeviceError.self) {
+                        try await session.replaceTextInApp("東京", target: previous)
+                    }
+                }
                 try await session.typeText("東京🙂")
                 func accepted(_ element: UIElement) -> Bool {
                     switch name {
@@ -386,6 +399,16 @@ struct SimulatorReplayKeyboardLiveTests {
             try await waitFor("webKept")
             await #expect(throws: Never.self) { try await session.typeText("1234", route: .directReplace) }
             try await waitFor("webDigits")
+            let superseded = try #require(try await session.autoReplacementTarget("7890"))
+            let automatic = try #require(try await session.autoReplacementTarget("4567"))
+            await #expect(throws: DeviceError.self) {
+                try await session.replaceTextInApp("7890", target: superseded)
+            }
+            try await session.replaceTextInApp("4567", target: automatic)
+            try await waitFor("webAutomatic")
+            await #expect(throws: DeviceError.self) {
+                try await session.replaceTextInApp("4567", target: automatic)
+            }
             await #expect(throws: Never.self) { try await session.typeText("5678", route: .directReplace) }
             try await waitFor("webSelected")
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
@@ -404,10 +427,14 @@ struct SimulatorReplayKeyboardLiveTests {
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
                 try await session.typeText(String(repeating: "a", count: 32))
             }
+            let previous = try #require(try await session.autoReplacementTarget("東京"))
             await #expect(throws: DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")) {
                 try await session.typeText("redirect")
             }
             try await waitFor("notesFocus")
+            await #expect(throws: DeviceError.self) {
+                try await session.replaceTextInApp("東京", target: previous)
+            }
             await #expect(throws: Never.self) { try await session.typeText("á\nβ") }
             try await waitFor("webNotes")
             try await session.tap(at: CGPoint(x: 112, y: 331))

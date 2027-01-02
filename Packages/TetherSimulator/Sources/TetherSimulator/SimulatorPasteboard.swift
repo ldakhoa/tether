@@ -1,5 +1,6 @@
 import Foundation
 import TetherCore
+import TetherViewProbe
 
 struct PasteField: Equatable, Sendable {
     static let typingWarning = "The focused field did not change after typing. Check the field before trying again."
@@ -327,11 +328,28 @@ extension SimulatorSession {
     }
 
     public func checkAutoReplacement(_ text: String) async throws {
+        _ = try await autoReplacementTarget(text)
+    }
+
+    public func autoReplacementTarget(_ text: String) async throws -> ReplacementTarget? {
         try checkOpen()
         try Task.checkCancellation()
-        try await DirectTyping.checkReplacement(
+        let route = try await DirectTyping.checkReplacement(
             text, policy: directTyping, sandboxed: capabilities.contains(.sandboxed), clipboard: clipboardAccess
         ) { try await self.foregroundApp() }
+        guard let route else { return nil }
+        // Check the actual responder before the final field and device-grant checks. Only
+        // the app can tell if another field took focus in the same process during that wait.
+        let focus = UUID().uuidString
+        let outcome = await SimulatorTextInput.prepareReplacement(
+            simulator: device.id.rawValue, bundleID: route.app.bundleID, processID: route.pid, web: route.web, focus: focus)
+        try checkOpen()
+        try Task.checkCancellation()
+        guard outcome == .ready else {
+            try DirectTyping.confirm(route.web && outcome == .unsupported ? .unavailable : outcome)
+            throw DeviceError.operationFailed("Could not confirm the focused field. Check the form before trying again.")
+        }
+        return ReplacementTarget(processID: route.pid, focus: focus)
     }
 
     /// Puts in text the US keyboard layout cannot type: on the pasteboard and pasted, where that

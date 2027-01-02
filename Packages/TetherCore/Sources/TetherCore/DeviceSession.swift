@@ -107,6 +107,18 @@ public struct AppLaunchOptions: Hashable, Sendable {
     }
 }
 
+/// The app and field checked for one automatic replacement. Pass the opaque focus value
+/// back to the session only for this edit. Never display or record it.
+public struct ReplacementTarget: Sendable, Equatable {
+    public let processID: Int32
+    public let focus: String
+
+    public init(processID: Int32, focus: String) {
+        self.processID = processID
+        self.focus = focus
+    }
+}
+
 /// An open connection to one running device. The app's mirror window and the MCP server share
 /// the same session through `DeviceRegistry`.
 ///
@@ -190,6 +202,11 @@ public protocol DeviceSession: AnyObject, Sendable {
     func press(_ keystroke: Keystroke) async throws
     /// Refuse an unsupported automatic replacement before the caller clears the field. Sends no input.
     func checkAutoReplacement(_ text: String) async throws
+    /// Returns the process and field that can accept a replacement in one edit. A nil result
+    /// keeps the usual keyboard or paste route. A refusal throws before any input.
+    func autoReplacementTarget(_ text: String) async throws -> ReplacementTarget?
+    /// Replace only if the checked process and focused field still match. Never clear first.
+    func replaceTextInApp(_ text: String, target: ReplacementTarget) async throws
     /// Types into whatever has keyboard focus on the device. The default covers the US keyboard
     /// layout; a backend that can enter any text (accents, emoji, CJK) overrides it.
     func typeText(_ text: String) async throws
@@ -459,6 +476,15 @@ extension DeviceSession {
     }
 
     public func checkAutoReplacement(_ text: String) async throws {}
+
+    public func autoReplacementTarget(_ text: String) async throws -> ReplacementTarget? {
+        try await checkAutoReplacement(text)
+        return nil
+    }
+
+    public func replaceTextInApp(_ text: String, target: ReplacementTarget) async throws {
+        throw DeviceError.unsupported("replacing text in an app")
+    }
 
     public func typeText(_ text: String, route: TypingRoute) async throws {
         guard route == .keys else {

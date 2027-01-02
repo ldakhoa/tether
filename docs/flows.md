@@ -66,8 +66,8 @@ The usual holds and approval prompts still apply. There is no automatic retry on
 On an iPhone or iPad simulator, `--typing keys` checks that the US keyboard can enter the
 entire string before clearing a field. If the host has no apps enabled for direct typing,
 the default `auto` route pastes other text when Simulator's Automatically Sync Pasteboard
-is off. Try it without `clear`. With direct typing enabled on the host, `auto` with
-`clear: true` can empty the field before a direct edit fails in the simulator sandbox.
+is off. Try it without `clear`. If `auto` needs direct typing, the simulator sandbox
+refuses the replacement before clearing the field.
 
 For trusted test apps, the host can enable [direct typing](remote.md#direct-unicode-typing)
 to avoid both pasteboards. WKWebView requires a separate opt-in that also checks
@@ -1977,9 +1977,9 @@ The [Fleet simulator sandbox](fleet-disposable-workers.md#simulators-in-a-sandbo
 support `--typing direct`, even for an app on the Mac's list. Use `--typing keys` for US
 keyboard input. A failed direct edit never switches to keystrokes or the clipboard.
 
-With `clear: true`, `auto` and `fill` can send Select All and Delete before trying to enter
-the new text. If the typing helper is unavailable, the field may already be empty. Check
-the field before retrying.
+With `clear: true`, when `auto` or `fill` selects direct typing, the app gets the whole
+replacement in one edit. If the app refuses, Tether sends no separate Delete. The keyboard
+and paste routes can still clear the field before typing fails. Check the field before retrying.
 
 `ime_action` asks an Android 11+ emulator for the focused field's own keyboard action. On
 an iPhone or iPad simulator it needs a visible keyboard with one enabled, recognizable action

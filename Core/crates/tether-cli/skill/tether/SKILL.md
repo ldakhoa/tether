@@ -58,7 +58,7 @@ See `reference.md` for tool arguments and “Browser previews” for the separat
 - Text: `fill` completes several fields at once (`fields` holds `label`, `identifier` or `ref`
   and `text` per field). A ref follows its field or button when the keyboard moves the form. `submit=true` presses Return after the last field. `type_text` edits the focused field. `clear=true` replaces its contents (Android 13+ on emulators).
   `press_key` sends a single key (return, tab, escape, a letter) with optional `modifiers`. Use `key=ime_action` only when safe to submit. On iPhone and iPad simulators, `typing: keys` uses the US keyboard.
-  If the Mac has no apps enabled for direct typing, the default `auto` route pastes text outside the US layout only when Simulator's Automatically Sync Pasteboard is off. If direct typing is enabled on the Mac, `auto` can clear the field before an edit fails in the sandbox. Leave `clear` off on retries.
+  If the Mac has no apps enabled for direct typing, the default `auto` route pastes text outside the US layout only when Simulator's Automatically Sync Pasteboard is off. The simulator sandbox refuses replacements that need direct typing before clearing the field. Keyboard or paste input can still fail after clearing. Check the field before retrying.
   A windowed Android emulator takes only what its keys type. On simulators and Android emulators, `copy_selection` (`cut`) returns the selection and `set_clipboard` puts text on the device clipboard.
 - `scroll` reveals more content in the chosen `direction`. Use `until` for a target and `inside` for a container.
   `drag` between refs using `from` and `to`. Use `set_slider` with a target percentage or `gesture` for timed or multi-finger paths.

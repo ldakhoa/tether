@@ -28,7 +28,8 @@ NSString *TVPErrorCode(NSError *error);
 /// it within `timeout` seconds (the work is then skipped), or did not finish it in a further grace
 /// period. Exceptions thrown by `work` are caught and logged.
 BOOL TVPRunOnMain(NSTimeInterval timeout, void (^work)(void));
-BOOL TVPInsertWebText(UIView *responder, NSString *text, BOOL replace, void (^finish)(NSString *status));
+BOOL TVPInsertWebText(UIView *responder, NSString *text, BOOL replace, NSString *_Nullable focus,
+                      BOOL prepare, void (^finish)(NSString *status));
 
 // MARK: Object ids (main thread)
 
