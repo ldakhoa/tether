@@ -271,7 +271,12 @@ test('one pinned request, then one bound simulator and an asserted flow', () => 
     assert.equal(proof.assertions, 1)
     assert.equal(proof.cleanup, 'deleted')
     assert.match(calls, /builder request notes@\w{22} --commit a{40} --id [a-f0-9]{32} --wait 900/)
-    assert.match(calls, /device connect cloud-\w+ --platform ios --kind simulator --capabilities single_use/)
+    assert.match(calls, /device connect cloud-[A-Za-z0-9_-]+ --platform ios --kind simulator --capabilities single_use/)
+    // Fleet caps the local socket at 103 bytes, including the state directory.
+    const hold = calls.match(/device connect (\S+) /)[1]
+    const state = 'x'.repeat(59)
+    const socket = join(state, 'tether', 'fleet-devices', hold + '.sock')
+    assert.ok(Buffer.byteLength(socket) <= 103, 'hold must fit a 59-byte XDG_STATE_HOME')
     assert.match(calls, /--no-run --bind-pid \d+ --model apple\/iphone-17 --os-version 26.0 --create/)
     assert.match(calls, /device install 7 .*?\ndevice launch --build 7 .*?\ndevice flow .*? --build 7 /)
     assert.equal(calls.match(/device disconnect/g).length, 1)

@@ -31,6 +31,8 @@ Use `git rev-parse --verify HEAD` and `git status --porcelain --untracked-files=
 
 With the installed skill, point `SKILL_DIR` at its folder. From the clean editing checkout, use an approved project, bundle ID, pool and available iOS version. Set `POOL` to a group listed under `names` in the hub’s `device-pools.json`. Only if the user approves any eligible Mac this token can use, replace `--pool "$POOL"` with `--any-pool`. Never broaden the choice to work around a refusal.
 
+Use the full iOS version, including any patch number. For a running worker, read `osVersion` in `tether-fleet devices list --json`. A runtime identifier can omit the patch number. For a handoff, confirm the version with the runner before preparing the request.
+
 ```sh
 python3 "$SKILL_DIR/scripts/check.py" "$PROJECT" smoke.yaml \
   --pool "$POOL" --bundle-id "$BUNDLE_ID" \

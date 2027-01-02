@@ -228,7 +228,8 @@ def version(text):
 
 
 def run_flow(options, proof, flow):
-    name = "cloud-" + secrets.token_hex(8)
+    # The local socket path includes this name. Keep all 64 random bits in 11 characters.
+    name = "cloud-" + secrets.token_urlsafe(8)
     queue = 120
     maximum = proof["requestedMaxLeaseSeconds"]
     lease = min(600, maximum)

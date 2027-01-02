@@ -188,7 +188,7 @@ Run one command at a time. Stop on any uncertain result. Check that the expected
 | What happened | What to do |
 | --- | --- |
 | `notSeen` | No recent worker poll for this agent. Check the address, token, Mac power and worker. The helper stops early unless you explicitly pass `--queue`. |
-| No matching simulator | Verify the group under `names` in `device-pools.json`. Check the pool, model and OS with `tether-fleet devices explain`. Add `--create` only when a new simulator is allowed. |
+| No matching simulator | Verify the group under `names` in `device-pools.json`. Check the pool, model and OS with `tether-fleet devices explain`. Use the full `osVersion` from `tether-fleet devices list --json` for a running worker. A runtime identifier can omit the patch number. Add `--create` only when a new simulator is allowed. |
 | `busy` | Keep the existing request while the Mac finishes other work. No simulator is needed to wait. |
 | `otherRevision` or `revision` | Check the approved commit, branch tip and editing workspace. Do not use a similarly named build. |
 | Watch says the session ended | Check which account is signed in. Only the device token’s owner can watch a private link. The hold must still be active. |
