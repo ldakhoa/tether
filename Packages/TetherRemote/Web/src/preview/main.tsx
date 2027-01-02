@@ -17,7 +17,9 @@ readSource().then(async source => {
       source.agent && import('./agent.ts').then(agent => agent.prepareAgent()),
     ]);
     const { followDisplayRate } = await import('../lib/displayRate.ts');
-    if (source.follows) (await import('./followEdits.ts')).followEdits(() => {});
+    const { picturesInPage } = await import('./screen.ts');
+    // In Live mode the server loads the edits into the app.
+    if (source.follows && picturesInPage()) (await import('./followEdits.ts')).followEdits(() => {});
     root.render(
       <CSPProvider disableStyleElements>
         <App onFrozenReview={rememberReview} onSelection={select} />

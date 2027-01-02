@@ -95,3 +95,75 @@
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
   font-size: var(--text-caption);
 }
+
+/* The Previews tab */
+.preview-cards {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -4px;
+  padding: 4px 4px 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  align-content: start;
+  gap: 14px 12px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.preview-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary-text);
+  text-align: start;
+}
+
+.preview-picture {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  aspect-ratio: 3 / 4;
+  padding: 8px;
+  margin-bottom: 6px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--control-fill);
+  color: var(--secondary-text);
+  font-size: 11px;
+  text-align: center;
+}
+
+/* The whole screen, upright or on its side. */
+.preview-picture img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 4px;
+  box-shadow: 0 0 0 0.5px var(--separator);
+}
+
+.preview-card:hover .preview-picture {
+  outline: 1px solid var(--separator);
+}
+
+.preview-card[aria-pressed=true] .preview-picture {
+  outline: 2px solid var(--accent);
+}
+
+.preview-name,
+.preview-place {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-name {
+  font-size: 12px;
+}
+
+.preview-place {
+  color: var(--secondary-text);
+  font-size: 11px;
+}

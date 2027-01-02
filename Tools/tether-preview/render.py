@@ -91,8 +91,17 @@ def validate(command, build, *, watch=False):
                 or type(command.get("reduceMotion")) is not bool
                 or type(command.get("contrast")) is not bool):
             raise ValueError("Invalid display preference.")
-    elif action not in ("frame", "screenshot", "elements"):
+    elif action == "preview":
+        if (not isinstance(command.get("id"), str) or len(command["id"]) > 500
+                or type(command.get("line", 0)) is not int or not 0 <= command.get("line", 0) < 1 << 31):
+            raise ValueError("Unknown preview.")
+    elif action not in ("frame", "screenshot", "elements", "previews"):
         raise ValueError("Unknown screen command.")
+
+def chosen(command):
+    """The preview that a command names. Its line finds it once an edit has renamed it."""
+    return {"id": command["id"], "line": command.get("line", 0)}
+
 
 # Where a Swift viewer shows its app: Codex Cloud's puts it in a frame, swiftui/shell.html in the page.
 SWIFT_SCREEN = "iframe:visible, #device > #app"
@@ -171,8 +180,11 @@ class Screen:
         self.page.mouse.up()
         self.pressed = False
 
-    def load(self, parts):
-        """Start the app that these are the parts of, or put edits into the one that runs here."""
+    def load(self, parts, preview=None):
+        """Start the app that these are the parts of, or one of its previews. An app that runs here
+        takes them as edits."""
+        if preview:
+            self.page.evaluate("preview => window.tetherShow(preview)", preview)
         self.page.evaluate("""([parts, limit]) => Promise.race([window.tetherHot(parts), new Promise(
             (_, reject) => setTimeout(reject, limit, new Error("The app did not start.")))])""",
                            [parts, FIRST_DISPLAY_MS])
@@ -211,6 +223,10 @@ class Screen:
             self.page.emulate_media(color_scheme=command["appearance"],
                                     reduced_motion="reduce" if command["reduceMotion"] else "no-preference",
                                     contrast="more" if command["contrast"] else "no-preference")
+        elif action == "preview":
+            self.page.evaluate("preview => window.tetherShow(preview)", chosen(command))
+        elif action == "previews":
+            return self.page.evaluate("() => window.tetherPreviews()").encode(), "application/json"
         elif action == "elements":
             if not self.swift:
                 result = self.page.locator("body").evaluate(accessibility)
@@ -242,6 +258,7 @@ class Screens:
         self.follower = None
         self.parts = []
         self.settings = {}
+        self.previews = {}
         self.departed = {}
         self.tab_lock = threading.Lock()
         # Keep HTTP connections available for frames and input even when
@@ -345,33 +362,47 @@ class Screens:
                     raise ValueError("Choose a screen in this tab.")
                 if command["action"] == "close":
                     self.settings.pop(key, None)
+                    self.previews.pop(key, None)
                     if key in screens:
                         screens.pop(key).context.close()
                     result.set_result((b"", "text/plain"))
                     continue
+                if command["action"] == "preview":
+                    self.previews[key] = chosen(command)
                 if key not in screens:
-                    self.reclaim(screens)
-                    if len(screens) >= MAX_SCREENS:
-                        raise RuntimeError("Close another simulator to free a display.")
-                    screens[key] = Screen(browser, self.kind, self.build, self.port,
-                                          command["width"], command["height"], tab)
-                    if self.parts:
-                        try:
-                            screens[key].load(self.parts)
-                        except Exception as error:
-                            # It stops as it opens. The page says so until the next edit.
-                            print(f"The app stopped ({type(error).__name__}).", file=sys.stderr, flush=True)
-                    if key in self.settings and command["action"] != "settings":
-                        screens[key].run(dict(command, **self.settings[key]), self.accessibility)
+                    self.open(browser, screens, key, command)
                 if self.follower and command["action"] == "settings":
                     self.settings[key] = {name: command[name] for name in
                                           ("action", "appearance", "reduceMotion", "contrast")}
-                result.set_result(screens[key].run(command, self.accessibility))
+                try:
+                    answer = screens[key].run(command, self.accessibility)
+                except Exception:
+                    if command["action"] != "preview" or not self.parts:
+                        raise
+                    # An app that has stopped, or that only runs as its page opens, is opened again for it.
+                    screens.pop(key).context.close()
+                    self.open(browser, screens, key, command)
+                    answer = screens[key].run(command, self.accessibility)
+                result.set_result(answer)
             except Exception as error:
                 # Don't send Playwright errors (which may include app content)
                 # to the client and don't log request data.
                 print(f"Screen action failed ({type(error).__name__}).", file=sys.stderr, flush=True)
                 result.set_exception(RuntimeError("Could not render this app."))
+
+    def open(self, browser, screens, key, command):
+        self.reclaim(screens)
+        if len(screens) >= MAX_SCREENS:
+            raise RuntimeError("Close another simulator to free a display.")
+        screens[key] = Screen(browser, self.kind, self.build, self.port, command["width"], command["height"], command.get("tab"))
+        if self.parts:
+            try:
+                screens[key].load(self.parts, self.previews.get(key))
+            except Exception as error:
+                # It stops as it opens. The page says so until the next edit.
+                print(f"The app stopped ({type(error).__name__}).", file=sys.stderr, flush=True)
+        if key in self.settings and command["action"] != "settings":
+            screens[key].run(dict(command, **self.settings[key]), self.accessibility)
 
     def change(self, parts, new):
         """Load `new` into every open app. One that opens later loads all of `parts`."""
@@ -404,7 +435,7 @@ class Screens:
             self.tasks.put_nowait((command, result))
             # A new context starts with its media settings or its first frame.
             # Don't extend the lifetime of a queued tap or key during startup.
-            startup = command["action"] in ("settings", "frame")
+            startup = command["action"] in ("settings", "frame", "preview")
             return result.result(timeout=STARTUP_SECONDS if startup else ACTION_SECONDS)
         except (queue.Full, TimeoutError) as error:
             result.cancel()

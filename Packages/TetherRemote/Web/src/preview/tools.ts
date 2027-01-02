@@ -4,15 +4,41 @@ import type { PreviewDevice } from './device.ts';
 import { inspect } from './elements.ts';
 import { recentEvents } from './diagnostics.ts';
 import { source } from './live.ts';
+import { pictureOf, previewsOf } from './previews.ts';
 import { previewCatalog, type Simulator } from './simulators.ts';
+import type { ToolImage } from '../types.ts';
 
-export const tools = [
+const names = [
   'list_simulator_models', 'create_simulator', 'boot_device', 'shutdown_device', 'rename_simulator',
   'delete_simulator', 'get_device_settings', 'set_device_setting', 'list_apps', 'launch_app',
   'terminate_app', 'read_logs', 'fold_timeline', 'press_key',
   'network_status', 'network_requests', 'network_request', 'network_start', 'network_stop', 'network_clear',
   'list_reviews', 'get_review', 'save_review', 'describe_ui', 'accessibility_audit', 'assert_ui',
-].map(name => ({ name, title: name.replaceAll('_', ' ') }));
+];
+// Only an app that comes in parts has its previews in a module of its own, where they are found.
+const previewTools = ['list_previews', 'open_preview', 'capture_preview'];
+
+export const tools = () => [...names, ...(source.follows ? previewTools : [])].map(name => ({ name, title: name.replaceAll('_', ' ') }));
+
+/** A picture of one of the app's previews on this device, without showing it there. */
+export async function capturePreview(device: PreviewDevice, args: Record<string, unknown>): Promise<ToolImage> {
+  const preview = await findPreview(device, args.id);
+  const { width, height } = device.display.size;
+  const turned = preview.isLandscape && !device.duo && width < height;
+  try {
+    const data = await pictureOf(preview, turned ? { width: height, height: width } : { width, height }, device.preferences);
+    return { mimeType: 'image/png', data };
+  } catch {
+    throw new Error('This preview stopped. Open it to see why.');
+  }
+}
+
+async function findPreview(device: PreviewDevice, id: unknown) {
+  const { previews } = await previewsOf(device);
+  const found = previews.find(item => item.id === id);
+  if (!found) throw new Error('The app has no such preview. Read list_previews again.');
+  return found;
+}
 
 interface Host {
   add(model: string, name: string): string;
@@ -98,6 +124,11 @@ export async function call(tool: string, args: Record<string, unknown>, device: 
       device.preferences = next;
       device.wake();
       return 'Updated the app’s browser preferences.';
+    }
+    case 'list_previews': return JSON.stringify(await previewsOf(device));
+    case 'open_preview': {
+      if (!args.id) return 'Opened ' + await device.show() + '.';
+      return 'Opened the preview ' + await device.show(await findPreview(device, args.id)) + '.';
     }
     case 'list_apps':
       return JSON.stringify({ apps: sim.installed && (!args.running_only || device.screen) ? [{

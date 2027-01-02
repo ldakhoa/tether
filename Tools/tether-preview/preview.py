@@ -354,7 +354,7 @@ def serve(args, bundle):
                 print(f"Agent socket    {server.agent.path}", flush=True)
             server.files = responses(bundle, app, token, args.device, screen_token, server.agent,
                                      portal=bool(portal), browser=args.mode == "browser",
-                                     follows=args.follow and args.mode != "live")
+                                     follows=args.follow)
             if args.follow:
                 follow(args.swift_port, server)
             print(f"Tether Preview  {url}/", flush=True)

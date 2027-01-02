@@ -179,3 +179,62 @@ test('a shared Artifact shows the app when its database does not answer', async 
     assert.equal((await (await sharedPage(files, { use })).edits(0)).version, 1);
   }
 });
+
+/** A shared page whose app answers commands with `answer`, and says with `opens` how each opening went. */
+async function hostedApp(answer, opens = () => ({})) {
+  const told = [], heard = {}, window = { fetch: async () => new Response(null, { status: 404 }) };
+  let listener, openings = 0;
+  const contentWindow = { postMessage(data, _, [port] = []) {
+    const { id, line } = data.command ?? data.preview;
+    told.push((data.command?.action ?? data.type) + ' ' + id + ':' + line);
+    port?.postMessage(answer(data.command));
+  } };
+  const frame = { style: {}, contentWindow, setAttribute() {}, addEventListener(type, run) { heard[type] = run; }, get src() { return 'app.html'; }, set src(_) {
+    const went = opens(++openings);
+    setTimeout(() => {
+      listener({ source: contentWindow, data: { type: 'tether:waiting' } });
+      listener({ source: contentWindow, data: { type: 'tether:app', ...went } });
+    });
+  } };
+  runInNewContext(await readFile(new URL('hosted.js', import.meta.url), 'utf8'), {
+    window, Response, Blob, MessageChannel, setTimeout, clearTimeout, Object, Error,
+    addEventListener: (_, run) => { listener = run; },
+    document: { getElementById: () => ({ textContent: JSON.stringify({ build: 'b', name: 'App' }) }), createElement: () => frame, body: { append() {} } },
+    Element: { prototype: {} },
+  });
+  const run = command => window.fetch('/screen', { body: JSON.stringify({ ...command, build: 'b', screen: '1', width: 402, height: 874 }) });
+  return { told, show: (id, line) => run({ action: 'preview', id, line }), list: () => run({ action: 'previews' }),
+    reopen() { heard.reopen(); frame.src = frame.src; } };
+}
+
+test('a preview is shown in the app that runs, or opens it again if that cannot change', async () => {
+  const { told, show } = await hostedApp(({ id }) => id === 'Later' && told.length < 5 ? { error: 'Open the app again.' } : { result: new Blob([]) });
+  assert.equal((await show('First', 1)).status, 200);
+  assert.deepEqual(told, ['tether:preview First:1', 'preview First:1']);
+  assert.equal((await show('Second', 2)).status, 200);
+  assert.equal((await show('Later', 3)).status, 200);
+  assert.deepEqual(told.slice(2, 5), ['preview Second:2', 'preview Later:3', 'tether:preview Later:3']);
+});
+
+test('an app that an edit opens again is asked for its previews once it has opened', async () => {
+  let opened = 0, edit;
+  const { told, show, list, reopen } = await hostedApp(({ action }) => {
+    if (action === 'previews' && edit) edit = edit();
+    return { result: new Blob([`${action} ${opened}`]) };
+  }, count => { opened = count; return {}; });
+  assert.equal(await (await list()).text(), 'previews 1', 'waits for the first time too');
+  await show('First', 1);
+  reopen();
+  assert.equal(await (await list()).text(), 'previews 2');
+  // The edit comes before the app has answered.
+  edit = reopen;
+  assert.equal(await (await list()).text(), 'previews 3');
+  assert.equal(told.filter(text => text.startsWith('tether:preview')).at(-1), 'tether:preview First:1');
+});
+
+test('a preview that stops says so, and the next one opens', async () => {
+  const { told, show } = await hostedApp(() => ({ result: new Blob([]) }), count => count === 1 ? { failed: 'Fatal error' } : {});
+  assert.equal((await show('Broken', 1)).status, 503);
+  assert.equal((await show('Fine', 2)).status, 200);
+  assert.deepEqual(told, ['tether:preview Broken:1', 'tether:preview Fine:2', 'preview Fine:2']);
+});

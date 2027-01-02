@@ -192,10 +192,10 @@ test('inspection keeps original refs, uses reading order and reports only measur
 
 test('the shared inspector preserves the paired tab order and offers only browser-backed preview tools', () => {
   assert.deepEqual(previewTabs.map(tab => tab.title), ['Device Settings', 'Info', 'Apps', 'Logs', 'Network', 'Review']);
-  const full = inspectorTabs(['apps', 'actions', 'review', 'settings', 'logs', 'webviews', 'accessibility', 'network'],
+  const full = inspectorTabs(['apps', 'previews', 'actions', 'review', 'settings', 'logs', 'webviews', 'accessibility', 'network'],
     { hasSelection: true, hasReports: true, agentsAvailable: true, buildReview: true });
   assert.deepEqual(full.map(tab => tab.id),
-    ['build-review', 'settings', 'info', 'apps', 'logs', 'actions', 'accessibility', 'webviews', 'network', 'agent', 'review']);
+    ['build-review', 'settings', 'info', 'apps', 'previews', 'logs', 'actions', 'accessibility', 'webviews', 'network', 'agent', 'review']);
   assert.equal(full.find(tab => tab.id === 'logs')?.title, 'Reports');
   assert.deepEqual(inspectorTabs([], { hasSelection: false }), []);
 });

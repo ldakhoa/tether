@@ -4,7 +4,7 @@
 // Views and Network.
 
 import { Plus } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { copyText } from '../lib/saving.ts';
 import { LogFilters, LogList } from './LogList.tsx';
 import { Inspector } from './Inspector.tsx';
@@ -67,6 +67,9 @@ import { ReviewTab, type ReviewTabProps } from './ReviewTab.tsx';
 import { normalizeDeviceRegistration } from '../lib/review.ts';
 
 export type ToolsPanelReviewProps = Omit<ReviewTabProps, 'device' | 'callTool' | 'active' | 'currentDeviceRegistration'>;
+
+// Only Tether Preview has it.
+const PreviewsTab = lazy(() => import('../preview/PreviewsTab.tsx'));
 
 const TAB_KEY = 'tether.remote.toolsTab';
 
@@ -706,6 +709,20 @@ export function ToolsPanel({
             </footer>
           </div>
         </section>
+
+        {/* Previews tab, in Tether Preview */}
+        {shown && activeTab === 'previews' && deviceId && (
+          <section
+            id="panel-previews"
+            className="inspector-panel flex flex-1 flex-col gap-2 min-h-0 px-3"
+            role="tabpanel"
+            aria-labelledby="tab-previews"
+          >
+            <Suspense>
+              <PreviewsTab key={deviceId} callTool={callTool} />
+            </Suspense>
+          </section>
+        )}
 
         {/* Device Settings tab */}
         {shown && activeTab === 'settings' && (device || showSettingsReason) && (

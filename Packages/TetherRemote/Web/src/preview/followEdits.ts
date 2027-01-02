@@ -76,7 +76,11 @@ export class EditedApps<Frame extends AppFrame> {
 class Frame implements AppFrame {
   readonly element: HTMLIFrameElement;
   constructor(element: HTMLIFrameElement) { this.element = element; }
-  open() { this.element.src = this.element.src; }
+  open() {
+    // Nobody asks the app that was there for what the edit has changed (swiftui/hosted.js).
+    this.element.dispatchEvent(new Event('reopen'));
+    this.element.src = this.element.src;
+  }
   send(parts: AppPart[]) {
     this.element.contentWindow?.postMessage({ type: 'tether:load', parts } satisfies PageMessage, '*');
   }

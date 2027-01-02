@@ -82,7 +82,7 @@ class ScreensTests(unittest.TestCase):
     def setUp(self):
         self.host = object.__new__(render.Screens)
         self.host.build, self.host.kind, self.host.port, self.host.accessibility = BUILD, "swift", 3210, ""
-        self.host.departed, self.host.settings, self.host.parts = {}, {}, []
+        self.host.departed, self.host.settings, self.host.previews, self.host.parts = {}, {}, {}, []
         self.host.tab_lock, self.host.watches = threading.Lock(), threading.BoundedSemaphore(1)
         self.host.tasks = render.queue.Queue()
         self.host.follower = Mock()
@@ -106,7 +106,33 @@ class ScreensTests(unittest.TestCase):
         made = self.dispatch(screen, lambda: self.host.restart([first]), FRAME,
                              lambda: self.host.change([first, second], [second]), dict(FRAME, screen="2" * 32))
         self.assertEqual([call.args[0] for call in made[0].load.call_args_list], [[first], [second]])
-        made[1].load.assert_called_once_with([first, second])
+        made[1].load.assert_called_once_with([first, second], None)
+
+    @patch("render.Screen")
+    def test_a_preview_is_shown_again_when_the_app_opens_again(self, screen):
+        show = dict(FRAME, action="preview", id="Home.swift/Dark", line=7)
+        made = self.dispatch(screen, lambda: self.host.restart([dict(code="1")]), show, lambda: self.host.restart([dict(code="2")]), FRAME)
+        self.assertEqual([item.load.call_args.args[1] for item in made], [dict(id="Home.swift/Dark", line=7)] * 2)
+
+    @patch("render.Screen")
+    def test_an_app_that_cannot_change_to_a_preview_is_opened_with_it(self, screen):
+        show = dict(FRAME, action="preview", id="Home.swift")
+
+        def opened(*args):
+            made.append(Mock(tab=TAB, touched=time.monotonic(), args=args))
+            made[0].run.side_effect = [(b"", "text/plain"), RuntimeError("The app stopped.")]
+            return made[-1]
+
+        made, screen.side_effect = [], opened
+        result = render.Future()
+        self.host.tasks.put(lambda _: self.host.parts.append(dict(code="1")))
+        self.host.tasks.put((FRAME, render.Future()))
+        self.host.tasks.put((show, result))
+        self.host.tasks.put(None)
+        self.host.dispatch(Mock())
+        self.assertEqual([item.load.call_args.args[1] for item in made], [None, dict(id="Home.swift", line=0)])
+        made[0].context.close.assert_called_once()
+        self.assertEqual(result.result(0), made[1].run.return_value)
 
     @patch("render.Screen")
     def test_an_app_that_stops_as_it_opens_stays_in_view_until_the_next_edit(self, screen):

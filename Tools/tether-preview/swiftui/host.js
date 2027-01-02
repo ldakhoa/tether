@@ -55,13 +55,22 @@ window.XMLHttpRequest = FileRequest;
 const hot = HOT && hotReload(fail);
 let stopped = false;
 
+// Swift writes why it stops, with the file and line, and then stops with an error that says nothing.
+let reason = '';
+const write = console.error;
+console.error = (...values) => {
+  if (!stopped) reason = /^.*\b(?:Fatal|Precondition|Assertion) (?:error|failed|failure)\b.*/m.exec(values[0])?.[0] ?? reason;
+  write.apply(console, values);
+};
+
 function fail(error) {
   stopped = true;
   console.error(error);
   if (hot) hot.stop(error);
-  status.textContent = 'The app stopped.\n' + (error?.message ?? error);
+  const message = error instanceof WebAssembly.RuntimeError && reason || (error?.message ?? String(error));
+  status.textContent = 'The app stopped.\n' + message;
   document.getElementById('stage').append(status);
-  report({ failed: error?.message ?? String(error) });
+  report({ failed: message });
 }
 
 document.addEventListener('swiftuiwebready', () => {
