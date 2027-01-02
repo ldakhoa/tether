@@ -1,0 +1,111 @@
+name: Tether Preview pictures
+description: Compile a SwiftUI app on Linux, with and without the changes of a pull request, and keep the pictures of its screens that are not the same.
+inputs:
+  app:
+    description: The source folder of one app target, or one Swift file, relative to the repository
+    required: true
+  name:
+    description: The app's name in the comment (default the name of its folder)
+  device:
+    description: iphone, ipad or iphone-duo
+    default: iphone
+  looks:
+    description: One or more of light, dark and large-text, and languages such as fr, with spaces between them
+    default: light
+runs:
+  using: composite
+  steps:
+    - name: Find both versions of the app
+      id: find
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+        EVENT: ${{ github.event_name }}
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE"
+        [[ -e $APP ]] || { echo "::error::There is no $APP in the repository. Is it checked out?"; exit 1; }
+        tools=$(cd "$GITHUB_ACTION_PATH/../../../Tools/tether-preview/swiftui" && pwd)
+        {
+          echo "tools=$tools"
+          echo "kit=$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import build; print(build.cache_folder() / "hot/kit")' "$tools")"
+          # What the runtime is built from, which is the same for every app.
+          echo "key=$(cd "$tools" && cat build.py swiftui-web.patch hot/runtime.py hot/*.swift | sha256sum | cut -c 1-32)"
+          slug=$(printf %s "$APP" | tr -c 'A-Za-z0-9._-' '-' | sed 's/^[^A-Za-z0-9]*//')
+          echo "slug=${slug:-app}"
+        } >> "$GITHUB_OUTPUT"
+        case "$EVENT" in
+          pull_request) ;;
+          # A run with the repository's own rights must not build what somebody else has sent.
+          pull_request_target | workflow_run) echo "::error::Run this action on pull_request."; exit 1 ;;
+          *) exit 0 ;;
+        esac
+        # A pull request is checked out as its merge into the base, which is the first parent.
+        if [[ $(git rev-parse HEAD) != "$GITHUB_SHA" ]] || ! git rev-parse --quiet --verify 'HEAD^2^{commit}' > /dev/null; then
+          echo '::error::Check out the pull request with actions/checkout and fetch-depth: 2, without a ref.'
+          exit 1
+        fi
+        # It is there already if this job has another app.
+        [[ -e $RUNNER_TEMP/tether-preview/before ]] || git worktree add --quiet --force --detach "$RUNNER_TEMP/tether-preview/before" 'HEAD^1'
+    - name: Keep the runtime between runs
+      id: kit
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ steps.find.outputs.kit }}
+        key: tether-preview-${{ runner.os }}-${{ runner.arch }}-${{ steps.find.outputs.key }}
+    - name: Install Swift
+      # Without a pull request there is nothing to do but to keep the runtime for the next ones.
+      if: github.event_name == 'pull_request' || steps.kit.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        TOOLS: ${{ steps.find.outputs.tools }}
+      run: |
+        "$TOOLS/setup-linux.sh"
+        ls -d "$HOME"/.local/share/tether/swift-*/usr/bin >> "$GITHUB_PATH"
+    - name: Prepare the runtime
+      if: github.event_name == 'pull_request' || steps.kit.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        TOOLS: ${{ steps.find.outputs.tools }}
+      run: python3 -B "$TOOLS/build.py" runtime
+    - name: Install a browser
+      if: github.event_name == 'pull_request'
+      shell: bash
+      run: |
+        python3 -m venv "$RUNNER_TEMP/tether-preview/python"
+        cd "$RUNNER_TEMP/tether-preview/python/bin"
+        ./pip install --quiet --disable-pip-version-check --only-binary :all: playwright==1.66.1 greenlet==3.5.6
+        # GitHub's own computers have one.
+        command -v chromium google-chrome || ./playwright install --with-deps --only-shell chromium
+    - name: Take the pictures
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        TOOLS: ${{ steps.find.outputs.tools }}
+        SLUG: ${{ steps.find.outputs.slug }}
+        APP: ${{ inputs.app }}
+        NAME: ${{ inputs.name }}
+        DEVICE: ${{ inputs.device }}
+        LOOKS: ${{ inputs.looks }}
+      run: |
+        set -euo pipefail
+        work="$RUNNER_TEMP/tether-preview"
+        read -ra looks <<< "$LOOKS"
+        options=(--device "$DEVICE" --look "${looks[@]}")
+        [[ -z $NAME ]] || options+=(--name "$NAME")
+        # A new app has no version before this one.
+        [[ ! -e $work/before/$APP ]] || options+=(--before "$work/before/$APP")
+        "$work/python/bin/python" -B "$TOOLS/build.py" pictures "$GITHUB_WORKSPACE/$APP" "$work/pictures/$SLUG" "${options[@]}"
+        if jq -e .errors.after "$work/pictures/$SLUG/pictures.json" > /dev/null; then
+          echo '::warning::Tether Preview cannot compile this app. The error is in the log of this step.'
+        fi
+    - name: Keep the pictures
+      if: github.event_name == 'pull_request'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: tether-preview-${{ steps.find.outputs.slug }}
+        # Each app in a folder of its own.
+        path: ${{ runner.temp }}/tether-preview/pictures
+        if-no-files-found: error
+        retention-days: 14
+        compression-level: 0

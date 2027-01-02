@@ -685,6 +685,14 @@ def main():
                          "Without this, they are printed again with the new ones")
     preparing = commands.add_parser("runtime", help="get the runtime that the apps in Tether share, before the first app needs it")
     preparing.add_argument("--pack", type=Path, metavar="FOLDER", help="also write it there, as the file that other computers download")
+    picturing = commands.add_parser("pictures", help="write a picture of the app and of each of its previews, or only of "
+                                    "those that differ from an earlier version")
+    picturing.add_argument("source", type=Path, help="one Swift file, or the source folder of one app target")
+    picturing.add_argument("output", type=Path, help="a new folder")
+    picturing.add_argument("--before", type=Path, help="the same file or folder in an earlier version")
+    picturing.add_argument("--name", help="app name (default: the source's name)")
+    picturing.add_argument("--device", choices=DEVICES, default="iphone")
+    picturing.add_argument("--look", nargs="+", default=["light"], help="light, dark, large-text or a language such as fr")
     exporting = commands.add_parser("export", parents=[tether], help="write Tether's page around one build as a folder")
     exporting.add_argument("build_id")
     exporting.add_argument("output", type=Path, help="a folder that does not exist yet")
@@ -708,6 +716,9 @@ def main():
             runtime = Runtime()
             if args.pack:
                 print(json.dumps({"key": runtime.key, "files": runtime.pack(args.pack)}))
+        elif args.command == "pictures":
+            from pictures.take import take
+            print(json.dumps(take(args.source, args.output, args.before, args.name, args.device, args.look), indent=1))
         elif args.command == "share":
             from hot.share import share
             share(args.source, args.output.absolute(), args.name, args.device, args.tether, args.sent)

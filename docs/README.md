@@ -35,6 +35,8 @@ Every guide, grouped by what you want to do. For an overview and installation, s
   session or a Linux computer.
 - [The SwiftUI compiler](../Tools/tether-preview/swiftui/README.md): set it up, load each edit into
   the running app, and what it does not support.
+- [Pictures on pull requests](preview-pull-requests.md): a GitHub Action shows what a change does to
+  each screen, before and after.
 - [Claude Code plugin](../Tools/tether-preview/claude-plugin/README.md) and
   [Codex plugin](../Tools/tether-preview/codex-plugin/README.md): add Tether Preview to your agent.
 
