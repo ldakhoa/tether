@@ -36,11 +36,11 @@ cd "$tether/Tools/tether-preview/swiftui"
 python3 -m http.server 3000 --bind 127.0.0.1 --directory "$folder"      # in the background
 ```
 
-The first run on a machine builds the runtime, which takes a few minutes. Later apps and edits take
-seconds. Keep `$folder` inside the working directory and out of the user's commits. To change the
-app, edit its Swift files and run the same `share` command again: the page that is open loads the
-edit within a few seconds and keeps its state. If the build fails, fix the Swift source. The page
-stays as it was.
+The first run on a machine downloads the runtime, or builds it, which takes a few minutes. Later
+apps and edits take seconds. Keep `$folder` inside the working directory and out of the user's
+commits. To change the app, edit its Swift files and run the same `share` command again: the page
+that is open loads the edit within a few seconds and keeps its state. If the build fails, fix the
+Swift source. The page stays as it was.
 
 Open `http://127.0.0.1:3000` in the installed Chromium and wait until the device shows the app
 instead of "Loading". Then use it through Tether's picture of the device: the first tap changes the state

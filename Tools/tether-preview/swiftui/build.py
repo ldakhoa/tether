@@ -683,6 +683,8 @@ def main():
     sharing.add_argument("--device", choices=DEVICES, default="iphone")
     sharing.add_argument("--sent", action="store_true", help="the calls that the last run printed were all made. "
                          "Without this, they are printed again with the new ones")
+    preparing = commands.add_parser("runtime", help="get the runtime that the apps in Tether share, before the first app needs it")
+    preparing.add_argument("--pack", type=Path, metavar="FOLDER", help="also write it there, as the file that other computers download")
     exporting = commands.add_parser("export", parents=[tether], help="write Tether's page around one build as a folder")
     exporting.add_argument("build_id")
     exporting.add_argument("output", type=Path, help="a folder that does not exist yet")
@@ -700,6 +702,12 @@ def main():
         elif args.command == "export":
             export(*load(cache_folder() / "builds", args.build_id), args.output, args.name, args.device, args.tether)
             print(args.output)
+        elif args.command == "runtime":
+            from hot.runtime import Runtime
+            check_tools()
+            runtime = Runtime()
+            if args.pack:
+                print(json.dumps({"key": runtime.key, "files": runtime.pack(args.pack)}))
         elif args.command == "share":
             from hot.share import share
             share(args.source, args.output.absolute(), args.name, args.device, args.tether, args.sent)

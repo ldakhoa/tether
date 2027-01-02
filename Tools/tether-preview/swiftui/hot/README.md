@@ -11,11 +11,21 @@ edited, and `build.py share` does it for a page that others have open. The guide
 page without an app. That takes a few minutes, once for all apps and until the pinned version
 changes. It has every optional part of the runtime, every framework in `FRAMEWORKS`
 ([build.py](../build.py)) and all of Swift's libraries, so that no app and no edit needs another
-build. It is optimized for size, and the app is not. An app is then only its own code, which
-[engine.py](engine.py) compiles into a WebAssembly module for that page. Its Swift packages are
-another module, which [library.py](library.py) makes and the page loads before the app. Each target of
-a package is compiled once and kept in `hot/packages` of the cache for every app that uses the same
-source.
+build. It is optimized for size, and the app is not.
+
+A computer does not have to build it if Tether has published this version for its kind.
+[ready.json](ready.json) says which version that is, where it is and the SHA-256 of each file. A file
+with another checksum is not used, and a computer that cannot download it builds the runtime itself,
+as it does with `TETHER_PREVIEW_BUILD_RUNTIME=1`. Any change to the runtime makes another version.
+To publish that one, run the workflow
+[tether-preview-runtime.yml](../../../../.github/workflows/tether-preview-runtime.yml) with `publish`
+and put what its summary shows in `ready.json`. Until then it is built on each computer again.
+`build.py runtime` gets the runtime without an app.
+
+An app is then only its own code, which [engine.py](engine.py) compiles into a WebAssembly module for
+that page. Its Swift packages are another module, which [library.py](library.py) makes and the page
+loads before the app. Each target of a package is compiled once and kept in `hot/packages` of the
+cache for every app that uses the same source.
 
 ## What an edit becomes
 
@@ -83,5 +93,5 @@ These start over:
 - Memory of replaced code is not given back. When the space kept for it is used up, the app is
   opened again.
 - A change to a type that most files use, such as the app's model, compiles most files.
-- The cache folder keeps the runtime in `hot/kit`, about 350 MB, and the state of each shared page in
+- The cache folder keeps the runtime in `hot/kit`, about 250 MB, and the state of each shared page in
   `hot/shares`.
