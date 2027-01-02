@@ -12,11 +12,15 @@ import fcntl
 import gzip
 import hashlib
 import json
+import lzma
+import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 import build
@@ -34,11 +38,18 @@ OPTIMIZED = ("-Xswiftc", "-Osize")
 KIT = {"out/Products/Debug-webassembly-wasm32/*.swiftmodule": "modules",
        "out/Products/Debug*/[!B]*Macros": "macros",  # not BridgeJSMacros, which apps have no use for
        "out/Intermediates.noindex/GeneratedModuleMaps-web*/WebObjCBlocks.modulemap": "maps",
-       "checkouts/JavaScriptKit": ".",
+       "checkouts/JavaScriptKit/Sources": "JavaScriptKit",
+       "checkouts/JavaScriptKit/LICENSE": "JavaScriptKit",
+       "checkouts/swift-syntax/LICENSE.txt": "macros-license",  # of what is in the macros
        "checkouts/swift-toolchain-sqlite/Sources/CSQLite/include": "SQLite",
        "plugins/PackageToJS/outputs/Package/*": "package"}
 # The runtime's own additions, which are in this folder.
 ADDED = ("Sources/SwiftUIWebCore/Hot/HotReload.swift", "Packages/WebGraphics/Sources/WebGraphicsCanvas/HotAssets.swift")
+# The same build, made by .github/workflows/tether-preview-runtime.yml: where it is, which one it is, and
+# the SHA-256 of the file for each kind of computer.
+READY = HERE / "ready.json"
+SOURCE = "@source@"  # stands for the folder of the runtime's source in that file
+COMPUTER = f"{sys.platform}-{platform.machine()}"
 STUB = "import Combine\nimport Foundation\nimport SwiftUI\nimport SwiftUIWebCanvas\n"
 
 # In a copy of the pinned runtime: file, text, replacement. Each text has to be there exactly once
@@ -202,8 +213,10 @@ class Runtime:
             self.resources = Path(self.paths["swiftStaticResourcesPath"])
             done = self.kit / "key"
             if not done.is_file() or done.read_text() != self.key:
-                self.build()
+                if not self.download():
+                    self.build()
                 done.write_text(self.key)
+            self.link_libraries()
         self.notices = (self.kit / "licenses.txt").read_text()
         self.start_object = self.resources / "wasi/wasm32/swiftrt.o"
         sizes = json.loads((self.kit / "sizes.json").read_text())
@@ -233,9 +246,7 @@ class Runtime:
         wasm = build.strip((output / "PreviewApp.wasm").read_bytes())
         _, symbols, memory, table = read_module(wasm)
         # Only what compiling an app needs is kept. The rest is more than a gigabyte.
-        shutil.rmtree(self.kit, ignore_errors=True)
-        # Compiled for an earlier one (library.py).
-        shutil.rmtree(self.folder / "packages", ignore_errors=True)
+        self.clear()
         for pattern, place in KIT.items():
             for path in (project / ".build/wasm").glob(pattern):
                 target = self.kit / place / path.name
@@ -246,7 +257,78 @@ class Runtime:
         (self.kit / "symbols.txt").write_text("\n".join(symbols))
         (self.kit / "sizes.json").write_text(json.dumps(dict(memory=memory, table=table)))
         (self.kit / "licenses.txt").write_text(build.licenses(self.source, self.kit / "JavaScriptKit/LICENSE"))
+        if sys.platform == "linux" and shutil.which("strip"):
+            subprocess.run(["strip", *map(str, self.macros())], check=True)
         shutil.rmtree(project)
+
+    def clear(self):
+        shutil.rmtree(self.kit, ignore_errors=True)
+        # Compiled for an earlier one (library.py).
+        shutil.rmtree(self.folder / "packages", ignore_errors=True)
+
+    def macros(self):
+        return sorted((self.kit / "macros").glob("*Macros"))
+
+    def download(self):
+        """Take the build that Tether publishes, if there is one of this version for this computer."""
+        ready, name = json.loads(READY.read_text()), f"{COMPUTER}.tar.xz"
+        if ready.get("key") != self.key or name not in ready["files"] or os.environ.get("TETHER_PREVIEW_BUILD_RUNTIME"):
+            return False
+        print("Getting the runtime that all your apps share.", file=sys.stderr, flush=True)
+        with tempfile.TemporaryDirectory(dir=self.folder) as work:
+            file = Path(work) / name
+            # curl knows the computer's proxy and certificates.
+            found = subprocess.run(["curl", "-fsSL", "--retry", "2", "--connect-timeout", "20", "-o", str(file), f"{ready['url']}/{name}"],
+                                   stderr=subprocess.PIPE, text=True)
+            if found.returncode:
+                print(f"It could not be downloaded, so it is built here. {found.stderr.strip()}", file=sys.stderr)
+                return False
+            if hashlib.sha256(file.read_bytes()).hexdigest() != ready["files"][name]:
+                print("The download is not the file that Tether expects, so the runtime is built here.", file=sys.stderr)
+                return False
+            self.unpack(file)
+        return True
+
+    def unpack(self, file):
+        self.clear()
+        with tarfile.open(file) as packed:
+            packed.extractall(self.kit, filter="data")
+        for path in (self.kit / "maps").iterdir():
+            path.write_text(path.read_text().replace(SOURCE, str(self.source)))
+
+    def pack(self, folder):
+        """Write the build as a file for other computers of this kind. Returns the line for it in `READY`."""
+        folder.mkdir(parents=True, exist_ok=True)
+        file = folder / f"{COMPUTER}.tar.xz"
+
+        def member(item):
+            item.uid = item.gid = item.mtime = 0
+            item.uname = item.gname = ""
+            # What belongs to this computer.
+            return None if item.issym() or item.name == "key" else item
+
+        with tempfile.TemporaryDirectory() as work:
+            maps = Path(work) / "maps"
+            maps.mkdir()
+            for path in (self.kit / "maps").iterdir():
+                (maps / path.name).write_text(path.read_text().replace(str(self.source), SOURCE))
+            # The macros are programs that share most of their code, so it looks back over all of them.
+            filters = [{"id": lzma.FILTER_LZMA2, "preset": 6, "dict_size": 128 << 20}]
+            with lzma.open(file, "wb", filters=filters) as packed, tarfile.open(fileobj=packed, mode="w") as archive:
+                for path in sorted(self.kit.iterdir()):
+                    archive.add(maps if path.name == "maps" else path, path.name, filter=member)
+        return {file.name: hashlib.sha256(file.read_bytes()).hexdigest()}
+
+    def link_libraries(self):
+        """The macros are programs that look for Swift's libraries where the computer that built them has
+        its own, and then beside themselves."""
+        if sys.platform != "linux":
+            return
+        for path in (Path(shutil.which("swiftc")).resolve().parents[1] / "lib/swift/linux").glob("*.so"):
+            link = self.kit / "macros" / path.name
+            if not link.is_symlink() or link.readlink() != path:
+                link.unlink(missing_ok=True)
+                link.symlink_to(path)
 
     def page(self, name):
         """The page that apps are loaded into. It has no app of its own."""
@@ -269,6 +351,6 @@ class Runtime:
         return ["-target", TARGET, "-sdk", self.paths["sdkRootPath"], "-resource-dir", str(self.resources),
                 "-I", str(self.kit / "modules"), *LANGUAGE, "-Onone", "-suppress-warnings",
                 "-module-cache-path", str(modules), "-plugin-path", str(plugins),
-                *(part for path in sorted((self.kit / "macros").iterdir())
+                *(part for path in self.macros()
                   for part in ("-load-plugin-executable", f"{path}#{path.name}")),
                 *(part for path in maps for part in ("-Xcc", f"-fmodule-map-file={path}"))]

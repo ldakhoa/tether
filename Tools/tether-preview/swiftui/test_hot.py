@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -373,6 +374,57 @@ class WatchTests(unittest.TestCase):
             with unittest.mock.patch.object(watch, "update", side_effect=Done), \
                     unittest.mock.patch.object(watch, "POLL_SECONDS", 0), self.assertRaises(Done):
                 watch.follow(self.engine, self.state, seen)
+
+
+class ReadyTests(unittest.TestCase):
+    """A runtime that another computer built, with a file on this one in place of the server."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+
+    def made(self, name):
+        made = runtime.Runtime.__new__(runtime.Runtime)
+        made.key, made.folder = "a version", self.folder / name
+        made.kit, made.source = made.folder / "kit", made.folder / "runtime-1"
+        made.folder.mkdir()
+        return made
+
+    def get(self, made, ready):
+        (self.folder / "ready.json").write_text(json.dumps(ready))
+        with (unittest.mock.patch.object(runtime, "READY", self.folder / "ready.json"),
+              contextlib.redirect_stderr(io.StringIO()) as said):
+            return made.download(), said.getvalue()
+
+    def test_a_computer_takes_the_build_of_another(self):
+        one, other = self.made("one"), self.made("other")
+        for name, text in {"maps/A.modulemap": f'umbrella header "{one.source}/A.h"', "macros/AMacros": "program", "key": "a version",
+                           "wasm.txt": "code"}.items():
+            (one.kit / name).parent.mkdir(parents=True, exist_ok=True)
+            (one.kit / name).write_text(text)
+        (one.kit / "macros/AMacros").chmod(0o755)
+        (one.kit / "macros/libA.so").symlink_to("/usr/lib/libA.so")
+        ready = dict(key="a version", url=self.folder.as_uri() + "/files", files=one.pack(self.folder / "files"))
+        self.assertEqual(self.get(other, ready)[0], True)
+        self.assertEqual((other.kit / "maps/A.modulemap").read_text(), f'umbrella header "{other.source}/A.h"')
+        self.assertEqual(sorted(path.name for path in other.kit.rglob("*") if path.is_file()), ["A.modulemap", "AMacros", "wasm.txt"])
+        self.assertTrue(os.access(other.kit / "macros/AMacros", os.X_OK))
+
+        other = self.made("third")
+        name = runtime.COMPUTER + ".tar.xz"
+        self.assertEqual(self.get(other, {}), (False, ""))
+        self.assertEqual(self.get(other, {**ready, "key": "an older version"}), (False, ""))
+        self.assertEqual(self.get(other, {**ready, "files": {}}), (False, ""))
+        with unittest.mock.patch.dict(os.environ, TETHER_PREVIEW_BUILD_RUNTIME="1"):
+            self.assertEqual(self.get(other, ready), (False, ""))
+        found, said = self.get(other, {**ready, "files": {name: hashlib.sha256(b"").hexdigest()}})
+        self.assertFalse(found)
+        self.assertIn("not the file that Tether expects", said)
+        found, said = self.get(other, {**ready, "url": ready["url"] + "/gone"})
+        self.assertFalse(found)
+        self.assertIn("so it is built here", said)
+        self.assertFalse(other.kit.exists())
 
 
 class ShareTests(unittest.TestCase):

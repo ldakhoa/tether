@@ -148,8 +148,9 @@ file, and the app that is open in Tether changes without starting over: it stays
 its state and scroll position. Every open simulator changes. If the source does not compile, Tether
 shows the first error and the app keeps running. Control-C ends both the server and Tether.
 
-The first run builds the runtime that all your apps share, which takes a few minutes. After that a
-new app opens in seconds.
+The first run gets the runtime that all your apps share. Linux computers download it if there is
+[a build for them](hot/README.md#the-runtime-is-built-once). Others build it, which takes a few
+minutes. After that a new app opens in seconds.
 
 Text, layout, logic and assets are the quickest to change. New stored properties, enum cases and
 edits to the `App` take longer, because more of the app is compiled again. A changed property starts

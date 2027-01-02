@@ -1,0 +1,95 @@
+# Builds the runtime that every app in Tether Preview shares, which takes minutes on a computer that
+# has not built it yet, so that computers can download it instead (Tools/tether-preview/swiftui/hot).
+# It is run by hand. Without `publish` it only shows that the build works. With it, the files become a
+# release of their own, marked as a pre-release, and the summary says what to put in hot/ready.json.
+name: Tether Preview runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the files as a release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tether-preview-runtime
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build for ${{ matrix.runner }}
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install Swift
+        run: |
+          Tools/tether-preview/swiftui/setup-linux.sh
+          ls -d "$HOME"/.local/share/tether/swift-*/usr/bin >> "$GITHUB_PATH"
+      - name: Build
+        env:
+          TETHER_PREVIEW_BUILD_RUNTIME: 1
+        run: |
+          mkdir ready
+          Tools/tether-preview/swiftui/build.py runtime --pack ready > "ready/$(uname -m).json"
+          cat ready/*.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ready-${{ matrix.runner }}
+          path: ready
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ready-*
+          path: ready
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 -I - ready/*.json > ready.json <<'PYTHON'
+          import json, os, sys
+          made = [json.load(open(path)) for path in sys.argv[1:]]
+          key, = {one["key"] for one in made}
+          files = {name: digest for one in made for name, digest in one["files"].items()}
+          url = f'https://github.com/{os.environ["GH_REPO"]}/releases/download/preview-runtime-{key[:16]}'
+          print(json.dumps({"key": key, "url": url, "files": files}, indent=2, sort_keys=True))
+          PYTHON
+          tag="$(python3 -I -c 'import json; print(json.load(open("ready.json"))["url"].rpartition("/")[2])')"
+          # A second build has other checksums than the ones in ready.json, so nothing is replaced. The
+          # workflows that run when Tether itself is released leave pre-releases alone.
+          gh release create "$tag" ready/*.tar.xz --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Tether Preview runtime" \
+            --notes "Downloaded by Tether Preview the first time it opens an app. There is nothing to install here."
+          {
+            echo 'Put this in `Tools/tether-preview/swiftui/hot/ready.json`:'
+            echo '```json'
+            cat ready.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
