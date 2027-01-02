@@ -68,8 +68,9 @@ import { normalizeDeviceRegistration } from '../lib/review.ts';
 
 export type ToolsPanelReviewProps = Omit<ReviewTabProps, 'device' | 'callTool' | 'active' | 'currentDeviceRegistration'>;
 
-// Only Tether Preview has it.
+// Only Tether Preview has these.
 const PreviewsTab = lazy(() => import('../preview/PreviewsTab.tsx'));
+const CodeTab = lazy(() => import('../preview/CodeTab.tsx'));
 
 const TAB_KEY = 'tether.remote.toolsTab';
 
@@ -722,6 +723,21 @@ export function ToolsPanel({
           >
             <Suspense>
               <PreviewsTab key={deviceId} deviceId={deviceId} callTool={callTool} onSelectDevice={onSelectDevice} />
+            </Suspense>
+          </section>
+        )}
+
+        {/* Code tab, in Tether Preview */}
+        {shown && activeTab === 'code' && deviceId && (
+          <section
+            id="panel-code"
+            className="inspector-panel flex flex-1 flex-col gap-2 min-h-0 px-3"
+            role="tabpanel"
+            aria-labelledby="tab-code"
+          >
+            <Suspense>
+              <CodeTab key={deviceId} deviceId={deviceId} callTool={callTool} screen={uprightScreen}
+                onHighlightChange={onHighlightChange} onStagePicker={onStagePicker} />
             </Suspense>
           </section>
         )}

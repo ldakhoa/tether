@@ -179,3 +179,49 @@ section:first-child > .preview-display {
   color: var(--secondary-text);
   font-size: 11px;
 }
+
+/* The Code tab */
+.code-views {
+  list-style: none;
+}
+
+.code-views button {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--primary-text);
+  font-size: 12px;
+  text-align: start;
+}
+
+.code-views button:hover {
+  background: var(--hover-fill);
+}
+
+/* As the View Inspector shows its selected view. */
+.code-views button[aria-pressed=true] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.code-views :is(span, code) {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-views code {
+  color: var(--secondary-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.code-views [aria-pressed=true] code {
+  color: inherit;
+  opacity: 0.85;
+}

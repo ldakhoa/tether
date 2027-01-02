@@ -18,7 +18,7 @@ RETRY_SECONDS = 2
 # Well within what a proxy in between allows a request.
 WAIT_SECONDS = 15
 STATES = ("ready", "failed")
-KINDS = ("assets", "library", "app", "edit")
+KINDS = ("assets", "library", "app", "edit", "lines")
 
 
 class Follower:

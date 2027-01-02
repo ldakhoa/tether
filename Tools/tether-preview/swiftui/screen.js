@@ -286,7 +286,13 @@ export function startScreen() {
       case 'previews':
         if (!window.tetherPreviews) throw new Error('This build has no previews.');
         return new Blob([await window.tetherPreviews()], { type: 'application/json' });
-      case 'elements': return new Blob([JSON.stringify(window.readElements(document.body))], { type: 'application/json' });
+      case 'code':
+        if (!window.tetherCode) throw new Error('This build does not know its source.');
+        return new Blob([await window.tetherCode(command.x * innerWidth, command.y * innerHeight)], { type: 'application/json' });
+      case 'elements': {
+        const found = window.readElements(document.body);
+        return new Blob([JSON.stringify(window.tetherElements?.(found) ?? found)], { type: 'application/json' });
+      }
       case 'pointer': pointer(command); break;
       case 'tap':
         pointer({ ...command, phase: 'began' });

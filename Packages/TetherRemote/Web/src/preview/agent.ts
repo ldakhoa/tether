@@ -139,6 +139,7 @@ export function listen(devices: Map<string, PreviewDevice>, send: (event: object
         return [text(result.text), ...(result.images ?? []).map(item => image(item.data))];
       }
       case 'capture_preview': return [image((await capturePreview(device, options)).data)];
+      case 'view_code':
       case 'list_previews':
       case 'open_preview':
       case 'set_device_language':

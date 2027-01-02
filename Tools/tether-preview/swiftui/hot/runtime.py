@@ -44,7 +44,8 @@ KIT = {"out/Products/Debug-webassembly-wasm32/*.swiftmodule": "modules",
        "checkouts/swift-toolchain-sqlite/Sources/CSQLite/include": "SQLite",
        "plugins/PackageToJS/outputs/Package/*": "package"}
 # The runtime's own additions, which are in this folder.
-ADDED = ("Sources/SwiftUIWebCore/Hot/HotReload.swift", "Sources/SwiftUI/Hot/HotPreviews.swift",
+ADDED = ("Sources/SwiftUIWebCore/Hot/HotReload.swift", "Sources/SwiftUIWebCore/Hot/HotCode.swift",
+         "Sources/SwiftUI/Hot/HotPreviews.swift",
          "Packages/WebGraphics/Sources/WebGraphicsCanvas/HotAssets.swift")
 # The same build, made by .github/workflows/tether-preview-runtime.yml: where it is, which one it is, and
 # the SHA-256 of the file for each kind of computer.
@@ -56,6 +57,7 @@ STUB = "import Combine\nimport Foundation\nimport SwiftUI\nimport SwiftUIWebCanv
 # In a copy of the pinned runtime: file, text, replacement. Each text has to be there exactly once
 # unless a count is given.
 CORE = "Sources/SwiftUIWebCore/"
+HOSTING = "Sources/SwiftUIWebUIKit/UIHostingController.swift"
 CANVAS = "Packages/WebGraphics/Sources/WebGraphicsCanvas/CanvasHost.swift"
 RUNTIME_CHANGES = [
     # A body can change its type while its node, and so its state, stays.
@@ -89,6 +91,24 @@ RUNTIME_CHANGES = [
     (CORE + "Runtime/Runtime.swift", "    public init(environment: EnvironmentValues = EnvironmentValues()) {\n",
      "    public init(environment: EnvironmentValues = EnvironmentValues()) {\n"
      "        defer { _HotReload.shared.runtimes.append(_HotReload.Weak(runtime: self)) }\n", 1),
+    # Which line of the source each node's view comes from (HotCode.swift). An app's module has a
+    # `buildExpression` of its own, which the compiler takes before this one.
+    (CORE + "API/ViewBuilder.swift", "    @inlinable\n    public static func buildExpression<",
+     "    @inlinable @_disfavoredOverload\n    public static func buildExpression<", 1),
+    (CORE + "Runtime/ViewNode.swift", "    package var hasBeenPlaced = false\n",
+     "    package var hasBeenPlaced = false\n    package var hotExpression: _HotExpression?\n"
+     "    package var hotExpressions, hotSource: _HotExpressions?\n", 1),
+    (CORE + "Runtime/ViewNode.swift",
+     "        didSet { if _valuesDiffer(oldValue, view) { invalidateSizeMemosUpward() } }\n    }\n",
+     "        didSet {\n            takeExpression(of: view)\n"
+     "            if _valuesDiffer(oldValue, view) { invalidateSizeMemosUpward() }\n        }\n    }\n", 1),
+    (CORE + "Runtime/ViewNode.swift",
+     "        self.view = view\n        super.init(parent: parent, runtime: runtime, environment: environment)\n",
+     "        self.view = view\n        super.init(parent: parent, runtime: runtime, environment: environment)\n"
+     "        takeExpression(of: view)\n", 1),
+    (HOSTING, "@MainActor\nfinal class _UIHostingView<Content: View>: UIView {",
+     "@MainActor\npackage protocol _HotHosting: UIView { var runtime: Runtime { get } }\n\n"
+     "@MainActor\nfinal class _UIHostingView<Content: View>: UIView, _HotHosting {", 1),
     # The host reads the page's assets again (HotAssets.swift).
     (CANVAS, "        scene.assetCatalog = Self.assetCatalog(from: window.__swiftuiwebAssets)\n",
      "        scene.assetCatalog = Self.assetCatalog(from: window.__swiftuiwebAssets)\n        Self.current = self\n", 1),

@@ -6,7 +6,8 @@ starts. After that an edit becomes one of these:
 - a patch: only the functions that changed, for the app that runs (`plan.patch`);
 - a whole version: the app's module again, which takes over from the one that runs and keeps its
   state (HotReload.swift). Only the files that the edit affects are compiled;
-- new assets, which the app that runs reads again.
+- new assets, which the app that runs reads again;
+- where the lines of the running code are in the source now, which moves with any edit.
 
 The app's Swift packages are a module before it (library.py). An edit in one is a patch too, or else the
 packages and the app are compiled again and the app is opened again.
@@ -46,7 +47,7 @@ class NoRoom(Exception):
 class Part:
     """One thing for the page to load. With the parts before it, it makes the current app."""
     number: int
-    kind: str  # assets, library (its packages), app (the whole app) or edit (a patch, with everything since the app it is for)
+    kind: str  # assets, library (its packages), app (the whole app), edit (a patch, with everything since the app it is for) or lines
     data: bytes
     forget: list = field(default_factory=list)
 
@@ -81,7 +82,12 @@ class Engine:
         # `starts` counts how often the app had to be opened again.
         self.count = self.starts = 0
         self.memory = self.table = None
-        self.parsed, self.assets, self.app, self.patch = {}, None, None, None
+        self.parsed, self.assets, self.app, self.patch, self.lines = {}, None, None, None, None
+        # What the running version and the patch were compiled from: (what the compiler called the module,
+        # its name, {file: text}).
+        self.app_source, self.patch_source = [], []
+        # What tells each line of the source from the others through all edits: {path: what `plan.marked` has}.
+        self.marks = {}
         self.others = self.latest = self.compiled = None
         self.library, self.folders, self.settings = Library(), [], []
         # The running version as a module that a patch imports: the folder it is in, and the compiler
@@ -131,7 +137,7 @@ class Engine:
 
     def parts(self):
         """What a page needs, in this order."""
-        return [part for part in (self.assets, self.library.part, self.app, self.patch) if part]
+        return [part for part in (self.assets, self.library.part, self.app, self.patch, self.lines) if part]
 
     def next(self):
         self.count += 1
@@ -179,6 +185,9 @@ class Engine:
         self.parsed = {name: self.parsed[name] for name in result}
         return result
 
+    def app_texts(self):
+        return {name: data for name, (data, _) in self.parsed.items()}
+
     def texts(self):
         """What counts in each file that was parsed last."""
         return {name: plan.code(data.decode()) for name, (data, _) in self.parsed.items()}
@@ -191,9 +200,33 @@ class Engine:
         self.folders = packages.folders()
         self.settings = flags_for(packages.settings)
         try:
-            return self.update_to(packages.files, packages.modules)
+            reason = self.update_to(packages.files, packages.modules)
         except CompileError as error:
             raise CompileError(str(error) + packages.why(str(error))) from None
+        self.find_lines(packages.files)
+        return reason
+
+    def find_lines(self, files):
+        """Where the page finds what its modules were compiled from: each file's path, how far its lines have
+        moved since, and the marks of the lines that it has now. The compiler knows a file by its module and name."""
+        folder, lines, marks = self.source if self.source.is_dir() else self.source.parent, {}, {}
+        now = {item.module.name: (item.module.files, item.files) for item in self.library.latest}
+        now[MODULE] = files, self.app_texts()
+        packages = [(item.module.name, item.module.name, item.files) for item in self.library.compiled
+                    if item.module.local and not item.module.is_c]
+        for version, module, texts in packages + self.app_source + self.patch_source:
+            paths, latest = now[module]
+            for name, text in texts.items():
+                # Not what Tether Preview wrote itself.
+                if name in paths and name in latest and not paths[name].is_relative_to(self.work):
+                    path, source = Path(os.path.relpath(paths[name], folder)).as_posix(), latest[name].decode()
+                    if path not in marks:
+                        marks[path] = plan.marked(*self.marks.get(path, ("", [], 0)), source)
+                    lines[f"{version}/{name.name}"] = [path, plan.moved(text.decode(), source), plan.shifts(marks[path][1])]
+        self.marks = marks
+        data = json.dumps(lines, separators=(",", ":")).encode()
+        if not self.lines or data != self.lines.data:
+            self.lines = Part(self.next(), "lines", data)
 
     def update_to(self, files, modules):
         self.read_assets(modules)
@@ -215,8 +248,8 @@ class Engine:
             changes, replaced = plan.patch(self.running, now, self.touched)
             # A module can hold code that is no longer in the source, so nothing to change is a change.
             if changes or library != self.library.changes:
-                edited = {MODULE: (changes, now)} if changes else {}
-                self.patch = Part(self.next(), "edit", self.compile_patch({**edited, **library}))
+                edited = {**({MODULE: (changes, now)} if changes else {}), **library}
+                self.take_patch(self.compile_patch(edited), edited, found)
                 self.touched |= replaced
             self.latest, self.latest_texts = now, texts
             reason = None
@@ -224,10 +257,10 @@ class Engine:
             # The whole app also has the last word on whether the source compiles.
             try:
                 # A patch of a package has to compile before anything takes the place of what runs.
-                edited = self.compile_changes(library) if library else []
+                edited = library and self.compile_changes(library)
                 reason = self.compile_app(files, now)
                 if library:
-                    self.patch = Part(self.next(), "edit", self.link_patch(edited))
+                    self.take_patch(edited, library, found)
             except (CompileError, plan.Whole):
                 if not library:
                     raise
@@ -263,10 +296,10 @@ class Engine:
         imports, written = self.module
         if written.wait():
             raise CompileError("The app's own module could not be written.")
-        return self.link_patch(self.compile_changes(changes, ["-I", str(imports)]))
+        return self.compile_changes(changes, ["-I", str(imports)])
 
     def compile_changes(self, changes, imports=()):
-        """One object file for each module, because each has settings of its own."""
+        """Returns the number in their names, and one object file for each module, because each has settings of its own."""
         shutil.rmtree(self.work / "patch", ignore_errors=True)
         added = [item for made in changes.get(MODULE, [{}])[0].values() for _, item, replaces in made
                  if item.kind == "type" and item.node not in ("extension_decl", "protocol") and not item.generic
@@ -290,13 +323,18 @@ class Engine:
                           "-disable-previous-implementation-calls-in-dynamic-replacements",
                           *sorted(map(str, folder.glob("*.swift"))), "-o", str(folder / "app.o")], folder)
             objects.append(folder / "app.o")
-        return objects
+        return self.count, objects
 
-    def link_patch(self, objects):
+    def take_patch(self, made, changes, found):
+        number, objects = made
         try:
-            return self.link(objects, self.app_symbols)
+            data = self.link(objects, self.app_symbols)
         except NoRoom as error:
             raise plan.Whole(str(error)) from None
+        texts = {MODULE: self.app_texts(), **{item.module.name: item.files for item in found}}
+        self.patch = Part(self.next(), "edit", data)
+        self.patch_source = [(f"{module}{number}", module, {name: texts[module][name] for name in files})
+                             for module, (files, _) in changes.items()]
 
     # The whole app
 
@@ -323,7 +361,8 @@ class Engine:
         # From here on this is the version that runs, and that a patch is for.
         self.module = module
         forget = plan.forgotten(self.latest, now) if self.latest and not reason else []
-        self.app, self.patch = Part(self.next(), "app", data, forget), None
+        self.app, self.patch, self.patch_source = Part(self.next(), "app", data, forget), None, []
+        self.app_source = [(MODULE, MODULE, self.app_texts())]
         self.app_symbols = read_module(data)[1]
         self.running, self.touched = now, set()
         self.latest, self.latest_texts = now, self.texts()

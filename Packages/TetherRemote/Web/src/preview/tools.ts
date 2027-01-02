@@ -1,5 +1,6 @@
 import { foldTimeline } from '../demo/foldTimeline.ts';
 import { nameProblem } from '../lib/newSimulator.ts';
+import { viewCode } from './code.ts';
 import type { PreviewDevice } from './device.ts';
 import { inspect } from './elements.ts';
 import { recentEvents } from './diagnostics.ts';
@@ -18,9 +19,9 @@ const names = [
   'network_status', 'network_requests', 'network_request', 'network_start', 'network_stop', 'network_clear',
   'list_reviews', 'get_review', 'save_review', 'describe_ui', 'accessibility_audit', 'assert_ui',
 ];
-// Only an app that comes in parts has its previews in a module of its own, where they are found, and a
-// runtime that Tether can tell a language.
-const followedTools = ['list_previews', 'open_preview', 'capture_preview', 'open_look', 'set_device_language'];
+// Only an app that comes in parts has its previews in a module of its own, where they are found, views
+// that know their place in the source, and a runtime that Tether can tell a language.
+const followedTools = ['list_previews', 'open_preview', 'capture_preview', 'open_look', 'set_device_language', 'view_code'];
 
 export const tools = () => [...names, ...(source.follows ? followedTools : [])].map(name => ({ name, title: name.replaceAll('_', ' ') }));
 
@@ -155,6 +156,7 @@ export async function call(tool: string, args: Record<string, unknown>, device: 
       await device.prefer(preferencesFor(preferences, { language }));
       return 'Changed the app’s language to ' + language + '.';
     }
+    case 'view_code': return JSON.stringify(await viewCode(device, args));
     case 'list_previews': return JSON.stringify({
       ...await previewsOf(device), now: lookNow(device),
       settings: { reduce_motion: preferences.reduceMotion, increase_contrast: preferences.contrast },

@@ -45,7 +45,7 @@ def tool(name, description, fields, required=()):
 TOOLS = [
     tool("list_devices", "List browser simulators in the active Tether Preview tab.",
          {"state": {"type": "string", "enum": ["all", "booted"]}, "format": FORMAT}),
-    tool("describe_ui", "Read the app's visible labels and upright frames in points.",
+    tool("describe_ui", "Read the app's visible labels and upright frames in points, and the line of the source that each comes from.",
          {"refs": BOOL, "format": FORMAT, "interactive_only": BOOL, "reading_order": BOOL}),
     tool("screenshot", "Capture the app display only, in points.",
          {"format": {"type": "string", "enum": ["png"]}, "resolution": {"type": "string", "enum": ["points"]}}),
@@ -59,6 +59,9 @@ TOOLS = [
     tool("set_device_language", "Change the language of the app, such as de or ar, and the region, such as DE.",
          {"language": STRING, "region": STRING}, ("language",)),
     tool("list_apps", "Read the installed build.", {"format": FORMAT, "running_only": BOOL, "include_system": BOOL}),
+    tool("view_code", "Find the code of the view at an upright point: the file and line of it and of each view around it, from "
+         "the innermost to the outermost. Without a point it is the view that the person selected last, which is what they mean "
+         "by this view.", {"x": NUMBER, "y": NUMBER}),
     tool("list_previews", "List the #Previews in the app's source, with their files and lines, and which one is shown.", {}),
     tool("open_preview", "Show one of the app's #Previews on the selected simulator, without going through the app. "
          "Without an id, show the app again.", {"id": STRING}),

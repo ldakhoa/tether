@@ -161,7 +161,7 @@ Fleet 默认在 Mac 上运行 iOS 模拟器。单独安装启动器后，智能�
 - **同时操作多台设备。** 让智能体在 iOS 和 Android 上登录，它会同时在两台设备上执行。
 - **重复执行测试。** 在 CI 中用 `tether` CLI 构建应用、按标签点击并保存截图。
 - **查看远程构建。** 在浏览器中操作云端 Mac 上的设备，无需在本地重新构建应用。
-- **没有 Mac 也能预览 SwiftUI。** 让云端的 Claude Code 或 Codex 在 [Tether Preview](#tether-preview) 中打开你的应用。你可以在浏览器里点击、输入和折叠。在 Claude Code 中，或在 Codex Cloud 和 Linux 上使用 Tether 自己的编译器时，热重载会把每次修改载入正在运行的应用，[Previews 标签页](Tools/tether-preview/swiftui/README.md#open-one-screen-from-its-preview)可以直接打开任意 `#Preview`，还能同时查看一个界面在各种屏幕、深色模式、大号文字和其他语言下的样子。
+- **没有 Mac 也能预览 SwiftUI。** 让云端的 Claude Code 或 Codex 在 [Tether Preview](#tether-preview) 中打开你的应用。你可以在浏览器里点击、输入和折叠。在 Claude Code 中，或在 Codex Cloud 和 Linux 上使用 Tether 自己的编译器时，热重载会把每次修改载入正在运行的应用，[Previews 标签页](Tools/tether-preview/swiftui/README.md#open-one-screen-from-its-preview)可以直接打开任意 `#Preview`，还能同时查看一个界面在各种屏幕、深色模式、大号文字和其他语言下的样子。在屏幕上选中一个视图，就能看到[生成它的那行代码](Tools/tether-preview/swiftui/README.md#find-the-code-of-a-view)。
 
 <details open>
 <summary>确认一次点击需要多长时间？</summary>

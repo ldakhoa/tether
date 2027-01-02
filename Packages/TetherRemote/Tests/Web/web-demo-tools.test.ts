@@ -94,8 +94,8 @@ test('text sent to a pasteboard reads back, on that device only', () => {
 
 test('its tools fill every inspector tab', () => {
   const names = new Set(TOOLS.map((tool) => tool.name));
-  // Previews are in the source of an app, which only Tether Preview has.
-  assert.deepEqual(availableTabs(TOOLS), TABS.map((tab) => tab.id).filter((id) => id !== 'previews'));
+  // Only Tether Preview has the source of an app.
+  assert.deepEqual(availableTabs(TOOLS), TABS.map((tab) => tab.id).filter((id) => id !== 'previews' && id !== 'code'));
   assert.ok(canReadReports(names));
   assert.ok(canRunAppActions(names));
 });

@@ -52,7 +52,7 @@ def read(runtime, modules, work):
     """The modules as they are in the source now. The same source always gets the same folder."""
     found, keys = [], {}
     c_modules = {module.name for module in modules if module.is_c}
-    method = Path(__file__).read_bytes() + repr(build.IMPLICIT).encode()
+    method = Path(__file__).read_bytes() + repr((build.IMPLICIT, plan.EXPRESSIONS)).encode()
     for module in modules:
         files = {name: build.read_source(path, c_modules) for name, path in
                  packages.sources(runtime.source, module, work / "generated" / module.name).items()}
@@ -158,11 +158,15 @@ def texts(item):
 def compile_swift(module, place, files, arguments):
     from hot.engine import CompileError, readable
     flags = [part for flag in REPLACEABLE for part in ("-Xfrontend", flag)] if module.local else []
+    files = [place / "source" / name for name in files]
+    if module.local and any(re.search(rb"^\s*(@\w+ )*import SwiftUI\b", path.read_bytes(), re.M) for path in files):
+        files.append(place / "source/TetherHotViews.swift")
+        files[-1].write_text("import SwiftUI\n" + plan.EXPRESSIONS)
     made = subprocess.run(
         ["swiftc", "-c", "-module-name", module.name, "-parse-as-library", "-package-name", "app",
          *build.IMPLICIT, *driver(arguments), *flags_for(module.settings), *flags,
          "-enable-batch-mode", "-j", str(min(JOBS, os.cpu_count() or 1)), "-emit-module", "-emit-module-path",
-         str(place / f"{module.name}.swiftmodule"), *(str(place / "source" / name) for name in files)],
+         str(place / f"{module.name}.swiftmodule"), *map(str, files)],
         cwd=place, capture_output=True, text=True)
     if made.returncode:
         raise CompileError(f"{module.name} of the package {module.package} does not compile for the preview.\n"

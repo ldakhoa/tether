@@ -46,6 +46,34 @@ class PlanTests(unittest.TestCase):
         self.assertIn('@_dynamicReplacement(for: body) var __hot3_body: some View { Text("Hello") }', text)
         self.assertNotIn("count", text)
 
+    def test_a_line_is_found_where_edits_have_moved_it(self):
+        text = "one\ntwo\nthree\nfour\n"
+        for now, moves in ((text, []), ("new\n" + text, [[1, 1]]), ("one\nnew\nnew\ntwo\nthree\nfour\n", [[2, 2]]),
+                           ("one\nfour\n", [[4, -2]]), ("one\n2\nnew\nthree\nfour\n", [[3, 1]]),
+                           ("new\none\ntwo\nfour\n", [[1, 1], [4, 0]]), ("", [])):
+            with self.subTest(now=now):
+                self.assertEqual(plan.moved(text, now), moves)
+
+    def test_a_line_keeps_its_mark_while_edits_move_or_change_it(self):
+        text = 'VStack {\n    Text("a")\n        .bold()\n}\n'
+        first = plan.marked("", [], 0, text)
+        self.assertEqual(first, (text, [1, 2, 3, 4], 4))
+        for now, marks in ((text, [1, 2, 3, 4]),
+                           # Another view in front of it, even one that looks the same.
+                           (text.replace("    Text", '    Text("a")\n    Text'), [1, 5, 2, 3, 4]),
+                           (text.replace("    Text", '    Text("new")\n    Text'), [1, 5, 2, 3, 4]),
+                           (text.replace('"a"', '"b"'), [1, 2, 3, 4]),
+                           (text.replace(".bold()", ".font(.title)\n        .padding()"), [1, 2, 5, 6, 4]),
+                           ('HStack {\n    VStack {\n        Text("a")\n            .bold()\n    }\n}\n', [5, 1, 2, 3, 4, 6]),
+                           # Either of the two may be the one that was there.
+                           (text.replace('Text("a")', 'Text("b")\n    Text("c")'), [1, 5, 6, 3, 4]),
+                           (text.replace('    Text("a")\n', ""), [1, 3, 4]), ("", [])):
+            with self.subTest(now=now):
+                self.assertEqual(plan.marked(*first, now)[1], marks)
+        # No line gets the mark of one that is gone.
+        self.assertEqual(plan.marked(*plan.marked(*first, ""), "x")[1:], ([5], 5))
+        self.assertEqual(plan.shifts([1, 2, 5, 3, 4]), [[3, 2], [4, -1]])
+
     def test_undoing_an_edit_puts_the_first_body_back(self):
         files, _ = plan.patch(app(STATE, BODY), app(STATE, BODY), {(FILE, "Home.body")})
         self.assertEqual([item.key for _, item, _ in files[FILE]], ["Home.body"])
@@ -159,6 +187,10 @@ class PlanTests(unittest.TestCase):
                              [("import", ""), ("type", "A"), ("stored", "n"), ("body", "body"), ("body", "go")])
             self.assertTrue(items[1].main)
             self.assertTrue(items[1].members[0].text.startswith("@State"))
+            self.assertEqual([item.start for item in plan.flat(items[1:])], [2, 3, 4, 5])
+            # A patch says where its code is.
+            self.assertIn('{\n#sourceLocation(file: "App.swift", line: 4)\n@_dynamicReplacement(for: body)', plan.render(
+                {path: [("A", items[1].members[1], True)]}, {path: items}, "PreviewApp", 1)[path])
             path.write_text("let word = /a b+/\n")
             self.assertEqual([item.name for item in plan.parse(path, engine.TARGET)], ["word"])
             # The parser leaves out what is under a condition, here the whole file.

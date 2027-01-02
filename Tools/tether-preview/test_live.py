@@ -61,10 +61,16 @@ class DisplayTests(unittest.TestCase):
         app.evaluate.return_value = dict(screen=dict(width=951, height=709), omitted=0,
                                          elements=[dict(frame=dict(x=10, y=50, width=20, height=20))])
         screen.page.locator.side_effect = lambda where: app if where == "#app" else frames
+        # The page adds each element's place in the source.
+        screen.page.evaluate.side_effect = lambda _, found: dict(found, elements=[
+            dict(element, code=f"Row.swift:{element['frame']['y']}") for element in found["elements"]])
         body, _ = screen.run(dict(FRAME, action="elements"), "script")
         result = json.loads(body)
         self.assertEqual(result["screen"], dict(width=951, height=669))
-        self.assertEqual(result["elements"][0]["frame"], dict(x=10, y=10, width=20, height=20))
+        self.assertEqual(result["elements"], [dict(frame=dict(x=10, y=10, width=20, height=20), code="Row.swift:10")])
+
+        screen.page.evaluate.side_effect = lambda _, point: json.dumps(point)
+        self.assertEqual(screen.run(dict(FRAME, action="code", x=0.5, y=1), "script"), (b"[475.5, 669]", "application/json"))
 
     def test_unavailable_build_closes_context_before_touching_the_app(self):
         browser = Mock()
@@ -92,9 +98,10 @@ class DisplayTests(unittest.TestCase):
             render.validate(dict(FRAME, action="pointer", x=0, y=1, phase=phase), BUILD)
         render.validate(dict(action="close", screen=TAB, build=BUILD), BUILD)
         render.validate(dict(FRAME, **LOOK), BUILD)
+        render.validate(dict(FRAME, action="code", x=0.5, y=0.5), BUILD)
         for changes in (dict(width=4096), dict(height=True), dict(screen="another"),
                         dict(build="c" * 64), dict(action="unknown"), dict(action="key", key="Other"),
-                        dict(action="tap", x=0, y=1.2), dict(action="tap", x=math.nan, y=0),
+                        dict(action="tap", x=0, y=1.2), dict(action="tap", x=math.nan, y=0), dict(action="code", x=2, y=0),
                         dict(action="pointer", phase="moved", x=False, y=0),
                         dict(LOOK, reduceMotion=None), dict(LOOK, textSize=None), dict(LOOK, language="ar'); --"),
                         dict(action="keys", sequence=["control+"]), dict(action="type", text="")):

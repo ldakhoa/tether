@@ -4,7 +4,7 @@
 // Tools/tether-preview/swiftui and are checked against this file by tsconfig.preview.json. On a
 // server, render.py checks and answers the same commands.
 import type { TouchPhase } from '../lib/input.ts';
-import type { Point, Size } from '../types.ts';
+import type { Point, Rect, Size } from '../types.ts';
 
 export interface Preferences extends Look { appearance: 'light' | 'dark'; reduceMotion: boolean; contrast: boolean }
 
@@ -24,7 +24,12 @@ export type AppInput =
   /** Shows one of the app's previews in its place, or the app again if the identifier is empty. */
   | { action: 'preview' } & ChosenPreview;
 
-export type AppRequest = AppInput | { action: 'screenshot' | 'elements' | 'previews' };
+export type AppRequest = AppInput | { action: 'screenshot' | 'elements' | 'previews' }
+  /** Which code made what is at a point. Answers with a list of `CodeView`s. */
+  | { action: 'code' } & Point;
+
+/** A view on the screen, and where the app's source has it. An edit can move the line, but not change its `mark`. */
+export interface CodeView { name: string; file: string; line: number; mark: number; frame: Rect }
 
 /** A `#Preview` or `PreviewProvider` in the app's source (swiftui/hot/HotPreviews.swift). */
 export interface AppPreview { id: string; name?: string; file: string; line: number; isLandscape: boolean }
@@ -61,7 +66,7 @@ export interface Picture { bitmap: ImageBitmap; shown: string }
 export type AppCommand = AppScreen & (AppRequest | PictureRequest);
 
 /** One of the things that make up an app whose source is followed (swiftui/hot/engine.py). */
-export interface AppPart { kind: 'assets' | 'library' | 'app' | 'edit'; code: string; forget: string[] }
+export interface AppPart { kind: 'assets' | 'library' | 'app' | 'edit' | 'lines'; code: string; forget: string[] }
 
 interface ArtifactDocument { exists: boolean; data(): unknown }
 interface ArtifactData {
@@ -98,6 +103,9 @@ declare global {
     tetherPreviews?(): Promise<string>;
     /** Changes the text size and language. There while an app's source is followed, too. */
     tetherLook?(look: Look): Promise<void>;
+    /** The views at a point as JSON, from the innermost to the outermost, and the same as `code` in the elements. */
+    tetherCode?(x: number, y: number): Promise<string>;
+    tetherElements?(found: unknown): unknown;
     /** Read by SwiftUIWeb as it starts. */
     __swiftuiwebGLConfig?: { mode: 'blit' };
     /** SwiftUIWeb's WebGL 2 painter, which counts the frames it has drawn. */
