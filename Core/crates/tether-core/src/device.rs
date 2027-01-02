@@ -1059,7 +1059,9 @@ pub(crate) async fn controlled_swipe(
     }
     let movement = async {
         move_finger(session, from, to, duration, |elapsed| {
-            1.0 - (1.0 - elapsed).powi(3)
+            // Start at twice the average speed so recognizing the pan costs
+            // less travel. Still slow to a stop before lifting the finger.
+            1.0 - (1.0 - elapsed).powi(3) * (1.0 + elapsed)
         })
         .await?;
         pause(Duration::from_millis(150)).await?;
@@ -1941,6 +1943,9 @@ mod tests {
                 .map(|pair| distance(pair[0].1, pair[1].1))
                 .collect::<Vec<_>>();
             assert!(strides.windows(2).all(|pair| pair[0] > pair[1]));
+            // A pan may take the first two samples to engage. Keep at least
+            // four fifths of the requested travel for the remaining moves.
+            assert!(strides[0] + strides[1] <= distance(start, end) * 0.2);
             assert!(strides[strides.len() - 2] < 0.1);
             assert_eq!(contacts.last().unwrap().1, end);
         }
