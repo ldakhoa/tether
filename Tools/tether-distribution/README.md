@@ -170,6 +170,14 @@ repository root and commit both updated pins in
 `Core/crates/tether-cli/skill/.claude-plugin/plugin.json`. Before that, a plugin that is
 installed or updated would ask npm for a package it does not have.
 
+Claude's directory accepts a plugin with a local MCP server only from a Verified organization.
+[`Tools/tether-devices-plugin`](../tether-devices-plugin/README.md) is the plugin for the directory
+until then: one skill, without the server, that helps people install Tether and connect it. Raise
+`version` in its `plugin.json` when its text changes; it does not follow Tether's version. The
+directory also refuses a repository of more than 50 MiB, so it reads the plugin from the branch
+`claude-directory`, which holds only that folder. After a change is on `main`, run
+`Scripts/claude-directory-branch.sh` and then the `git push` it prints.
+
 The Mac app and the `tether` command share one version number, so one GitHub release carries both:
 attach the archive to the Mac app's release, tagged `v<version>`, alongside the disk image and the
 signed `appcast.xml`, and pass that release's download directory to the packaging script. Keep that

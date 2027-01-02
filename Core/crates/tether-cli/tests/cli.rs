@@ -2782,6 +2782,15 @@ mod skill {
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
+    /// The plugin for people who install Tether themselves names tools too.
+    #[test]
+    fn the_skill_only_plugin_names_tools_that_exist() {
+        const GUIDE: &str =
+            include_str!("../../../../Tools/tether-devices-plugin/skills/tether-devices/SKILL.md");
+        let problems = check_names(GUIDE, &offered_tools());
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
     /// Claude's plugin directory takes a plugin only when it runs an exact version of a package,
     /// and people get a new one only when the plugin's own version changes with it.
     #[test]
