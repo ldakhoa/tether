@@ -283,7 +283,8 @@ JavaScript with no build step and no third-party requests).
 
 ## Sending a change
 
-On a pull request the Core workflow runs the full `Scripts/check.sh` on Linux. The Swift
+On a pull request the Core workflow runs `Scripts/check.sh` on Linux. It compiles every Rust test and
+runs the ones the change can reach (`Scripts/ci/affected_tests.py`). The Swift
 workflow runs the portable Fleet fixtures there too and requests at most two Macs, so that the
 result is there within half an hour of getting them:
 
