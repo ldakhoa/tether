@@ -36,6 +36,7 @@ pub mod headless;
 pub mod help;
 pub mod http_bridge;
 pub mod hub;
+mod install_pair;
 pub mod join;
 pub mod lab;
 pub mod lend;
@@ -375,6 +376,9 @@ fn execute(
         )
         .unwrap_or_else(|failure| fail(&failure));
     }
+    if plan.action == Action::InstallPair {
+        return install_pair::run(parsed, &globals).unwrap_or_else(|error| fail(&error));
+    }
     if plan.action == Action::Status {
         return status::run(&globals.options, globals.json);
     }
@@ -545,7 +549,8 @@ fn execute(
         }
         Action::Call { tool, args, pairs } => (tool, args, pairs),
         Action::Tool { tool, args } => (tool.to_owned(), args, Vec::new()),
-        Action::Status
+        Action::InstallPair
+        | Action::Status
         | Action::Flow
         | Action::Replay(_)
         | Action::Connect(_)

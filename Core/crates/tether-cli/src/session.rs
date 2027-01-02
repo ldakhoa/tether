@@ -9,7 +9,7 @@ use tether_mcp::Context;
 use crate::client::{Client, RpcError};
 use crate::remote_connect::{self, RemoteUrl};
 
-use tether_fleet_client::session::{Connector, LocalSession, Mode};
+use tether_fleet_client::session::{Connector, LocalSession, Mode, Registrations};
 pub use tether_fleet_client::session::{Failure, exit};
 
 pub(crate) fn flow_connector(mut options: Options) -> Connector {
@@ -26,12 +26,67 @@ pub(crate) fn flow_connector(mut options: Options) -> Connector {
 }
 
 impl LocalSession for Session {
+    fn registrations(&mut self) -> Result<Registrations, Failure> {
+        let mut response = self.local(tether_core::server::REGISTRATIONS_METHOD, json!({}))?;
+        serde_json::from_value(response["devices"].take()).map_err(|_| {
+            Failure::new(
+                exit::REFUSED,
+                "Cannot verify the local device registrations.",
+            )
+        })
+    }
+
+    fn pin(&mut self, id: &str, expected: &str) -> Result<(), Failure> {
+        // The bundled client inherits only HOME and this optional restriction
+        // from the Mac canvas. A replacement during client startup cannot opt in.
+        let canvas_matches = std::env::var_os("TETHER_CANVAS_REGISTRATIONS").is_none_or(|value| {
+            value
+                .to_str()
+                .and_then(|json| serde_json::from_str::<Registrations>(json).ok())
+                .is_some_and(|rows| rows.get(id).map(String::as_str) == Some(expected))
+        });
+        if !canvas_matches
+            || expected.is_empty()
+            || self.recipient.is_some()
+            || self.registrations()?.get(id).map(String::as_str) != Some(expected)
+        {
+            return Err(Failure::new(
+                exit::REFUSED,
+                "Recipient changed. Check the devices before continuing.",
+            ));
+        }
+        self.recipient = Some((id.to_owned(), expected.to_owned()));
+        Ok(())
+    }
+
+    fn receipt(&mut self, binding: &str, claim: Option<&str>) -> Option<String> {
+        self.recipient.as_ref()?;
+        let response = self
+            .local(
+                tether_core::server::RECEIPT_METHOD,
+                json!({"binding":binding, "claim":claim}),
+            )
+            .ok()?;
+        let value = response["receipt"].as_str()?;
+        (!value.is_empty() && claim.is_none_or(|expected| expected == value))
+            .then(|| value.to_owned())
+    }
+
+    fn registration(&self) -> Option<&str> {
+        self.recipient.as_ref().map(|(_, token)| token.as_str())
+    }
+
+    fn instance(&self) -> Option<&str> {
+        self.server_info["_meta"]["dev.tether/host"].as_str()
+    }
+
     fn require(&self, name: &str) -> Result<(), Failure> {
         self.require(name).map(|_| ())
     }
 
     fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
-        self.call(name, arguments)
+        let exact = self.instance().is_some() && arguments.contains_key("device");
+        self.announced_call(name, arguments, exact)
     }
 
     fn hang_up_handle(&self) -> Option<std::os::unix::net::UnixStream> {
@@ -43,6 +98,7 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 pub struct Session {
     client: Client,
+    recipient: Option<(String, String)>,
     pub server_info: Value,
     pub tools: Vec<Value>,
     pub timeout: Duration,
@@ -142,6 +198,10 @@ impl Session {
     }
 
     pub fn open_remote(url: RemoteUrl, options: &Options) -> Result<Self, Failure> {
+        Self::start_client(Self::remote_client(url, options)?, options)
+    }
+
+    fn remote_client(url: RemoteUrl, options: &Options) -> Result<Client, Failure> {
         let token = remote_connect::token(options.auth_token.as_deref()).ok_or_else(|| {
             Failure::new(
                 exit::USAGE,
@@ -149,15 +209,30 @@ impl Session {
             )
         })?;
         let authorization = remote_connect::authorization(&token)?;
-        let client = Client::remote(url, authorization, options.verbose)
-            .map_err(|error| failure_of(error, "the handshake", options.timeout))?;
-        Self::start_client(client, options)
+        Client::remote(url, authorization, options.verbose)
+            .map_err(|error| failure_of(error, "the handshake", options.timeout))
     }
 
     pub fn open_local(options: &Options) -> Result<Self, Failure> {
         let context = context(options);
         let stream = tether_mcp::connect(&context).map_err(unreachable)?;
         Self::start(stream, options)
+    }
+
+    /// Only the host can resolve a selector and retain a registration across
+    /// tools, including through an HTTP bridge. Never write it to the script.
+    pub(crate) fn open_script(options: &Options, device: Option<&str>) -> Result<Self, Failure> {
+        let client = match remote_connect::target(options)? {
+            Some(url) => Self::remote_client(url, options)?,
+            None => Self::local_client(
+                tether_mcp::connect(&context(options)).map_err(unreachable)?,
+                options,
+            ),
+        };
+        let mut params = initialize_params(client.can_ask(), options.agent.as_deref());
+        params["capabilities"]["experimental"][tether_core::server::connection::SCRIPT_RECIPIENT] =
+            json!({"device": device});
+        Self::initialize(client, options.timeout, params)
     }
 
     pub(crate) fn open_replay(options: &Options) -> Result<Self, Failure> {
@@ -187,11 +262,15 @@ impl Session {
         stream: std::os::unix::net::UnixStream,
         options: &Options,
     ) -> Result<Self, Failure> {
+        Self::start_client(Self::local_client(stream, options), options)
+    }
+
+    fn local_client(stream: std::os::unix::net::UnixStream, options: &Options) -> Client {
         let mut client = Client::new(stream, options.verbose);
         if crate::terminal::available() {
             client.set_asker(Box::new(crate::terminal::Tty));
         }
-        Self::start_client(client, options)
+        client
     }
 
     fn start_client(client: Client, options: &Options) -> Result<Self, Failure> {
@@ -229,6 +308,7 @@ impl Session {
         }
         Ok(Self {
             client,
+            recipient: None,
             server_info,
             tools,
             timeout,
@@ -285,6 +365,15 @@ impl Session {
 
     /// Calls a tool and returns its result as received (`content`, maybe `isError`).
     pub fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
+        self.announced_call(name, arguments, false)
+    }
+
+    fn announced_call(
+        &mut self,
+        name: &str,
+        arguments: Map<String, Value>,
+        exact: bool,
+    ) -> Result<Value, Failure> {
         if name == "request_user" {
             eprintln!("Waiting for the person…");
         }
@@ -294,7 +383,7 @@ impl Session {
         // The server says when it asks someone, so a call it refuses, or answers without a
         // question, prints only its answer.
         self.client.announces_questions = true;
-        let result = self.call_quietly(name, arguments);
+        let result = self.tool_request(name, arguments, exact);
         self.client.announces_questions = false;
         result
     }
@@ -306,6 +395,15 @@ impl Session {
         name: &str,
         arguments: Map<String, Value>,
     ) -> Result<Value, Failure> {
+        self.tool_request(name, arguments, false)
+    }
+
+    fn tool_request(
+        &mut self,
+        name: &str,
+        arguments: Map<String, Value>,
+        exact: bool,
+    ) -> Result<Value, Failure> {
         if name == "unlock_device"
             && unlock_action(&arguments) == Some("enter")
             && self.client.is_remote()
@@ -316,12 +414,21 @@ impl Session {
             ));
         }
         let timeout = self.timeout;
+        let mut params = json!({"name": name, "arguments": arguments});
+        if exact {
+            params["_meta"] = json!({"dev.tether/exactDevice":true});
+            if let Some((id, token)) = &self.recipient {
+                if params["arguments"]["device"].as_str() != Some(id.as_str()) {
+                    return Err(Failure::new(
+                        exit::REFUSED,
+                        "The selected recipient changed.",
+                    ));
+                }
+                params["_meta"]["dev.tether/registration"] = json!(token);
+            }
+        }
         self.client
-            .request(
-                "tools/call",
-                json!({"name": name, "arguments": arguments}),
-                timeout,
-            )
+            .request("tools/call", params, timeout)
             .map_err(|e| failure_of(e, &format!("the call to {name}"), timeout))
     }
 }

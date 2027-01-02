@@ -13,10 +13,8 @@ struct AutomationGateTests {
     static let pixelID: DeviceID = "TEST-PIXEL"
     static let secret = "8642"
 
-    static let pixel = DeviceDescriptor(
-        id: pixelID, name: "Test Pixel", kind: .emulator, platform: .android, osVersion: "10",
-        modelName: "Pixel 5", modelIdentifier: nil, state: .booted, backendID: "fake"
-    )
+    static let pixel = Fixture.runningEmulator(
+        id: pixelID, name: "Test Pixel", osVersion: "10", modelName: "Pixel 5", backendID: "fake")
 
     struct Setup {
         let fixture: Fixture

@@ -50,6 +50,24 @@ async fn report(harness: &Harness, arguments: Value) -> Value {
 }
 
 #[tokio::test]
+async fn a_comparison_pins_checks_and_real_actions_to_one_registration() {
+    let harness = setup();
+    let registration = harness.phone().review_registration();
+    let request =
+        |mode: &str| json!({"mode":mode, "step":{"tap":{"id":"go"}}, "registration":registration});
+    assert_eq!(report(&harness, request("check")).await["status"], "ready");
+    harness.phone().set_emulator_generation("replacement");
+    for mode in ["check", "verify"] {
+        assert!(send(&harness, DEVICE, request(mode)).await.is_err());
+    }
+    assert!(harness.phone().touches().is_empty());
+    let mut fresh = request("verify");
+    fresh["registration"] = json!(harness.phone().review_registration());
+    assert_eq!(report(&harness, fresh).await["status"], "passed");
+    assert_eq!(harness.phone().touches().len(), 2);
+}
+
+#[tokio::test]
 async fn preflight_accepts_capture_actions_without_reading_or_acting() {
     let harness = setup();
     for step in [

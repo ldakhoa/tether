@@ -6,6 +6,21 @@ approval prompts as `tether tap`. Start with a booted device and the app already
 [run on a fleet](#run-on-a-fleet) to select a device and install a library build. Tether doesn't
 reset the device or clear app data automatically.
 
+On Mac, choose **Settings ▸ Agents ▸ Enable MCP Server**. The `--demo` app shows the
+canvas without starting a server, so it cannot run comparisons. On the live canvas, choose
+**Compare Devices**, select both devices and add or start the pair. A failed start
+leaves the other device running. If the Mac replaces a device after you choose it,
+choose it again before starting or running the pair. Its earlier result stays read-only,
+even when the replacement uses the same ID. Once both are ready, paste
+a reviewed YAML flow and choose **Run on Both**. The app runs its bundled command
+through its own local agent socket. **Inspect** reveals the chosen device. After
+resetting a failed fixture, confirm the reset to rerun from step one. The private
+flow copy and results live in a temporary folder. Keep secrets out of pasted YAML.
+
+Use `--each-device --exact-devices` with the IDs of booted simulators or emulators
+to prevent matching by name. The [paired browser canvas](remote.md#the-canvas)
+also compares a subset of YAML steps on two devices.
+
 ```yaml
 version: 1
 name: Create a note
@@ -97,6 +112,35 @@ device. The same file runs everywhere, so it has to find its elements by identif
 all the devices share. When an app has a different `app_id` on iOS and
 Android, write a file per platform and run each on its own device. `--each-device` needs two to six `--device` options and does not work with
 `--hub`.
+
+The JSON `divergences` array gives the first differing step per file and each device’s status.
+A step that never ran is `not_reached`, or `skipped` for a filtered flow. Its duration is zero.
+When recording to Fleet, Tether sends only the steps it reached. The failed step keeps its
+evidence. Private comparisons label devices by selection order (`Device 1`, `Device 2`) and
+omit recipient IDs and retry receipts. Ordinary local runs keep the single JUnit suite.
+Comparisons disable automatic retries. For example, put both Lakeside apps on the listing in
+English, with the local success scenario and confirmation off. Use the IDs from `tether devices`.
+
+```sh
+tether flow run Tools/LakesideDemo/checkout.yaml --device "$IOS" --device "$ANDROID" --each-device --exact-devices --json
+```
+
+Repeat with both apps reset to the listing and only Android set to reject. The check for
+**View trip** fails on Android. Inspect that device and its private failure folder before
+doing anything else. Reset just that fixture to success, then run from step one.
+
+```sh
+tether flow run Tools/LakesideDemo/checkout.yaml --device "$ANDROID" --rerun-failed "$FAILURE_DIR/failure.json" --after-reset --json
+```
+
+The reset flag is your confirmation. Tether never resets the app for you. One product failure
+permits one attempt on the same running host, unchanged device and file. A started attempt
+uses up that choice even if the connection drops. Copies of `failure.json` share one claim.
+The host keeps up to 4,096 unclaimed receipts in memory. A host restart, eviction or device
+replacement invalidates a receipt even if the new device uses the same ID and name.
+The new report links to the original failure.
+Keep both reports private. Flows with private inputs, variables, launch defaults, explicit
+typing mode or data clearing need a fresh review and cannot use this shortcut.
 
 ## Run on a fleet
 

@@ -27,7 +27,7 @@ mod step_runner;
 mod unlock;
 use crate::activity::ActivityRecorder;
 use crate::ax_refs::RefOwner;
-use crate::device::{current_cancellation, with_cancellation};
+use crate::device::{Recipient, current_cancellation, with_cancellation};
 use crate::device_holds::{DeviceHolds, StartTurn, WorkPermit};
 use crate::host::{
     ActivityOutcome, AgentClient, ApprovalDecision, ApprovalRequest, HandoffOutcome, HandoffReason,
@@ -155,6 +155,9 @@ pub struct ToolSession {
     notice: Mutex<Option<Arc<dyn CallerNotice>>>,
     /// This connection's runs of `watch_frame` calls, each one activity entry.
     watching: WatchRuns,
+    /// A script connection captures its only possible recipient during the handshake.
+    /// A failed lookup cannot become a successful one halfway through the script.
+    script: OnceLock<Option<Recipient>>,
     /// Set by [`ToolSession::installs_sent_file`].
     sent_file: OnceLock<String>,
     /// Set by [`ToolSession::allow_lease_operation`]: the hold's file, and the one call that may
@@ -381,6 +384,18 @@ impl ToolSession {
         &self.host
     }
 
+    pub(crate) async fn bind_script(&self, selector: Option<&str>) {
+        let registry = &self.host.registry;
+        let selected = match registry.resolve(selector).await {
+            Ok(device) => registry
+                .selection_registration(&device.id)
+                .await
+                .map(|token| Recipient::new(device.id, token)),
+            Err(_) => None,
+        };
+        let _ = self.script.set(selected);
+    }
+
     pub fn new(host: Arc<ToolHost>, client: AgentClient) -> Self {
         let owner = host.temporary.new_owner();
         let watching = WatchRuns::new(host.observer.clone());
@@ -399,6 +414,7 @@ impl ToolSession {
             terminal: Mutex::new(None),
             notice: Mutex::new(None),
             watching,
+            script: OnceLock::new(),
             sent_file: OnceLock::new(),
             lease_file: OnceLock::new(),
             reached_device: tokio::sync::watch::Sender::new(false),
@@ -1315,6 +1331,17 @@ impl ToolSession {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<ToolOutput, ToolFailure> {
+        self.call_with_target(name, arguments, false).await
+    }
+
+    /// A flow already resolved the user's selector. A vanished ID must never
+    /// resolve a second time as some other device's display name.
+    pub(crate) async fn call_with_target(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+        exact: bool,
+    ) -> Result<ToolOutput, ToolFailure> {
         let _span = crate::trace::call(name);
         let mut recorder = ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
         if self.unlisted.load(Ordering::Relaxed) {
@@ -1457,6 +1484,21 @@ impl ToolSession {
                     return Err(Self::finish_failure(&mut recorder, error, false));
                 }
             }
+        } else if exact && parsed.needs_device() {
+            let id = parsed
+                .device
+                .as_deref()
+                .ok_or_else(|| ToolFailure::Invalid("Missing exact device ID.".into()))?;
+            Some(
+                self.host
+                    .registry
+                    .exact_device(id)
+                    .await
+                    .filter(|device| device.is_booted())
+                    .ok_or_else(|| {
+                        ToolFailure::Denied("The selected device is no longer available.".into())
+                    })?,
+            )
         } else if parsed.needs_device() {
             match self.host.registry.resolve(parsed.device.as_deref()).await {
                 Ok(device) => Some(device),
@@ -1508,7 +1550,40 @@ impl ToolSession {
         } else {
             &self.refs
         };
-        self.host.ax_refs.during_call(&device.id, owner, call).await
+        let call = self.host.ax_refs.during_call(&device.id, owner, call);
+        let registry = &self.host.registry;
+        if crate::device::recipient().is_some() {
+            registry.check_recipient(device).await?;
+        }
+        if let Some(script) = self.script.get() {
+            let Some(selected) = script else {
+                return Err(ToolFailure::Failed(
+                    "Could not verify the script's original device.".into(),
+                ));
+            };
+            let (id, token) = selected.snapshot();
+            if id != device.id || registry.call_registration(device).await? != Some(token) {
+                return Err(ToolFailure::Failed(
+                    "The script's device changed. Check it before starting again.".into(),
+                ));
+            }
+            return selected.clone().during(call).await;
+        }
+        if crate::device::recipient().is_none()
+            && self.virtual_device.is_none()
+            && (exact
+                || tool.needs_approval()
+                || needs_turn(&parsed)
+                || matches!(
+                    tool,
+                    Tool::Batch | Tool::RunSteps | Tool::RunGoal | Tool::RestartDevice
+                ))
+            && let Some(token) = registry.call_registration(device).await?
+        {
+            // Select before waiting for a hold, a device turn or an approval.
+            return crate::device::with_registration(&device.id, &token, call).await;
+        }
+        call.await
     }
 
     async fn call_on(
@@ -1820,6 +1895,9 @@ impl ToolSession {
         // Before a person is asked, and again after they took their time to answer.
         self.check_disk(tool).await?;
         self.require_approval(tool, call, device, note).await?;
+        if let Some(device) = device {
+            self.host.registry.check_recipient(device).await?;
+        }
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
         }
@@ -2073,18 +2151,10 @@ impl ToolSession {
         };
         match device {
             Some(device)
-                if !holds_turn
-                    && (self.virtual_device.is_some()
-                        || tool.is_serialized()
-                        || matches!(
-                            call,
-                            ToolCall::DescribeUi { refs: true, .. }
-                                | ToolCall::DescribeUi { reach: Some(_), .. }
-                        )
-                        // Changing the text size is input to the device; reading is not.
-                        || matches!(call, ToolCall::Accessibility(audit) if audit.options.largest_text)) =>
+                if !holds_turn && (self.virtual_device.is_some() || needs_turn(parsed)) =>
             {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+                self.host.registry.check_recipient(device).await?;
                 // A person may have taken the device while this call waited for its turn (behind
                 // another connection's run, say): ask its holder again, under the turn, before
                 // the call reaches it. A pinned session asks its lease below.
@@ -2601,7 +2671,17 @@ impl ToolSession {
             id: uuid::Uuid::new_v4().to_string(),
             client: self.client(),
             tool: tool.name().to_owned(),
-            title: approval.title.clone(),
+            title: match device {
+                Some(device)
+                    if self.host.registry.devices(false).await.iter().any(|other| {
+                        other.id != device.id
+                            && other.name.to_lowercase() == device.name.to_lowercase()
+                    }) =>
+                {
+                    format!("{} [{}]", approval.title, device.id)
+                }
+                _ => approval.title.clone(),
+            },
             detail: Some(approval.detail.clone()),
             device_id: device.map(|d| d.id.clone()),
             erases_data: tool.erases_data(),
@@ -3801,6 +3881,16 @@ fn starts_device(call: &ToolCall, device: &DeviceDescriptor) -> bool {
     }
 }
 
+/// Use the same rule when capturing the device and when waiting for its turn.
+fn needs_turn(parsed: &ParsedCall) -> bool {
+    parsed.tool.is_serialized()
+        || matches!(
+            &parsed.call,
+            ToolCall::DescribeUi { refs: true, .. } | ToolCall::DescribeUi { reach: Some(_), .. }
+        )
+        || matches!(&parsed.call, ToolCall::Accessibility(audit) if audit.options.largest_text)
+}
+
 /// Why a holder may not run `tool` on a lab phone, or None when it may. A lab phone is somebody's
 /// hardware on loan: it is never booted, shut down, folded or restarted, and only Android can
 /// clear the data of one app. For an iPhone see [`ToolSession::reinstall_build`].
@@ -3828,6 +3918,54 @@ mod tests {
     use crate::model::{Rect, UiElement};
     use crate::testing::FakeBackend;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_missing_owner_before_the_prompt_cannot_fall_back_to_an_unbound_approval() {
+        use crate::device::{DeviceBackend, DeviceSession};
+        use crate::model::DeviceResult;
+
+        struct Inventory {
+            seen: AtomicBool,
+            backend: FakeBackend,
+        }
+
+        #[async_trait::async_trait]
+        impl DeviceBackend for Inventory {
+            async fn devices(&self, refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+                if self.seen.swap(true, Ordering::SeqCst) {
+                    return Ok(vec![]);
+                }
+                self.backend.devices(refresh).await
+            }
+            async fn open_session(&self, _: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+                panic!("a missing recipient must never be opened")
+            }
+        }
+
+        struct NoQuestion;
+        #[async_trait::async_trait]
+        impl crate::host::ApprovalProvider for NoQuestion {
+            async fn decide(&self, _: ApprovalRequest) -> ApprovalDecision {
+                panic!("an unverified device must not be offered for approval")
+            }
+        }
+
+        let owner = Arc::new(Inventory {
+            seen: AtomicBool::new(false),
+            backend: FakeBackend::new(),
+        });
+        let host = ToolHost::new(
+            DeviceRegistry::new(vec![owner]),
+            Arc::new(NoQuestion),
+            Arc::new(NoObserver),
+        );
+        let session = ToolSession::new(Arc::new(host), AgentClient::new("Test Agent"));
+        let args = json!({"device":"FAKE-IPHONE", "bundle_id":"com.example.Notes"});
+        let result = session
+            .call("uninstall_app", args.as_object().unwrap())
+            .await;
+        assert!(result.is_err());
+    }
 
     /// Exercise the internal readers without widening the tools offered on pinned connections.
     #[tokio::test(start_paused = true)]

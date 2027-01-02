@@ -1,7 +1,9 @@
 import AppKit
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
+import TetherAgent
 import TetherCore
 import TetherCoreTesting
 import TetherTheme
@@ -111,6 +113,111 @@ struct DeviceCanvasModelTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         try body(defaults)
+    }
+
+    @Test func aPrivateComparisonUsesOnlySelectionOrderAndNeverOffersARetry() throws {
+        let report = try JSONDecoder().decode(CanvasComparison.self, from: Data("""
+            {"flows":[{"device":"Device 1","status":"passed","steps":[]},
+                      {"device":"Device 2","status":"failed","problem":{"kind":"product"},
+                       "artifacts":"test","steps":[]}]}
+            """.utf8))
+        #expect(report.matches(["a", "d"]))
+        #expect(!report.matches(["d"]))
+        #expect(report.flows.last?.failure == nil)
+    }
+
+    @Test func comparisonRequiresTheLocalListenerToStillBeRunning() async throws {
+        let folder = URL(filePath: "/tmp/tether-canvas-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let socket = folder.appending(path: "mcp.sock")
+        let listener = TetherAgentServer(
+            registry: DeviceRegistry(backends: []), approvals: FixedApprovalProvider(.deny),
+            socketURL: socket, serverVersion: "test"
+        )
+        let stopped = ServerModel(server: listener, address: socket)
+        #expect(stopped.clientEndpoint == .stopped)
+        #expect(CanvasComparison.unavailableReason(stopped.clientEndpoint) != nil)
+        try await listener.start()
+        let active = ServerModel(server: listener, address: socket)
+        #expect(active.clientEndpoint == .listening(socket))
+        #expect(CanvasComparison.unavailableReason(active.clientEndpoint) == nil)
+        await listener.stop()
+        // Even before the observed status updates, dispatch must check the listener.
+        #expect(active.isRunning)
+        #expect(active.clientEndpoint == .stopped)
+        let outcome = try await CanvasComparison.dispatch(
+            endpoint: active.clientEndpoint, file: folder.appending(path: "fixture.yaml"),
+            ids: ["a", "d"], failure: nil, registrations: ["a": "first", "d": "second"]
+        ) { _ in
+            Issue.record("A stopped listener cannot accept a comparison")
+            return ProcessOutcome(status: 1)
+        }
+        #expect(outcome == nil)
+    }
+
+    @Test func comparingUsesOnlyTheBundledClientAndExactLocalTargets() async throws {
+        let socket = URL.temporaryDirectory.appending(path: "test.sock")
+        let file = URL.temporaryDirectory.appending(path: "fixture.yaml")
+        let rows = ["a": "first", "d": "second"]
+        let requests = Mutex<[ProcessRequest]>([])
+        let run: ProcessRunner = { command in
+            requests.withLock { $0.append(command) }
+            return ProcessOutcome(status: 0)
+        }
+        _ = try await CanvasComparison.dispatch(
+            endpoint: .listening(socket), file: file, ids: ["a", "d"], failure: nil, registrations: rows, run: run
+        )
+        _ = try await CanvasComparison.dispatch(
+            endpoint: .listening(socket), file: file, ids: ["d"], failure: "failure.json",
+            registrations: ["d": "second"], run: run
+        )
+        let commands = requests.withLock { $0 }
+        try #require(commands.count == 2)
+        for command in commands {
+            #expect(command.executable == CommandLineToolInstaller.bundledTool(inAppBundle: Bundle.main.bundleURL))
+            #expect(command.arguments.dropFirst(3).prefix(3) == ["--no-launch", "--socket", socket.path(percentEncoded: false)])
+            #expect(!command.inheritEnvironment)
+        }
+        let request = commands[0]
+        let snapshot = try #require(request.environment["TETHER_CANVAS_REGISTRATIONS"])
+        #expect(try JSONDecoder().decode([String: String].self, from: Data(snapshot.utf8)) == rows)
+        #expect(request.arguments.suffix(6) == ["--device", "a", "--device", "d", "--each-device", "--exact-devices"])
+        let retry = commands[1]
+        #expect(retry.arguments.suffix(5) == ["--device", "d", "--rerun-failed", "failure.json", "--after-reset"])
+    }
+
+    @Test func aComparisonChecksTheWholePairBeforeAddingEitherDevice() {
+        let (devices, canvas) = make()
+        let rows = Self.list.map { CanvasComparison.Row(device: $0, registration: $0.id.rawValue, current: { true }) }
+        func start(_ id: DeviceID, registration: String? = nil) {
+            let second = CanvasComparison.Choice(id: id, registration: registration ?? id.rawValue)
+            canvas.startComparison([rows[0].choice, second], rows: rows)
+        }
+        for second: DeviceID in ["a", "c", "missing"] {
+            start(second)
+            #expect(canvas.members.isEmpty)
+        }
+        #expect(canvas.comparisonPair(["a", "f"])?.filter { !$0.isBooted }.map(\.id) == ["f"])
+        start("f", registration: "previous")
+        start("d", registration: "previous")
+        #expect(canvas.members.isEmpty)
+        start("d")
+        #expect(canvas.members == ["a", "d"])
+        devices.apply(Self.list.filter { $0.id != "d" })
+        #expect(canvas.comparisonPair(["a", "d"]) == nil)
+    }
+
+    @Test func aStoppedSelectionSurvivesOnlyTheSameRegistrationStarting() {
+        let stopped = CanvasComparison.Row(device: Self.device("a", state: .shutdown), registration: "first", current: { true })
+        let choice = stopped.choice
+        let running = CanvasComparison.Row(device: Self.device("a"), registration: "first", current: { true })
+        let stale = CanvasComparison.Row(device: Self.device("a"), registration: "first", current: { false })
+        let replacement = CanvasComparison.Row(device: Self.device("a"), registration: "second", current: { true })
+        #expect(stopped.matches(choice))
+        #expect(running.matches(choice))
+        #expect(!stale.matches(choice))
+        #expect(!replacement.matches(choice))
+        #expect(replacement.matches(replacement.choice))
     }
 
     @Test func showingAnEmptyCanvasTakesUpToFourRunningDevicesInSidebarOrder() {

@@ -33,6 +33,10 @@ paired devices. See the tool's README for private mobile access and direct HTML 
 
 ## Devices
 
+Before a local comparison, `tether install-pair Notes.app notes.apk --ios-device SIM --ios-id com.example.Notes --android-device EMU --android-id com.example.notes`
+checks both staged builds and exact virtual targets. Ask for the intended recipients and
+app IDs if missing. Approval is per install. Check for partial success before any retry.
+
 - `list_devices`: `state` (`booted` | `all`), `format` (`text` | `json`). Under the table, a
   note names the simulators whose runtime has no shared cache and those that need a restart to
   use one just built. In JSON, a simulator's entry adds slim and slim_offered (when true),
@@ -790,7 +794,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether sim-clone`, `tether sim-erase`, `tether biometric`, `tether radio`, `tether timezone`, `tether split-view` | `clone_simulator`, `erase_simulator`, `simulate_biometric`, `set_radio`, `set_time_zone`, `split_view` |
 | `tether contacts`, `tether photos clear`, `tether notifications`, `tether media-feed` | `list_contacts`, `import_contacts`, `clear_contacts`, `clear_photos`, `list_notifications`, `clear_notifications`, `simulate_media` |
 | `tether replay - --stream` | Stream trusted newline-terminated tool calls on stdin. Each executes immediately after validation. Read one JSON result per line. Earlier calls can already have run if a later line fails. |
-| `tether replay steps.jsonl` | Runs the calls saved with `--save-script steps.jsonl` in order. Arguments are plain text. Avoid storing secrets. |
+| `tether replay steps.jsonl` | Runs the calls saved with `--save-script steps.jsonl` in order. Replay keeps one device through the last step, including across a verified restart or with `--stream`. A replacement needs a new selection. Multi-device calls are refused. Typed input in commands requires `--save-script-input`. Avoid saving secrets. |
 | `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `swipe`, `drag`, `scroll`, `pinch` |
 | `tether type [--clear]`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard`, `tether toggle-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard`, `toggle_keyboard` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
@@ -1249,12 +1253,26 @@ ID. It does not offer the fleet report tools. Respect the person's holds and app
   current device does not guarantee a pass in CI. Only with explicit permission to share the
   unredacted screen, include the one-use `watchId` from `prepare_watch` within two minutes.
 
+## Standalone Android on Linux
+
+Use `tether-linux-daemon --check-android` before a requested private boot. With KVM and
+an installed image, `tether serve --no-web --android-only --boot-avd left=phone@android-35`
+creates one disposable emulator. Wait for its boot result, then select its exact ID. Use the
+same socket for MCP. Never assume a restarted host has the previous device.
+With the packaged web assets, `--port 48632` in place of `--no-web` enables the
+loopback page. Keep the pairing file private. The browser has control until it
+disconnects. Recheck the device and the fixture before resuming any flow.
+
 ## Repeatable checks
 
 `tether flow check <file.yaml>…` validates locally. `tether flow run <file.yaml>… --device <id>`
 executes the selected files through the same tools. Use `--include-tags`, `--exclude-tags`,
 `--within <seconds>`, `--var NAME=value` for non-secret values, `--secret NAME` to allow a private
 input from the environment, `--json` for step results and `--junit <path>` for a CI report.
+Repeating `--device` distributes files. With `--each-device`, each target gets every file.
+Use `--exact-devices` for simulator or emulator IDs only. Check the first difference and each step status. After the person resets the failed fixture, rerun only
+that product failure with the original file, `--device <exact-id> --rerun-failed <failure.json> --after-reset`.
+Do not retry uncertain input or change targets after a restart.
 Flow exit codes are 0 for success, 1 for product failures and 2 for other failures. The failure
 artifacts can include private screenshots. Never publish them without permission.
 

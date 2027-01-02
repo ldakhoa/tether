@@ -4584,7 +4584,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "boot-avd",
                 "name",
-                "Boot an installed Android emulator on startup (repeat for multiple emulators).",
+                "On Linux, boot a private emulator with slot=profile@image (left=phone@android-35). On Mac, name an installed emulator. Repeat for several.",
             ),
             Opt::value(
                 "allow",
@@ -4613,7 +4613,7 @@ pub static COMMANDS: &[Cmd] = &[
             ),
         ],
         max_positionals: 32,
-        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it prints a private link reusable until the server stops or five pairing attempts fail. Browser pairings last for this run only. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. --hub joins a fleet hub (docs/fleet-macs.md): the hub lists this Mac's devices and serves the page, so this Mac serves only the browser endpoints and opens no pairing code of its own at startup. Joining is consent: every member of the hub can pair a browser with this Mac without anyone at the Mac approving, and the terminal names who did (never the code). What a paired browser may do is unchanged: tool approvals still come here or from --allow. The token never goes on the command line, where other users see it in ps. While joined (and while it retries a lost link), the Mac does not go to sleep when idle, and neither does its display unless --allow-display-sleep is given; closing a laptop's lid still sleeps it. A Mac joined to a hub leaves out the real iPhones, iPads and Android devices connected to it, so a phone plugged in to charge is not shown to the team; --real-devices offers them, and --no-real-devices leaves them out of any run. tether serve config shows and changes this Mac's own settings, kept in serve-settings.json in its state folder: an option wins over its variable, the variable over the file, and a change counts from the next start. A disposable worker uses neither the file nor the variables. Control-C stops the daemon and any tunnel cleanly, and the hub shows the Mac as not connected at once.",
+        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it prints a private link reusable until the server stops or five pairing attempts fail. Browser pairings last for this run only. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. --hub joins a fleet hub (docs/fleet-macs.md): the hub lists this Mac's devices and serves the page, so this Mac serves only the browser endpoints and opens no pairing code of its own at startup. Joining is consent: every member of the hub can pair a browser with this Mac without anyone at the Mac approving, and the terminal names who did (never the code). What a paired browser may do is unchanged: tool approvals still come here or from --allow. The token never goes on the command line, where other users see it in ps. While joined (and while it retries a lost link), the Mac does not go to sleep when idle, and neither does its display unless --allow-display-sleep is given; closing a laptop's lid still sleeps it. A Mac joined to a hub leaves out the real iPhones, iPads and Android devices connected to it, so a phone plugged in to charge is not shown to the team; --real-devices offers them, and --no-real-devices leaves them out of any run. tether serve config shows and changes this Mac's own settings, kept in serve-settings.json in its state folder: an option wins over its variable, the variable over the file, and a change counts from the next start. A disposable worker uses neither the file nor the variables. Control-C stops the daemon and any tunnel cleanly, and the hub shows the Mac as not connected at once. On x86-64 Linux it runs tether-linux-daemon. Use --android-only --boot-avd left=phone@android-35 with KVM. Add --port 48632 for the packaged Android page on localhost, or --no-web for CLI and MCP. Without --android-only, x86Sim is optional (on the PATH or named in TETHER_X86SIM). See docs/standalone.md.",
         example: "tether serve
   tether serve --hub https://fleet.example.com --hub-token-file ~/.tether-hub-token
   tether serve --android-only --boot-avd Pixel_9_Pro_Fold
@@ -6966,6 +6966,22 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         notes: "",
         example: "tether terminate com.example.Notes",
         build: terminate,
+    },
+    Cmd {
+        name: "install-pair",
+        group: Group::Apps,
+        summary: "Check and install an iPhone simulator app and an Android APK on two exact local targets.",
+        usage: "<app> <apk> --ios-device <id> --ios-id <bundle> --android-device <id> --android-id <package>",
+        options: &[
+            Opt::value("ios-device","id","Exact booted iPhone simulator ID."),
+            Opt::value("ios-id","bundle","Expected iOS bundle identifier."),
+            Opt::value("android-device","id","Exact booted Android emulator ID."),
+            Opt::value("android-id","package","Expected Android application ID."),
+        ],
+        max_positionals: 2,
+        notes: "Both builds are checked before either install. Each install uses the host's approval policy. A refusal stops the operation and leaves earlier installs in place.",
+        example: "tether install-pair Notes.app notes.apk --ios-device SIM --ios-id com.example.Notes --android-device EMU --android-id com.example.notes",
+        build: |_| Ok(Plan::of(Action::InstallPair)),
     },
     Cmd {
         name: "install",

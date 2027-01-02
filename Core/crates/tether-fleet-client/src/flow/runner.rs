@@ -67,6 +67,10 @@ trait Driver {
         Err(Problem::environment(flow::NETWORK_UNSUPPORTED))
     }
 
+    fn issue_receipt(&mut self, _binding: &str) -> Option<String> {
+        None
+    }
+
     fn connection_loss(&self) -> Option<&'static str> {
         None
     }
@@ -133,6 +137,7 @@ pub struct Options<'a> {
     pub devices: &'a [String],
     /// Every file runs on every local device, so each result names its own.
     pub each_device: bool,
+    pub exact_devices: bool,
     /// Ends a run on local devices early. A fleet has its own.
     pub stop: Option<&'a CancellationToken>,
 }
@@ -149,7 +154,8 @@ pub fn execute(
         .iter()
         .any(|flow| !flow.skip && flow.clear_targets().next().is_some());
     let network = (flows.iter()).any(|flow| !flow.skip && flow.has_network_steps());
-    let runners = match Runner::open(globals, &options, selected, clearing, network) {
+    let comparing = cases.iter().any(|case| case.compared);
+    let runners = match Runner::open(globals, &options, selected, clearing, network, comparing) {
         Ok(runners) => runners,
         Err(message) => {
             for (index, case) in cases.iter_mut().enumerate() {
@@ -177,13 +183,23 @@ pub fn execute(
             }
         })
         .collect();
-    let mut slot = 0;
-    for (index, (flow, case)) in flows.iter().zip(cases).enumerate() {
-        if options.each_device && !flow.skip {
+    for (index, case) in cases.iter_mut().enumerate() {
+        let slot = index % queues.len();
+        let driver = &mut queues[slot].0.driver;
+        if case.comparison.is_some() {
             case.device = Some(names[slot].clone());
         }
+        if let Err(message) = super::comparison::bind(case, &driver.device, driver.session.as_mut())
+        {
+            case.fail(Problem::environment(message));
+            recording.result(index, case, None, None);
+            return;
+        }
+    }
+    let mut slot = 0;
+    for (index, (flow, case)) in flows.iter().zip(cases).enumerate() {
         queues[slot].1.push((index, flow, case));
-        if !flow.skip {
+        if options.each_device || !flow.skip {
             slot = (slot + 1) % queues.len();
         }
     }
@@ -528,6 +544,15 @@ impl<Control: Driver> Runner<'_, Control> {
             None
         };
         self.finish_network(case);
+        case.complete_steps(flow);
+        if case
+            .problem
+            .as_ref()
+            .is_some_and(|failure| failure.kind == "product")
+            && let Some(target) = &mut case.comparison
+        {
+            target.issue(|binding| self.driver.issue_receipt(binding));
+        }
         if case.problem.is_some() {
             case.save_failure(artifacts, index, screenshot.as_ref());
         }
@@ -555,9 +580,15 @@ impl<'a> Runner<'a> {
         selected: usize,
         clearing: bool,
         network: bool,
+        comparing: bool,
     ) -> Result<Vec<Self>, String> {
         let connect = globals.local.as_ref().ok_or("Fleet runs require a hub.")?;
         let mut session = connect(Mode::First).map_err(|failure| failure.message)?;
+        let registrations = if comparing {
+            Some(session.registrations().map_err(|failure| failure.message)?)
+        } else {
+            None
+        };
         let devices = Self::devices(&mut session)?;
         let requested = if run.devices.is_empty() {
             vec![globals.device.as_deref()]
@@ -570,6 +601,12 @@ impl<'a> Runner<'a> {
         let mut targets = Vec::new();
         for query in requested {
             let device = Self::select(&devices, query)?;
+            if run.exact_devices
+                && (query != Some(device.id.as_str())
+                    || !matches!(device.kind.as_str(), "simulator" | "emulator"))
+            {
+                return Err("Choose the exact booted simulator or emulator IDs.".into());
+            }
             if clearing
                 && (query != Some(device.id.as_str())
                     || !matches!(device.kind.as_str(), "simulator" | "emulator"))
@@ -587,15 +624,33 @@ impl<'a> Runner<'a> {
             }
             targets.push(device);
         }
+        let instance = session.instance().map(str::to_owned);
+        if comparing && instance.is_none() {
+            return Err("Update the local host to compare exact devices.".into());
+        }
         let mut first = Some(session);
         targets
             .into_iter()
             .take(selected)
             .map(|device| {
-                let session = match first.take() {
+                let mut session = match first.take() {
                     Some(session) => session,
                     None => connect(Mode::Additional).map_err(|failure| failure.message)?,
                 };
+                if (comparing || run.devices.len() > 1)
+                    && (instance.as_deref() != session.instance()
+                        || Self::select(&Self::devices(&mut session)?, Some(&device.id))? != device)
+                {
+                    return Err("Host or device changed before starting. No steps ran.".into());
+                }
+                if let Some(registrations) = &registrations {
+                    let expected = registrations
+                        .get(&device.id)
+                        .ok_or("Cannot verify this device. No steps ran.")?;
+                    session
+                        .pin(&device.id, expected)
+                        .map_err(|error| error.message)?;
+                }
                 if clearing {
                     session
                         .require(Tool::ClearAppData.name())
@@ -628,6 +683,16 @@ impl<'a> Runner<'a> {
 
     fn select(devices: &[sidebar::Row], query: Option<&str>) -> Result<sidebar::Row, String> {
         let requested = query.map(|query| query.trim().to_lowercase());
+        if let Some(query) = &requested
+            && (query.is_empty()
+                || devices
+                    .iter()
+                    .filter(|device| device.id.to_lowercase() == *query)
+                    .count()
+                    > 1)
+        {
+            return Err("Use a nonempty, unique device ID.".into());
+        }
         let by_id = requested.as_ref().and_then(|query| {
             devices
                 .iter()
@@ -702,6 +767,10 @@ impl Local {
 }
 
 impl Driver for Local {
+    fn issue_receipt(&mut self, binding: &str) -> Option<String> {
+        self.session.receipt(binding, None)
+    }
+
     const CAN_BATCH: bool = true;
     const HOLD_ENDS_OFFLINE: bool = false;
 

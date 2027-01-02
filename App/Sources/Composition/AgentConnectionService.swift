@@ -32,6 +32,8 @@ struct ProcessRequest: Equatable, Sendable {
     /// Added to the app's own environment.
     var environment: [String: String] = [:]
     var timeout: Duration = .seconds(30)
+    /// Local Canvas commands must never pick up a remote URL, selector or secret from the app.
+    var inheritEnvironment = true
 }
 
 struct ProcessOutcome: Equatable, Sendable {
@@ -54,7 +56,9 @@ enum ProcessRunning {
             let process = Process()
             process.executableURL = request.executable
             process.arguments = request.arguments
-            process.environment = ProcessInfo.processInfo.environment.merging(request.environment) { $1 }
+            process.environment = request.inheritEnvironment
+                ? ProcessInfo.processInfo.environment.merging(request.environment) { $1 }
+                : request.environment
             process.standardInput = FileHandle.nullDevice
             let outputPipe = Pipe()
             let errorPipe = Pipe()

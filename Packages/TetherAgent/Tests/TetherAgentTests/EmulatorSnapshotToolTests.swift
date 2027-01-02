@@ -8,9 +8,8 @@ import TetherCoreTesting
 /// The emulator snapshot tools through the core and its Swift bridge to the device: listing and
 /// saving ask no one, loading and deleting ask the person by name.
 @Suite struct EmulatorSnapshotToolTests {
-    private static let emulator = DeviceDescriptor(
-        id: "Test_Pixel", name: "Test Pixel", kind: .emulator, platform: .android, osVersion: "16",
-        modelName: "Pixel 9", state: .booted, backendID: "android")
+    private static let emulator = Fixture.runningEmulator(
+        id: "Test_Pixel", name: "Test Pixel", osVersion: "16", modelName: "Pixel 9", backendID: "android")
 
     @Test func savingAndListingReachTheEmulatorWithoutAsking() async throws {
         let android = FakeBackend(id: "android", displayName: "Android", devices: [Self.emulator])
@@ -34,6 +33,28 @@ import TetherCoreTesting
         let simulator = try await client.call("list_emulator_snapshots", ["device": "FAKE-IPHONE"])
         #expect(simulator.isError)
         #expect(simulator.text.contains("Only Android emulators have snapshots"), "\(simulator.text)")
+    }
+
+    @Test func approvalCannotLoadOrDeleteWithoutAVerifiedInstallation() async throws {
+        var device = Self.emulator
+        device.emulatorGeneration = nil
+        let android = FakeBackend(id: "android", displayName: "Android", devices: [device])
+        let fixture = Fixture(approvals: [.decide(.allowOnce)], registryBackends: { [$0, android] })
+        let client = try await fixture.started()
+        defer { client.close() }
+        let list = try await client.call("list_emulator_snapshots", ["device": "Test Pixel"])
+        try #require(!list.isError)
+        let session = try #require(android.fakeSession(for: device.id))
+        let saved = EmulatorSnapshot(id: "Logged_in", name: "Logged in", createdAt: nil, sizeBytes: nil, status: .compatible)
+        session.setSnapshots([saved])
+        let before = session.events
+        for tool in ["load_emulator_snapshot", "delete_emulator_snapshot"] {
+            let result = try await client.call(tool, ["device": "Test Pixel", "name": "Logged in"])
+            #expect(result.isError)
+            #expect(try await session.snapshots() == [saved])
+        }
+        #expect(session.events == before)
+        #expect(fixture.approvals.requests.count == 2)
     }
 
     @Test func loadingAndDeletingAskByNameAndHappenOnlyWhenAllowed() async throws {

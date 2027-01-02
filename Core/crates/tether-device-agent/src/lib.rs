@@ -30,6 +30,17 @@ pub use host::{
     AgentHost, HoldAnswer, HoldRequest, NetworkRequest, NetworkState, StartAnswer, VideoAnswer,
     VideoRequest,
 };
+pub use package::simulator_app_id;
 pub use ports::DevicePorts;
 pub use restore::{HoldRestore, take_leftovers};
 pub use screen::DeviceScreens;
+
+/// Read a local APK with the same bounded manifest checks as an agent installation.
+pub fn android_package_id(path: &std::path::Path) -> Result<String, &'static str> {
+    package::app_for(
+        path,
+        tether_core::lab::LabPlatform::Android,
+        "",
+        std::time::SystemTime::now(),
+    )
+}

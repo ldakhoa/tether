@@ -3,7 +3,7 @@
 You can run the `tether` CLI, `tether-mcp`, `tether-daemon` and the paired browser UI completely
 independently without installing or opening `Tether.app`. The host needs macOS 26 or later and
 Xcode for iOS simulators. Homebrew and npm ship Apple silicon binaries. For an Intel host, see
-[Intel Macs](#intel-macs).
+[Intel Macs](#intel-macs). An early host with fewer features runs [on Linux](#on-linux).
 
 What the browser page does is in [Remote control](remote.md), and the commands are in
 [The `tether` command](cli.md).
@@ -29,6 +29,149 @@ with [`tether update`](fleet-operations.md#update-tether), which restarts it too
 [standalone installation guide](../Tools/tether-distribution/README.md) has the details and how a
 release is packaged. To build the same tools from source instead, follow the steps below; the
 commands after step 1 then run from `build/standalone/bin`.
+
+## On Linux
+
+Build `tether serve` from source on x86-64 Linux to run private Android emulators with
+the CLI, MCP or an optional paired browser. The CLI and MCP can also control iPhone
+and iPad simulators that run through
+[x86Sim](https://github.com/x86sim/x86sim), a separate project. Tether supplies neither x86Sim nor
+Apple's simulator runtimes. Check that your use of them is authorized under the applicable Apple
+agreements.
+
+### Private Android emulators
+
+Use a Linux account with read and write access to KVM, the Android SDK platform tools,
+emulator and an installed x86-64 system image. No hub, account with a service, Mac, x86Sim
+or desktop is required. The check installs nothing.
+
+```sh
+Scripts/build-standalone-linux.sh
+export PATH="$PWD/build/standalone-linux/bin:$PATH"
+tether-linux-daemon --check-android --boot-avd left=phone@android-35
+tether serve --no-web --android-only --boot-avd left=phone@android-35 --boot-avd right=tablet@android-35
+```
+
+Choose one slot per private emulator. Use a short lowercase name, a profile (`phone`,
+`small-phone`, `phone-live`, `pixel-9` or `tablet`) and optionally an installed image after
+`@`. Omit `--android-only` to also list local x86Sim devices. These slots never open a
+personal AVD or use the ordinary adb server. Guest networking is blocked.
+
+The ready event means the socket accepts commands. Wait for each Android boot result
+before using that device. If one fails, inspect the reason and use `tether boot "$ID"`
+for just that prepared device. In another terminal, set `ID` to its exact ID and use
+the same socket for the CLI and `tether-mcp`. Approve an install in the calling terminal.
+With no one available to ask, the host refuses it. Only use `--allow install_app` when
+every caller of that socket is trusted to install software.
+
+```sh
+tether devices
+tether install "$APK" --device "$ID"
+tether launch com.example.lakeside --device "$ID" --restart -- -LakesideSignedIn YES
+tether wait-for --id com.example.lakeside:id/reserve --within 30 --device "$ID"
+tether elements --device "$ID"
+tether tap --id com.example.lakeside:id/reserve --device "$ID"
+tether wait-for "View trip" --device "$ID"
+tether shutdown "$ID"
+```
+
+On Linux the build identity determines where saved reviews, their screenshots and cached
+files live. Debug and Release keep separate histories, even with the same home directory.
+The slot state directory does not change the build identity.
+
+Shutdown retains the slot’s data until the host exits. If just the emulator exits,
+run `tether devices` and `tether boot "$ID"` to start the same slot with its apps.
+A command queued before the exit expires. Stopping the host releases the private
+emulators. After a host crash, restart with the same state folder and slot names to
+recover owned processes. A fresh host issues new IDs. If the prepared AVD folder or
+its pointer was replaced, cleanup leaves the files for inspection. Check the private
+slot folder before trying that slot again.
+Use `python3 Scripts/fixtures/standalone-linux/compare.py build/standalone-linux/bin` for
+a synthetic launcher check without KVM.
+
+### Pair a browser on Linux
+
+To package the page, use Node.js 22.18 or later and pnpm with the versions declared in
+the browser project. Add the WebAssembly target and the matching wasm-bindgen CLI.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked -j 4
+WITH_WEB=1 Scripts/build-standalone-linux.sh
+build/standalone-linux/bin/tether serve --android-only --boot-avd left=phone@android-35 --port 48632
+```
+
+Open `http://localhost:48632/`. Read the code from the private file named in the terminal.
+The code expires after five minutes or one successful pairing. Keep that file private.
+The same browser can reconnect until the host exits. Restarting creates a fresh identity.
+The page binds only to IPv4 loopback. The host accepts a single connected browser, which
+takes control of the selected Android slots until disconnect. Close the tab to resume CLI or
+agent work. Check the screen before retrying anything interrupted by a handoff.
+
+Use Auto or MJPEG video. Open a running device for touch, buttons, text, inspection or
+a [comparison](remote.md#the-canvas). For APK upload, the host checks the file type,
+chunk order, recipient and package manifest. Resizing the same screen during upload
+keeps the transfer on the original emulator session. Closing the screen, disconnecting
+or replacing the session cancels a pending upload and releases active touches. Check
+the device before repeating an interrupted install. Pairing grants no install approval.
+Only on an isolated host where every caller and the paired browser is trusted, start with
+`--allow install_app` to authorize uploads for that run. Otherwise use the CLI for a
+prompted install before pairing. Keep browser assets beside `bin`. Omit `--port`
+to leave the page off.
+
+### Windows 11 x64 with WSL 2
+
+Use the Linux package inside an x86-64 WSL 2 distribution. Keep its state, SDK, APK and
+socket in the distribution’s Linux filesystem. Set `ANDROID_HOME` there. Check nested
+virtualization with `test -c /dev/kvm`, `"$ANDROID_HOME/emulator/emulator" -accel-check`
+and the diagnostic above. Windows must expose hardware virtualization to the guest.
+Run the same commands inside WSL. When several slots are requested, Tether starts
+one emulator at a time to reduce contention during cold boot. Once started, the
+emulators can run a comparison together. With WSL 2 localhost forwarding enabled, open
+`http://localhost:48632/` in the Windows browser and pair with the code from inside
+WSL. Select the intended emulator and use Add Apps to send a trusted APK from Windows
+when the host allows installation. After a restart, use the same Linux state folder,
+repeat the KVM check and pair again. This path needs nested virtualization. There is
+no native Windows binary.
+
+### Optional iOS simulators
+
+Install x86Sim and create a simulator with it first. Then build Tether with
+[rustup](https://rustup.rs) from the repository root:
+
+```sh
+(cd Core && cargo build --locked -j 4 --release -p tether-cli -p tether-mcp -p tether-linux-host)
+export PATH="$PWD/Core/target/release:$PATH"
+tether serve
+```
+
+In another terminal:
+
+```sh
+tether devices
+tether boot "Work iPhone"
+tether elements --refs
+tether tap @e1 --settle
+```
+
+`tether serve` looks for `x86sim` on your PATH. If it is elsewhere, such as an AppImage, set
+`TETHER_X86SIM` to its full path. To connect an agent, register `Core/target/release/tether-mcp`
+as in [Connect an MCP agent](#4-connect-an-mcp-agent-without-tetherapp). It starts the host when
+needed.
+
+| On Linux | |
+| --- | --- |
+| Works | Private Android slots with optional paired browser control. List, start and stop simulators, screenshots, accessible elements, taps, swipes, text, and installing, launching and removing simulator builds |
+| Not yet | Browser control of x86Sim, native windows, real iPhones and iPads, connected Android phones, recording, logs, network capture, `--demo`, joining a fleet |
+| Limits | Portrait only for x86Sim. Create and delete simulators in x86Sim |
+
+An app in the simulator is not isolated from your machine or its network, and x86Sim receives typed
+text as a command argument, which other programs on the machine can read. Only run builds you trust
+and keep secrets out of test input. Simulators that a [Fleet worker](fleet-disposable-workers.md#experimental-single-use-iphone-worker)
+made on the same machine are not listed.
+
+To lend Android emulators from a Linux machine to a team, use
+[`tether-fleet`](fleet-disposable-workers.md#workers-on-a-linux-machine) instead.
 
 ## 1. Build the standalone tools
 

@@ -43,12 +43,22 @@ impl ToolSession {
     async fn run_targets(&self, runs: &[DeviceRun]) -> Result<Vec<DeviceDescriptor>, ToolFailure> {
         let mut targets: Vec<DeviceDescriptor> = Vec::new();
         for run in runs {
+            if run.device.trim().is_empty() {
+                return Err(ToolFailure::Invalid(
+                    "Name each device explicitly. Nothing was done.".into(),
+                ));
+            }
             let device = self
                 .host
                 .registry
                 .resolve(Some(&run.device))
                 .await
                 .map_err(|error| ToolFailure::Failed(format!("{error} Nothing was done.")))?;
+            if self.host.registry.exact_device(&device.id).await.as_ref() != Some(&device) {
+                return Err(ToolFailure::Failed(
+                    "Device changed or has a conflicting ID. Nothing was done.".into(),
+                ));
+            }
             if !device.is_booted() {
                 return Err(ToolFailure::Failed(format!(
                     "{} is not booted. Start it with boot_device, then call again. Nothing was done.",
@@ -73,7 +83,23 @@ impl ToolSession {
     }
 
     async fn run_each(&self, runs: &[DeviceRun]) -> Result<ToolOutput, ToolFailure> {
+        let registry = &self.host.registry;
+        let mut initial = registry.device_registrations().await?;
         let targets = self.run_targets(runs).await?;
+        let mut registrations = Vec::with_capacity(targets.len());
+        for device in &targets {
+            let Some(token) = initial.remove(&device.id) else {
+                return Err(ToolFailure::Failed(
+                    "Cannot verify this device. Nothing was done.".into(),
+                ));
+            };
+            if registry.device_registration(&device.id).await.as_ref() != Some(&token) {
+                return Err(ToolFailure::Failed(
+                    "Device changed. Nothing was done.".into(),
+                ));
+            }
+            registrations.push(token);
+        }
         let arguments: Vec<Map<_, _>> = runs
             .iter()
             .zip(&targets)
@@ -86,7 +112,11 @@ impl ToolSession {
             .collect();
         let calls = arguments
             .iter()
-            .map(|arguments| Box::pin(self.call(Tool::RunSteps.name(), arguments)) as Run<'_>)
+            .zip(targets.iter().zip(&registrations))
+            .map(|(arguments, (device, token))| {
+                let call = self.call_with_target(Tool::RunSteps.name(), arguments, true);
+                Box::pin(crate::device::with_registration(&device.id, token, call)) as Run<'_>
+            })
             .collect();
         let results = all(calls).await;
 

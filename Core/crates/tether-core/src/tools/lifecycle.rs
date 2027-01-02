@@ -129,6 +129,7 @@ pub(super) async fn restart(
         let _start = start;
         // Read again with the turn held: another call may have stopped it meanwhile.
         let device = host.registry.resolve(Some(&id)).await?;
+        host.registry.check_recipient(&device).await?;
         check_restart(&device)?;
         check_slim_choice(&device, slim)?;
         if device.kind == DeviceKind::Simulator {
@@ -203,6 +204,7 @@ pub(super) async fn erase(
         let note = start.as_ref().and_then(|start| start.note.clone());
         let _start = start;
         let device = host.registry.resolve(Some(&id)).await?;
+        host.registry.check_recipient(&device).await?;
         check_erase(&device)?;
         let name = &device.name;
         let running = device.state == DeviceState::Booted;
@@ -266,8 +268,13 @@ pub(super) fn noted(text: String, note: Option<&str>) -> String {
 pub(super) async fn finish(
     work: impl Future<Output = Result<ToolOutput, ToolFailure>> + Send + 'static,
 ) -> Result<ToolOutput, ToolFailure> {
-    // Dropping the handle leaves the task running.
-    unless_cancelled(tokio::spawn(work))
+    // Dropping the handle leaves the task running. A new task does not inherit
+    // task locals. Carry the selected recipient, but not caller cancellation.
+    let task = match crate::device::selected_recipient() {
+        Some(selected) => tokio::spawn(selected.during(work)),
+        None => tokio::spawn(work),
+    };
+    unless_cancelled(task)
         .await?
         .map_err(|error| ToolFailure::Failed(format!("The device operation stopped: {error}")))?
 }
@@ -279,4 +286,43 @@ fn failed(what: String, error: DeviceError) -> ToolFailure {
 /// Element refs read before the device stopped mean nothing on the screen it starts with.
 pub(super) fn retire_refs(host: &ToolHost, id: &str) {
     host.ax_refs.retire(id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::{DeviceRegistry, with_registration};
+    use crate::host::{ApprovalDecision, FixedApprovals, NoObserver};
+    use crate::testing::FakeBackend;
+
+    #[tokio::test]
+    async fn queued_power_work_keeps_the_recipient_even_on_its_own_task() {
+        let id = "FAKE-IPAD";
+        for replaced in [false, true] {
+            let backend = Arc::new(FakeBackend::new());
+            let registry = DeviceRegistry::new(vec![backend.clone()]);
+            let registration = registry.selection_registration(id).await.unwrap();
+            let guest = backend.fake_session(id).unwrap();
+            let selected = registry.resolve(Some(id)).await.unwrap();
+            let host = ToolHost::new(
+                registry,
+                Arc::new(FixedApprovals(ApprovalDecision::Deny)),
+                Arc::new(NoObserver),
+            );
+            let result = with_registration(
+                id,
+                &registration,
+                finish(async move {
+                    // The separate task can start after another guest has acquired this ID.
+                    if replaced {
+                        guest.set_emulator_generation("replacement");
+                    }
+                    super::super::exec::boot(&host, &selected, false).await
+                }),
+            )
+            .await;
+            assert_eq!(result.is_ok(), !replaced);
+            assert_eq!(backend.power().len(), usize::from(!replaced));
+        }
+    }
 }

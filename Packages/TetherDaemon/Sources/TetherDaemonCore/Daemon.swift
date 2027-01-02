@@ -1134,7 +1134,11 @@ public enum Daemon {
                 if device.kind == .physical { return options.realDevices ? device : nil }
                 var row = device
                 row.inventoryCapabilities = [.display, .touch, .keyboard, .apps, .uiTree, .logs]
-                if row.kind == .emulator { row.inventoryCapabilities?.insert(.emulatorEvents) }
+                if row.kind == .emulator {
+                    row.inventoryCapabilities?.insert(.emulatorEvents)
+                    // One installation for this demo backend, including across boots.
+                    row.emulatorGeneration = UUID().uuidString
+                }
                 return row
             }
         }

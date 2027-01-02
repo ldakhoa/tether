@@ -84,6 +84,15 @@ The app supplies its preferences, automation and window controls. The daemon sup
 └─────────────────────────┘  └──────────────────────────┘  └─────────────────────────┘
 ```
 
+On Linux, `tether serve` starts [`tether-linux-daemon`](../Core/crates/tether-linux-host/src/main.rs).
+It serves `tether-core` tools on the private socket. Each selected Android slot uses
+one [`AndroidHost`](../Core/crates/tether-android-host/src/host.rs) with its own state,
+emulator and recovery records. The optional [Android page](standalone.md#pair-a-browser-on-linux)
+uses the shared `tether-remote` protocol on loopback, with one paired browser in control.
+An independent [`tether-x86sim`](../Core/crates/tether-x86sim/src/lib.rs) backend can
+list and drive iOS simulators from a separately installed launcher. The Linux host has
+no recorder or capture proxy. [Linux setup](standalone.md#on-linux)
+
 The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same core, backends, recorder, proxy, browser page, and optional Fleet hub link, with three differences:
 
 - It has no window, so it has no `MirrorNSView` or canvas. Approvals appear in the terminal.
@@ -96,7 +105,7 @@ The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same c
 | --- | --- |
 | [`App/`](../App) | Mac app UI, [`LiveEnvironment.swift`](../App/Sources/Composition/LiveEnvironment.swift), `MirrorNSView`, `DeviceCanvasNSView`, 3D foldable renderer, input pipeline. |
 | [`Packages/`](../Packages) | Swift packages for the shared host (`TetherHost`), core types (`TetherCore`), device backends (`TetherSimulator`, `TetherPhysical`, `TetherAndroid`), agent bridge (`TetherAgent`), daemon (`TetherDaemon`), remote host/client and web SPA (`TetherRemote`), shared browser review/flow UI (`TetherWebShared`), optional offline simulator filter and the lookup of which simulator owns a connection (`TetherNetworkFilter`), app metrics (`TetherNetworkMetrics`), recording (`TetherRecording`), inspectors (`TetherInspector`, `TetherViewInspector`, `TetherViewProbe`, `TetherLookin`, `TetherWebInspector`), prompts (`TetherPrompts`), diagnostics (`TetherDiagnostics`), and themes (`TetherTheme`). |
-| [`Core/`](../Core) | Rust workspace (22 crates): `tether-core`, `tether-android-host`, `tether-ffi`, `tether-mcp`, `tether-cli`, `tether-components`, `tether-device-agent`, `tether-fleet`, `tether-fleet-client`, `tether-gateway`, `tether-hub`, `tether-hub-link`, `tether-net`, `tether-reach`, `tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`, `tether-h264-wasm`, `tether-scratch`, `tether-service`, `tether-update`, `uniffi-bindgen-swift`. See [`Core/README.md`](../Core/README.md). |
+| [`Core/`](../Core) | Rust workspace (24 crates): `tether-core`, `tether-android-host`, `tether-ffi`, `tether-mcp`, `tether-cli`, `tether-components`, `tether-device-agent`, `tether-fleet`, `tether-fleet-client`, `tether-gateway`, `tether-hub`, `tether-hub-link`, `tether-linux-host`, `tether-net`, `tether-reach`, `tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`, `tether-h264-wasm`, `tether-scratch`, `tether-service`, `tether-update`, `tether-x86sim`, `uniffi-bindgen-swift`. See [`Core/README.md`](../Core/README.md). |
 | [`Fleet/`](../Fleet) | Fleet hub React dashboard (`Fleet/Web`) and browser ownership tests. See [`Fleet/README.md`](../Fleet/README.md). |
 | [`iOS/`](../iOS) | Native iOS/iPadOS 26 companion app (`TetherMobile`). |
 | [`Tools/`](../Tools) | Standalone distribution packaging (`tether-distribution`), Fleet docs VitePress site (`fleet-docs`), tap timing and automation benchmarks (`TapTiming`, `AutomationBench`), frame pacing of the mirror (`MirrorBench`), simulator capacity (`SimulatorCapacity`), disposable worker start times (`BaselineTiming`), sample app (`LakesideDemo`), dev-server middleware (`tether-middleware`), CoreDevice display stream helper (`panel-preview`), and private framework dumper (`objc-probe`). |

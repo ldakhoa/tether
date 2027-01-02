@@ -21,6 +21,8 @@ use tether_core::statefile::{ServerState, ServerSwitch, write_local_use_off, wri
 use tether_core::testing::{FakeBackend, FakeEvent, TINY_PNG};
 use tether_core::tools::{HostPaths, ToolHost};
 
+#[path = "flow/comparison.rs"]
+mod comparison;
 #[path = "flow/fleet_mcp.rs"]
 mod fleet_mcp;
 #[path = "flow/fleet_tools.rs"]

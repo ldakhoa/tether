@@ -106,8 +106,10 @@ final class RegistryDeviceHost: FfiDeviceHost {
         return devices.map(FfiDevice.init)
     }
 
-    func boot(deviceId: String) async throws {
-        try await bridging { try await registry.boot(DeviceID(deviceId)) }
+    func boot(deviceId: String, reviewRegistration: String? = nil) async throws {
+        try await bridging {
+            try await registry.boot(DeviceID(deviceId), reviewRegistration: reviewRegistration, allowRunning: true)
+        }
     }
 
     func servicesMatch(deviceId: String, profile: String, running: Bool) async throws -> Bool {
@@ -126,7 +128,7 @@ final class RegistryDeviceHost: FfiDeviceHost {
         }
     }
 
-    func coldBoot(deviceId: String) async throws {
+    func coldBoot(deviceId: String, reviewRegistration: String? = nil) async throws {
         // A restart keeps the service tier the emulator ran with, while this Mac still accepts it.
         let before = stoppedAs.withLock { $0.removeValue(forKey: deviceId) }
         try await bridging {
@@ -134,11 +136,11 @@ final class RegistryDeviceHost: FfiDeviceHost {
             var options = before ?? BootOptions()
             if (try? await registry.checkStart(id, options: options)) == nil { options = BootOptions() }
             options.coldBoot = true
-            try await registry.boot(id, options: options)
+            try await registry.boot(id, options: options, reviewRegistration: reviewRegistration)
         }
     }
 
-    func shutdown(deviceId: String) async throws {
+    func shutdown(deviceId: String, reviewRegistration: String? = nil) async throws {
         let id = DeviceID(deviceId)
         if let device = await registry.devices().first(where: { $0.id == id }), device.kind != .physical, device.isBooted {
             let options: BootOptions? = if device.kind == .simulator {
@@ -148,19 +150,19 @@ final class RegistryDeviceHost: FfiDeviceHost {
             }
             stoppedAs.withLock { $0[deviceId] = options }
         }
-        try await stopping { try await registry.shutdown(id) }
+        try await stopping { try await registry.shutdown(id, reviewRegistration: reviewRegistration) }
     }
 
     /// `remember` keeps `slim` as the person's choice for this simulator (`SimulatorSlimChoices`),
     /// as the Mac app's Restart as Slim does; an agent's restart never sets it.
-    func bootAs(deviceId: String, slim: Bool?, remember: Bool) async throws {
+    func bootAs(deviceId: String, slim: Bool?, remember: Bool, reviewRegistration: String? = nil) async throws {
         let before = stoppedAs.withLock { $0.removeValue(forKey: deviceId) }
         try await bridging {
             let id = DeviceID(deviceId)
             var options = slim.map { BootOptions(slimChoice: $0, remembersSlimChoice: remember) } ?? before ?? BootOptions()
             // It ran with a tier this Mac no longer accepts: it starts as this Mac starts one.
             if slim == nil, (try? await registry.checkStart(id, options: options)) == nil { options = BootOptions() }
-            try await registry.boot(id, options: options)
+            try await registry.boot(id, options: options, reviewRegistration: reviewRegistration)
         }
     }
 
@@ -181,6 +183,11 @@ final class RegistryDeviceHost: FfiDeviceHost {
         let check: @Sendable () -> Bool
         init(_ check: @escaping @Sendable () -> Bool) { self.check = check }
         func current() -> Bool { check() }
+    }
+
+    func deviceRegistration(deviceId: String) async -> String? {
+        let rows = await registry.reviewDevices()
+        return rows.first { $0.device.id.rawValue == deviceId && $0.current() }?.registration
     }
 
     func reviewRegistration(deviceId: String, registration: String) async -> FfiReviewCheck? {
@@ -230,19 +237,19 @@ final class RegistryDeviceHost: FfiDeviceHost {
         FfiDevice(try await bridging { try await registry.cloneSimulator(DeviceID(deviceId), name: name) })
     }
 
-    func eraseSimulator(deviceId: String) async throws {
-        try await stopping { try await registry.eraseSimulator(DeviceID(deviceId)) }
+    func eraseSimulator(deviceId: String, reviewRegistration: String? = nil) async throws {
+        try await stopping { try await registry.eraseSimulator(DeviceID(deviceId), reviewRegistration: reviewRegistration) }
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 
-    func deleteDevice(deviceId: String) async throws {
-        try await stopping { try await registry.deleteDevice(DeviceID(deviceId)) }
+    func deleteDevice(deviceId: String, reviewRegistration: String? = nil) async throws {
+        try await stopping { try await registry.deleteDevice(DeviceID(deviceId), reviewRegistration: reviewRegistration) }
         temporary.remove(deviceId)
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 
-    func wipeDeviceData(deviceId: String) async throws {
-        try await stopping { try await registry.wipeDeviceData(DeviceID(deviceId)) }
+    func wipeDeviceData(deviceId: String, reviewRegistration: String? = nil) async throws {
+        try await stopping { try await registry.wipeDeviceData(DeviceID(deviceId), reviewRegistration: reviewRegistration) }
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 

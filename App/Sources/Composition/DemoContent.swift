@@ -126,6 +126,7 @@ enum DemoContent {
         }
         if canvas || wantsAndroid(options: options, defaults: defaults) {
             var emulator = Lakeside.emulator()
+            emulator.emulatorGeneration = UUID().uuidString
             if running { emulator.state = .booted }
             devices.append(emulator)
         }
@@ -305,7 +306,14 @@ final class LongContentBackend: DeviceBackend {
     }
 
     func openSession(for id: DeviceID) async throws -> any DeviceSession {
-        let session = try await base.openSession(for: id)
+        addContent(try await base.openSession(for: id), for: id)
+    }
+
+    func openEmulatorSession(for id: DeviceID, generation: String) async throws -> any DeviceSession {
+        addContent(try await base.openEmulatorSession(for: id, generation: generation), for: id)
+    }
+
+    private func addContent(_ session: any DeviceSession, for id: DeviceID) -> any DeviceSession {
         if let fake = session as? FakeSession, seeded.withLock({ $0.insert(id).inserted }) {
             fake.setReports(DemoContent.reports())
             fake.setApps(DemoContent.apps())

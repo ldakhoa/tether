@@ -15,6 +15,15 @@ MCP socket. Its [host checks and setup](fleet-cli.md#check-a-host-locally) work 
 where you run them, not the remote hub. The `tether hub`, `tether flow run --hub` and
 `tether mcp fleet` commands still work.
 
+## Install two local builds
+
+`tether install-pair Notes.app notes.apk --ios-device "$SIM" --ios-id com.example.Notes --android-device "$EMU" --android-id com.example.notes`
+requires two exact IDs. Unset `TETHER_DEVICE` first. Use a local socket. Tether stages private
+copies without symlinks and checks the simulator bundle's platform, executable and ID and
+the APK manifest's package before installing either one. Each device gets its own approval
+request under the host policy. If the second install fails, the first stays installed.
+Inspect the recipients before trying again.
+
 ## A sample of the commands
 
 ```sh
@@ -223,10 +232,22 @@ Elements** for hardware typing, key sequences and two-finger gestures. The Mac a
 hinge timeline editor in **Device → Posture**.
 
 `--save-script` appends the successful call and its arguments as plain text. Potentially sensitive
-input also needs `--save-script-input`. Leave recording off for secrets. Choose the device when
-replaying and use labels or identifiers that will still be valid. Replay asks for the usual
-approvals and stops at the first failure. Only replay files you trust. Steps for several devices
-cannot be saved: save them with one `--device` and replay the script on each device.
+input, including `type` and `fill` inside `steps`, also needs `--save-script-input`. Leave
+recording off for secrets. To record steps for several devices, save one device's
+commands and choose the recipient each time you replay them.
+
+A hand-written `run_on_devices` call names its own recipients. It can be the only
+step in a regular replay with no `--device` or `TETHER_DEVICE`. The host verifies
+each selection before sending commands. Recording, appending to that file, mixing
+it with other steps and streaming it are refused.
+
+The current host checks the selected device when replay connects, including for streamed
+input. The script can restart that device and continue when the host verifies the same
+simulator or emulator. Listing devices during startup keeps the selection. A replacement
+stops the script, even if it uses the same name and ID. Direct commands waiting for
+a device and batch steps waiting for approval also keep their original selection.
+When names match, check the ID in the prompt. Use labels or identifiers that will still be valid. Replay asks for
+the usual approvals and stops at the first failure. Only replay files you trust.
 
 For an interactive client, `tether replay - --stream` keeps one session open. Send one
 complete tool call per line. Each newline commits that step, and the CLI flushes one JSON
@@ -326,7 +347,8 @@ a page along the way can still be read. The page the run starts on is not told a
 ### The same steps on several devices
 
 Repeat `--device` to run the commands on 2 to 8 booted devices at the same time (the
-`run_on_devices` tool):
+`run_on_devices` tool). When names match, check the exact ID in each approval.
+A device that disappears and returns under the same ID needs a new run.
 
 ```sh
 tether steps login.txt --device 'Test iPhone' --device 'Test Pixel'
@@ -343,6 +365,10 @@ the iPhone and the Pixel", and it should choose this tool itself: the server's i
 tool's description and the [agent skill](../Core/crates/tether-cli/skill/tether/SKILL.md) all
 point it there. To run a saved test on several devices, use
 [`tether flow run --each-device`](flows.md#every-file-on-every-device).
+
+On x86-64 Linux, `tether serve --no-web --android-only --boot-avd left=phone@android-35`
+starts a [private Android emulator](standalone.md#private-android-emulators). Wait for the boot
+result and use the exact ID with `--device`.
 
 ### Handing a goal to a model
 

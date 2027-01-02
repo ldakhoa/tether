@@ -2850,12 +2850,14 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "rawzip",
  "ring",
  "serde",
  "serde_json",
  "tempfile",
  "tether-components",
  "tether-core",
+ "tether-device-agent",
  "tether-fleet-client",
  "tether-hub",
  "tether-hub-link",
@@ -2962,6 +2964,7 @@ dependencies = [
  "tether-hub-link",
  "tether-service",
  "tether-update",
+ "tether-x86sim",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
@@ -3121,6 +3124,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tether-linux-host"
+version = "0.9.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "tether-android-host",
+ "tether-core",
+ "tether-device-agent",
+ "tether-mcp",
+ "tether-remote",
+ "tether-x86sim",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+]
+
+[[package]]
 name = "tether-mcp"
 version = "0.9.0"
 dependencies = [
@@ -3244,6 +3271,21 @@ dependencies = [
  "tempfile",
  "tether-components",
  "tether-service",
+]
+
+[[package]]
+name = "tether-x86sim"
+version = "0.9.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tether-android-host",
+ "tether-core",
+ "tokio",
+ "tokio-util",
+ "uuid",
 ]
 
 [[package]]

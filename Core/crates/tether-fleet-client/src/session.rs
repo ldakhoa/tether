@@ -8,7 +8,31 @@ pub enum Mode {
     Replay,
 }
 
+pub type Registrations = std::collections::HashMap<String, String>;
+
 pub trait LocalSession: Send {
+    /// A registration narrows a selector to one continuous presence on this host.
+    fn registrations(&mut self) -> Result<Registrations, Failure> {
+        Err(Failure::new(
+            exit::REFUSED,
+            "This host cannot pin recipients.",
+        ))
+    }
+    fn pin(&mut self, _id: &str, _expected: &str) -> Result<(), Failure> {
+        Err(Failure::new(
+            exit::REFUSED,
+            "This host cannot pin recipients.",
+        ))
+    }
+    fn receipt(&mut self, _binding: &str, _claim: Option<&str>) -> Option<String> {
+        None
+    }
+    fn registration(&self) -> Option<&str> {
+        None
+    }
+    fn instance(&self) -> Option<&str> {
+        None
+    }
     fn require(&self, name: &str) -> Result<(), Failure>;
     fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure>;
     fn hang_up_handle(&self) -> Option<std::os::unix::net::UnixStream>;

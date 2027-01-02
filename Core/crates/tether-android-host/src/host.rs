@@ -37,7 +37,7 @@ use crate::reader;
 use crate::sdk::{Sdk, SystemImage, host_abi};
 use crate::services::DeviceServices;
 use crate::session::{AndroidSession, SessionParts};
-use crate::world::{Recovery, World, is_worker_avd_name};
+use crate::world::{AvdFiles, Recovery, World, is_worker_avd_name};
 
 /// The id the host's devices give as their backend.
 pub const BACKEND_ID: &str = "android-host";
@@ -167,8 +167,16 @@ pub enum HostState {
     },
 }
 
+#[derive(Clone)]
 struct Prepared {
+    // Reserve the registration for this start before publishing the stopped row.
+    // A failed start may be retried. A completed stop retires the registration.
+    registration: String,
+    // Reserved for the first stopped row after this run, even when the
+    // process exits by itself before the host can collect it.
+    after_stop: String,
     avd: Avd,
+    files: Arc<AvdFiles>,
     spec: AvdSpec,
     /// The host chose the GPU mode, so a start that fails with the GPU tries the CPU.
     automatic: bool,
@@ -183,6 +191,12 @@ impl Prepared {
             ..self.descriptor.clone()
         }
     }
+}
+
+#[derive(PartialEq)]
+enum WhenRunning {
+    Stop,
+    Refuse,
 }
 
 struct Held {
@@ -204,7 +218,7 @@ struct Stuck {
 enum Phase {
     Empty,
     /// The row of the device that starts, once it is one a client may know.
-    Starting(Option<Box<DeviceDescriptor>>),
+    Starting(Option<Arc<Prepared>>),
     Prepared(Arc<Prepared>),
     Running(Box<Held>),
     /// A device that shuts down and keeps its files.
@@ -396,10 +410,21 @@ impl AndroidHost {
     /// Starts the prepared device and returns once it can be used. A start that fails leaves the
     /// device shut down, so it can be tried again.
     pub async fn power_on(&self, id: &str) -> Result<Lease, HostError> {
-        if self.inner.crashed(id) {
-            // Collects what is left of the emulator that ended by itself.
-            self.power_off(id).await?;
-        }
+        self.start_selected(id, None).await
+    }
+
+    /// A comparison may start only the stopped registration the page selected.
+    pub async fn start_selected(
+        &self,
+        id: &str,
+        registration: Option<&str>,
+    ) -> Result<Lease, HostError> {
+        self.inner.check_admitted()?;
+        // Check for an exited process and take that process under one lock.
+        // A start never stops another caller's newly running emulator.
+        let stopped = self
+            .stop_selected(id, registration, WhenRunning::Refuse)
+            .await?;
         let prepared = {
             let mut phase = self.inner.phase();
             self.inner.check_admitted()?;
@@ -410,7 +435,10 @@ impl AndroidHost {
                 }
                 _ => return Err(DeviceError::DeviceNotFound(id.into()).into()),
             };
-            *phase = Phase::Starting(Some(Box::new(prepared.row(DeviceState::Booting))));
+            if stopped != prepared.registration {
+                return Err(DeviceError::DeviceNotFound(id.into()).into());
+            }
+            *phase = Phase::Starting(Some(prepared.clone()));
             prepared
         };
         let start = self.inner.clone().start_prepared(prepared);
@@ -420,14 +448,47 @@ impl AndroidHost {
     /// Ends the sessions of the running device and shuts it down; its files stay. Only for a
     /// device made with [`AndroidHost::prepare`].
     pub async fn power_off(&self, id: &str) -> Result<(), HostError> {
+        self.stop_selected(id, None, WhenRunning::Stop)
+            .await
+            .map(drop)
+    }
+
+    async fn stop_selected(
+        &self,
+        id: &str,
+        registration: Option<&str>,
+        running: WhenRunning,
+    ) -> Result<String, HostError> {
         let (held, prepared) = {
             let mut phase = self.inner.phase();
-            let prepared = match &*phase {
-                Phase::Prepared(prepared) if prepared.avd.name == id => return Ok(()),
+            let prepared = match &mut *phase {
+                Phase::Prepared(prepared) if prepared.avd.name == id => {
+                    if registration.is_some_and(|token| token != prepared.registration)
+                        || !prepared.files.current(&prepared.avd)
+                    {
+                        return Err(DeviceError::DeviceNotFound(id.into()).into());
+                    }
+                    return Ok(prepared.registration.clone());
+                }
                 Phase::Running(held) if held.lease.id == id => {
-                    held.prepared.clone().ok_or_else(|| {
+                    let ended = held.emulator.has_exited();
+                    if !ended && running == WhenRunning::Refuse {
+                        return Err(HostError::Setup("The emulator is not stopped.".into()));
+                    }
+                    let prepared = held.prepared.as_ref().ok_or_else(|| {
                         HostError::from(DeviceError::Unsupported("shutting down".into()))
-                    })?
+                    })?;
+                    let current = if ended {
+                        &prepared.after_stop
+                    } else {
+                        held.session.registration()
+                    };
+                    if registration.is_some_and(|token| token != current)
+                        || !prepared.files.current(&prepared.avd)
+                    {
+                        return Err(DeviceError::DeviceNotFound(id.into()).into());
+                    }
+                    prepared.clone()
                 }
                 other if other.is(id) => {
                     return Err(HostError::Setup(
@@ -559,7 +620,7 @@ impl Phase {
     fn is(&self, id: &str) -> bool {
         match self {
             Self::Empty | Self::Starting(None) => false,
-            Self::Starting(Some(row)) => row.id == id,
+            Self::Starting(Some(prepared)) => prepared.avd.name == id,
             Self::Prepared(prepared) | Self::Stopping(prepared) => prepared.avd.name == id,
             Self::Running(held) => held.lease.id == id,
             Self::Ending(ending) => ending == id,
@@ -677,7 +738,10 @@ impl Inner {
             Ok(emulator) => emulator,
             Err((error, _)) => return Err(error),
         };
-        match self.open_session(&emulator, &spec).await {
+        match self
+            .open_session(&emulator, &spec, uuid::Uuid::new_v4().to_string())
+            .await
+        {
             Ok((lease, session, descriptor)) => {
                 let held = Held {
                     prepared: None,
@@ -718,20 +782,30 @@ impl Inner {
                 return Err(error);
             }
         };
+        // A reservation failure may mean somebody else already owns the name.
+        // No files from this attempt then need retiring.
+        if let Err(error) = self.world.reserve_avd(&name) {
+            self.set(Phase::Empty);
+            return Err(error);
+        }
         let inner = self.clone();
         let (device, made_of) = (name.clone(), spec.clone());
         // A saved device can be gigabytes: off the async threads.
         let made = tokio::task::spawn_blocking(move || {
             let avd = avd::create(&inner.world, &device, &made_of)?;
+            let files = inner.world.pin_avd(&avd)?;
             if let Some(fill) = fill {
                 fill(&avd.folder).map_err(HostError::Setup)?;
             }
-            Ok(avd)
+            if !files.current(&avd) {
+                return Err(HostError::Device(DeviceError::DeviceNotFound(device)));
+            }
+            Ok((avd, files))
         })
         .await
         .unwrap_or_else(|error| Err(HostError::Setup(error.to_string())));
-        let avd = match made.and_then(|avd| self.check_admitted().map(|()| avd)) {
-            Ok(avd) => avd,
+        let (avd, files) = match made.and_then(|made| self.check_admitted().map(|()| made)) {
+            Ok(made) => made,
             Err(error) => {
                 let _ = self.clean_up(&name, None).await;
                 return Err(error);
@@ -747,7 +821,10 @@ impl Inner {
             gpu: spec.gpu,
         };
         self.set(Phase::Prepared(Arc::new(Prepared {
+            registration: uuid::Uuid::new_v4().to_string(),
+            after_stop: uuid::Uuid::new_v4().to_string(),
             avd,
+            files,
             spec,
             automatic: request.gpu.is_none(),
             descriptor,
@@ -760,7 +837,9 @@ impl Inner {
     async fn start_prepared(self: Arc<Self>, prepared: Arc<Prepared>) -> Result<Lease, HostError> {
         let id = prepared.avd.name.clone();
         let mut spec = prepared.spec.clone();
-        let mut attempt = self.launch(&prepared.avd, &spec).await;
+        let mut attempt = self
+            .launch(&prepared.avd, &spec, Some(&prepared.files))
+            .await;
         if let Err(failed) = &mut attempt
             && failed.ended
             && prepared.automatic
@@ -774,10 +853,19 @@ impl Inner {
             let emulator = failed.emulator.take().map(|emulator| *emulator);
             self.halt(&id, emulator).await?;
             spec.gpu = GpuMode::Software;
-            attempt = self.launch(&prepared.avd, &spec).await;
+            attempt = self
+                .launch(&prepared.avd, &spec, Some(&prepared.files))
+                .await;
         }
         let (error, emulator) = match attempt {
-            Ok(emulator) => match self.open_session(&emulator, &spec).await {
+            Ok(emulator) => match self
+                .open_session(&emulator, &spec, prepared.registration.clone())
+                .await
+            {
+                Ok(_) if !prepared.files.current(&prepared.avd) => (
+                    HostError::Device(DeviceError::DeviceNotFound(id.clone())),
+                    Some(emulator),
+                ),
                 Ok((lease, session, _)) => {
                     // Shutting down waits for this start and then deletes the device.
                     self.set(Phase::Running(Box::new(Held {
@@ -804,7 +892,7 @@ impl Inner {
         self: Arc<Self>,
         held: Box<Held>,
         prepared: Arc<Prepared>,
-    ) -> Result<(), HostError> {
+    ) -> Result<String, HostError> {
         let Held {
             lease,
             session,
@@ -813,8 +901,18 @@ impl Inner {
         } = *held;
         end_session(&lease.id, &session).await;
         self.halt(&lease.id, Some(emulator)).await?;
+        let mut prepared = prepared;
+        // Publish the same successor a fresh caller saw after a crash. A
+        // previous running token cannot collect or restart the stopped guest.
+        let p = Arc::make_mut(&mut prepared);
+        p.registration = std::mem::replace(&mut p.after_stop, uuid::Uuid::new_v4().to_string());
+        let next = p.registration.clone();
+        let current = p.files.current(&p.avd);
         self.set(Phase::Prepared(prepared));
-        Ok(())
+        if !current {
+            return Err(DeviceError::DeviceNotFound(lease.id).into());
+        }
+        Ok(next)
     }
 
     /// Stops `emulator`, when there is one. The host is stuck with it when that fails; otherwise
@@ -874,7 +972,7 @@ impl Inner {
                 return Err((error, false));
             }
         };
-        match self.launch(&avd, spec).await {
+        match self.launch(&avd, spec, None).await {
             Ok(emulator) => Ok(emulator),
             Err(failed) => {
                 let left = failed.emulator.map(|emulator| *emulator);
@@ -886,7 +984,12 @@ impl Inner {
 
     /// Starts the emulator of a device that exists and waits for Android. Changes no state and
     /// removes nothing: that is the caller's, also after a failure.
-    async fn launch(&self, avd: &Avd, spec: &AvdSpec) -> Result<Emulator, Failed> {
+    async fn launch(
+        &self,
+        avd: &Avd,
+        spec: &AvdSpec,
+        files: Option<&AvdFiles>,
+    ) -> Result<Emulator, Failed> {
         let folder = self.options.ports_folder.clone();
         let consoles = self.options.consoles.clone();
         let grpc = self.options.grpc;
@@ -896,6 +999,11 @@ impl Inner {
             .and_then(|result| result)?;
         self.check_admitted()?;
         (self.room)(spec.memory_mb)?;
+        // Reserving ports may have waited. Check immediately before launch,
+        // including the fallback to software rendering.
+        if files.is_some_and(|held| !held.current(avd)) {
+            return Err(HostError::Device(DeviceError::DeviceNotFound(avd.name.clone())).into());
+        }
         let mut emulator = Emulator::launch(
             &self.world,
             &self.sdk,
@@ -927,6 +1035,7 @@ impl Inner {
         &self,
         emulator: &Emulator,
         spec: &AvdSpec,
+        registration: String,
     ) -> Result<(Lease, Arc<AndroidSession>, DeviceDescriptor), HostError> {
         let serial = emulator.serial();
         let release = self
@@ -941,18 +1050,21 @@ impl Inner {
             .unwrap_or_default();
         let descriptor = descriptor(&emulator.avd_name, spec, &release);
         let dex = self.options.agent_dex.clone().or_else(reader::locate_dex);
-        let session = AndroidSession::open(SessionParts {
-            descriptor: descriptor.clone(),
-            adb: self.client.clone(),
-            serial: serial.clone(),
-            grpc_port: Some(emulator.grpc_port()),
-            grpc_token: Some(emulator.grpc_token().await?),
-            console_port: Some(emulator.console_port()),
-            console_token: self.world.console_token(),
-            touch_by_input: false,
-            agent_dex: dex,
-            gate: Gate::new(Some(emulator.verify()?)),
-        })
+        let session = AndroidSession::open_registered(
+            SessionParts {
+                descriptor: descriptor.clone(),
+                adb: self.client.clone(),
+                serial: serial.clone(),
+                grpc_port: Some(emulator.grpc_port()),
+                grpc_token: Some(emulator.grpc_token().await?),
+                console_port: Some(emulator.console_port()),
+                console_token: self.world.console_token(),
+                touch_by_input: false,
+                agent_dex: dex,
+                gate: Gate::new(Some(emulator.verify()?)),
+            },
+            registration,
+        )
         .await?;
         let lease = Lease {
             id: emulator.avd_name.clone(),
@@ -1062,44 +1174,117 @@ fn device_name(model: &str, release: &str) -> String {
     }
 }
 
-#[async_trait]
-impl DeviceBackend for AndroidHost {
-    async fn devices(&self, _refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
-        Ok(match &mut *self.inner.phase() {
+impl AndroidHost {
+    /// Read the descriptor and the registration in a single turn under the phase lock.
+    pub fn registered_device(&self) -> Option<(DeviceDescriptor, String)> {
+        Some(match &mut *self.inner.phase() {
             // An emulator that ended by itself is listed as what it is: not running.
             Phase::Running(held) => {
                 let ended = held.emulator.has_exited();
-                vec![match &held.prepared {
-                    Some(prepared) if ended => prepared.row(DeviceState::Shutdown),
-                    _ => held.descriptor.clone(),
-                }]
+                match &held.prepared {
+                    Some(p) if !p.files.current(&p.avd) => return None,
+                    Some(prepared) if ended => (
+                        prepared.row(DeviceState::Shutdown),
+                        prepared.after_stop.clone(),
+                    ),
+                    _ => (
+                        held.descriptor.clone(),
+                        held.session.registration().to_owned(),
+                    ),
+                }
             }
-            Phase::Prepared(prepared) => vec![prepared.descriptor.clone()],
-            Phase::Starting(Some(row)) => vec![(**row).clone()],
-            Phase::Stopping(prepared) => vec![prepared.row(DeviceState::ShuttingDown)],
-            _ => Vec::new(),
+            Phase::Prepared(p) if p.files.current(&p.avd) => {
+                (p.descriptor.clone(), p.registration.clone())
+            }
+            Phase::Starting(Some(p)) if p.files.current(&p.avd) => {
+                (p.row(DeviceState::Booting), p.registration.clone())
+            }
+            Phase::Stopping(p) => (p.row(DeviceState::ShuttingDown), String::new()),
+            _ => return None,
         })
+    }
+}
+
+#[async_trait]
+impl DeviceBackend for AndroidHost {
+    async fn devices(&self, _refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+        Ok(self
+            .registered_device()
+            .map(|(device, _)| device)
+            .into_iter()
+            .collect())
     }
 
     /// A device that runs already stays as it is: a worker hands out devices it has started, and
     /// their holder may still ask for a boot.
     async fn boot(&self, id: &str) -> DeviceResult<()> {
-        if !self.crashed(id) && self.verify_running(id).is_ok() {
+        let selected = tether_core::device::expected_registration(id)?;
+        if let Phase::Running(held) = &mut *self.inner.phase()
+            && held.lease.id == id
+            && !held.emulator.has_exited()
+        {
+            if selected
+                .as_deref()
+                .is_some_and(|token| token != held.session.registration())
+                || held
+                    .prepared
+                    .as_ref()
+                    .is_some_and(|p| !p.files.current(&p.avd))
+            {
+                return Err(DeviceError::DeviceNotFound(id.into()));
+            }
+            held.emulator.verify()?;
             return Ok(());
         }
-        self.power_on(id).await?;
+        self.start_selected(id, selected.as_deref()).await?;
         Ok(())
     }
 
     /// Every start here is one without a saved state.
     async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
-        self.power_on(id).await?;
+        if let Some(token) = tether_core::device::expected_registration(id)? {
+            self.start_selected(id, Some(&token)).await?;
+        } else {
+            self.power_on(id).await?;
+        }
         Ok(())
     }
 
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
-        self.power_off(id).await?;
+        let selected = tether_core::device::expected_registration(id)?;
+        let next = self
+            .stop_selected(id, selected.as_deref(), WhenRunning::Stop)
+            .await?;
+        if let Some(token) = selected {
+            tether_core::device::stopped_registration(id, &token, next)?;
+        }
         Ok(())
+    }
+
+    async fn device_registration(&self, id: &str) -> DeviceResult<Option<String>> {
+        self.registered_device()
+            .filter(|(row, _)| row.id == id)
+            .map(|(_, token)| Some(token))
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))
+    }
+
+    async fn open_registered_session(
+        &self,
+        id: &str,
+        registration: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        if let Phase::Running(held) = &mut *self.inner.phase()
+            && held.lease.id == id
+            && held.session.registration() == registration
+            && !held.emulator.has_exited()
+            && held
+                .prepared
+                .as_ref()
+                .is_none_or(|p| p.files.current(&p.avd))
+        {
+            return Ok(held.session.clone());
+        }
+        Err(DeviceError::DeviceNotFound(id.into()))
     }
 
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
@@ -1315,6 +1500,13 @@ mod tests {
         let made = host.prepare(&request(), Some(fill)).await.unwrap();
         let id = made.descriptor.id.clone();
         assert_eq!(host.state(), HostState::Prepared { id: id.clone() });
+        let (selected, token) = host.registered_device().unwrap();
+        assert_eq!(selected, made.descriptor);
+        assert!(!token.is_empty());
+        assert!(matches!(
+            host.start_selected(&id, Some("replaced")).await,
+            Err(HostError::Device(DeviceError::DeviceNotFound(_)))
+        ));
         let rows = host.devices(true).await.unwrap();
         assert_eq!(rows, vec![made.descriptor.clone()]);
         assert_eq!(rows[0].state, DeviceState::Shutdown);
@@ -1337,6 +1529,7 @@ mod tests {
                 seen = host.devices(true).await.unwrap();
                 seen.retain(|row| row.state == DeviceState::Booting);
             }
+            assert_eq!(host.registered_device().unwrap().1, token);
             // Nobody else starts, stops or takes it meanwhile.
             assert!(host.power_on(&id).await.is_err());
             assert!(host.power_off(&id).await.is_err());
@@ -1346,6 +1539,7 @@ mod tests {
         let error = started.unwrap_err().to_string();
         assert!(error.contains("did not prove its ports"), "{error}");
         assert_eq!(seen[0].id, id);
+        assert_eq!(host.registered_device().unwrap().1, token);
         assert_eq!(host.state(), HostState::Prepared { id: id.clone() });
         assert_eq!(fs::read(&saved).unwrap(), b"saved");
         assert!(host.inner.world.read_markers().is_empty());
@@ -1360,8 +1554,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_device_that_runs_already_needs_no_boot() {
-        let folder = tempfile::tempdir().unwrap();
-        let host = host(folder.path(), Duration::from_secs(1));
+        running_device(false).await;
+    }
+
+    #[tokio::test]
+    async fn the_caller_that_stops_an_emulator_receives_only_its_own_successor() {
+        running_device(true).await;
+    }
+
+    async fn running_fake(
+        host: &AndroidHost,
+    ) -> (
+        String,
+        crate::process::ProcessIdentity,
+        crate::fake_adb::FakeAdb,
+    ) {
         let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
         let prepared = match &*host.inner.phase() {
             Phase::Prepared(prepared) => prepared.clone(),
@@ -1379,7 +1586,7 @@ mod tests {
         .unwrap();
         crate::emulator::tests::announced(&emulator).await;
         let process = emulator.verify().unwrap();
-        let (session, _adb) =
+        let (session, adb) =
             crate::session::tests::session_with(|_| crate::fake_adb::Reply::ok(""), None, None)
                 .await;
         host.inner.set(Phase::Running(Box::new(Held {
@@ -1397,12 +1604,394 @@ mod tests {
             emulator,
             prepared: Some(prepared),
         })));
+        (id, process, adb)
+    }
+
+    async fn running_device(replace: bool) {
+        let folder = tempfile::tempdir().unwrap();
+        let host = host(folder.path(), Duration::from_secs(1));
+        let (id, process, _adb) = running_fake(&host).await;
         host.boot(&id).await.unwrap();
         assert!(process.is_alive());
         let error = host.cold_boot(&id).await.unwrap_err().to_string();
         assert!(error.contains("is not stopped"), "{error}");
-        host.power_off(&id).await.unwrap();
+        let running = host.registered_device().unwrap().1;
+        assert!(
+            tether_core::device::with_registration(&id, "other", host.shutdown(&id))
+                .await
+                .is_err()
+        );
+        assert!(process.is_alive());
+        if replace {
+            tether_core::device::with_registration(&id, &running, async {
+                host.shutdown(&id).await.unwrap();
+                let next = tether_core::device::expected_registration(&id)
+                    .unwrap()
+                    .unwrap();
+                assert_ne!(next, running);
+                assert_eq!(host.registered_device().unwrap().1, next);
+                // Neither the cold boot of a restart nor the recovery boot
+                // after an unsupported wipe may reach a replacement slot.
+                {
+                    let mut phase = host.inner.phase();
+                    let Phase::Prepared(p) = &mut *phase else {
+                        panic!("not prepared")
+                    };
+                    Arc::make_mut(p).registration = uuid::Uuid::new_v4().to_string();
+                }
+                assert!(matches!(
+                    host.cold_boot(&id).await,
+                    Err(DeviceError::DeviceNotFound(_))
+                ));
+                assert!(matches!(
+                    host.boot(&id).await,
+                    Err(DeviceError::DeviceNotFound(_))
+                ));
+                assert!(matches!(
+                    host.shutdown(&id).await,
+                    Err(DeviceError::DeviceNotFound(_))
+                ));
+            })
+            .await;
+        } else {
+            host.power_off(&id).await.unwrap();
+        }
+        assert_ne!(host.registered_device().unwrap().1, running);
+        assert!(matches!(
+            host.start_selected(&id, Some(&running)).await,
+            Err(HostError::Device(DeviceError::DeviceNotFound(_)))
+        ));
         assert_eq!(host.state(), HostState::Prepared { id });
+    }
+
+    #[tokio::test]
+    async fn fresh_power_calls_recover_a_stopped_guest_without_reviving_old_requests() {
+        use tether_core::device::{DeviceRegistry, with_registration};
+        use tether_core::host::{AgentClient, ApprovalDecision, FixedApprovals, NoObserver};
+        use tether_core::tools::{ToolHost, ToolSession};
+
+        for first in ["boot_device", "shutdown_device"] {
+            let folder = tempfile::tempdir().unwrap();
+            let host = Arc::new(host(folder.path(), Duration::from_millis(350)));
+            let (id, _process, _adb) = running_fake(&host).await;
+            let (started, old) = host.registered_device().unwrap();
+            assert!(started.is_booted());
+            let tools = Arc::new(ToolHost::new(
+                DeviceRegistry::new(vec![host.clone()]),
+                Arc::new(FixedApprovals(ApprovalDecision::Deny)),
+                Arc::new(NoObserver),
+            ));
+            let cli = ToolSession::new(tools, AgentClient::new("Client"));
+            let args = serde_json::json!({"device":id});
+            let exit = host.inner.world.tmp().join("exit-emulator");
+            fs::write(&exit, "").unwrap();
+            eventually("the fake emulator to exit", || {
+                host.crashed(&id).then_some(())
+            })
+            .await;
+            fs::remove_file(exit).unwrap();
+            let (row, next) = host.registered_device().unwrap();
+            assert_eq!(row.state, DeviceState::Shutdown);
+            assert_ne!(old, next);
+            assert_eq!(host.registered_device().unwrap().1, next);
+            for action in ["boot_device", "shutdown_device", "restart_device"] {
+                let queued =
+                    with_registration(&id, &old, cli.call(action, args.as_object().unwrap())).await;
+                assert!(!queued.is_ok_and(|r| !r.is_error));
+                assert!(host.crashed(&id));
+            }
+            for action in [first, "shutdown_device", "boot_device"] {
+                let result = cli.call(action, args.as_object().unwrap()).await;
+                if action == "boot_device" {
+                    // The fake accepts a launch but never proves its ports.
+                    assert!(
+                        format!("{result:?}").contains("did not prove its ports"),
+                        "{result:?}"
+                    );
+                } else {
+                    assert!(result.is_ok_and(|r| !r.is_error));
+                }
+                assert!(!host.crashed(&id));
+                assert_eq!(host.state(), HostState::Prepared { id: id.clone() });
+                assert!(!next.is_empty());
+                assert_eq!(host.registered_device().unwrap().1, next);
+                assert!(
+                    with_registration(&id, &old, host.shutdown(&id))
+                        .await
+                        .is_err()
+                );
+            }
+            host.shut_down().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn the_same_registration_cannot_start_a_replaced_avd() {
+        for redirect in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let host = host(folder.path(), Duration::from_secs(1));
+            let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
+            let token = host.registered_device().unwrap().1;
+            let home = host.inner.world.avd_home();
+            if redirect {
+                fs::write(home.join(format!("{id}.ini")), "path=other.avd\n").unwrap();
+            } else {
+                let avd = home.join(format!("{id}.avd"));
+                fs::rename(&avd, home.join("old")).unwrap();
+                fs::create_dir(&avd).unwrap();
+            }
+            tether_core::device::with_registration(&id, &token, async {
+                assert!(matches!(
+                    host.cold_boot(&id).await,
+                    Err(DeviceError::DeviceNotFound(_))
+                ));
+                assert!(matches!(
+                    host.boot(&id).await,
+                    Err(DeviceError::DeviceNotFound(_))
+                ));
+            })
+            .await;
+            assert_eq!(host.state(), HostState::Prepared { id: id.clone() });
+            let file = home.join(format!("{id}.avd/userdata.img"));
+            fs::write(&file, "keep").unwrap();
+            let pointer = home.join(format!("{id}.ini"));
+            let expected = fs::read(&pointer).unwrap();
+            let stopped = host.shut_down().await;
+            assert_eq!(fs::read(&file).unwrap(), b"keep");
+            assert_eq!(fs::read(&pointer).unwrap(), expected);
+            assert!(stopped.is_err());
+            drop(host);
+            for _ in 0..2 {
+                let (_world, recovery) = World::open(&folder.path().join("world")).unwrap();
+                assert_eq!(recovery.kept.as_slice(), std::slice::from_ref(&id));
+                assert!(recovery.deleted.is_empty());
+                assert_eq!(fs::read(&file).unwrap(), b"keep");
+                assert_eq!(fs::read(&pointer).unwrap(), expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replacement_after_exit_is_never_reclaimed_as_the_stopped_guest() {
+        use tether_core::device::with_registration;
+
+        let folder = tempfile::tempdir().unwrap();
+        let host = host(folder.path(), Duration::from_secs(1));
+        let (id, process, _adb) = running_fake(&host).await;
+        let running = host.registered_device().unwrap().1;
+        fs::write(host.inner.world.tmp().join("exit-emulator"), "").unwrap();
+        eventually("the fake emulator to exit", || {
+            host.crashed(&id).then_some(())
+        })
+        .await;
+        let stopped = host.registered_device().unwrap().1;
+        let home = host.inner.world.avd_home();
+        let avd = home.join(format!("{id}.avd"));
+        let original = home.join("original");
+        fs::rename(&avd, &original).unwrap();
+        fs::create_dir(&avd).unwrap();
+        let saved = avd.join("userdata.img");
+        fs::write(&saved, "replacement").unwrap();
+        assert!(host.registered_device().is_none());
+        for token in [running, stopped] {
+            assert!(
+                with_registration(&id, &token, host.boot(&id))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                with_registration(&id, &token, host.shutdown(&id))
+                    .await
+                    .is_err()
+            );
+            assert!(host.open_registered_session(&id, &token).await.is_err());
+        }
+        assert!(host.release(&id).await.is_err());
+        assert!(host.shut_down().await.is_err());
+        assert!(!process.is_alive());
+        assert_eq!(fs::read(&saved).unwrap(), b"replacement");
+        drop(host);
+        let root = folder.path().join("world");
+        {
+            let (_world, recovery) = World::open(&root).unwrap();
+            assert_eq!(recovery.kept.as_slice(), std::slice::from_ref(&id));
+            assert_eq!(fs::read(&saved).unwrap(), b"replacement");
+        }
+        // Putting the original back permits recovery, including after a failed release.
+        let replacement = home.join("replacement");
+        fs::rename(&avd, &replacement).unwrap();
+        fs::rename(&original, &avd).unwrap();
+        let (_world, recovery) = World::open(&root).unwrap();
+        assert_eq!(recovery.deleted, [id]);
+        assert!(!avd.exists());
+        assert_eq!(
+            fs::read(replacement.join("userdata.img")).unwrap(),
+            b"replacement"
+        );
+    }
+
+    #[tokio::test]
+    async fn crash_recovery_never_guesses_a_recorded_avd_from_its_name() {
+        for fault in ["pointer", "missing-proof", "damaged-proof", "swap"] {
+            let folder = tempfile::tempdir().unwrap();
+            let host = host(folder.path(), Duration::from_secs(1));
+            let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
+            let home = host.inner.world.avd_home();
+            let proof = host
+                .inner
+                .world
+                .home()
+                .join(format!(".tether-avd-{id}/identity"));
+            let avd = home.join(format!("{id}.avd"));
+            let pointer = avd.with_extension("ini");
+            drop(host); // Abrupt exit, without a release attempt.
+            match fault {
+                "missing-proof" => fs::remove_file(proof).unwrap(),
+                "damaged-proof" => fs::write(proof, "{}").unwrap(),
+                "pointer" => {
+                    let copy = home.join("copy");
+                    fs::copy(&pointer, &copy).unwrap();
+                    fs::rename(copy, &pointer).unwrap();
+                }
+                _ => {
+                    fs::rename(&avd, home.join("original")).unwrap();
+                    fs::create_dir(&avd).unwrap();
+                }
+            }
+            let saved = avd.join("userdata.img");
+            fs::write(&saved, "keep").unwrap();
+            let (world, recovery) = World::open(&folder.path().join("world")).unwrap();
+            assert_eq!(
+                recovery.kept.as_slice(),
+                std::slice::from_ref(&id),
+                "{fault}"
+            );
+            assert!(world.delete_avd(&id).is_err());
+            assert!(pointer.is_file());
+            assert_eq!(fs::read(&saved).unwrap(), b"keep");
+        }
+    }
+
+    #[tokio::test]
+    async fn losing_the_entire_record_never_turns_a_replacement_into_a_legacy_avd() {
+        lost_owner(Loss::Record).await;
+    }
+
+    #[tokio::test]
+    async fn replacing_the_private_home_never_turns_a_replacement_into_a_legacy_avd() {
+        lost_owner(Loss::Home).await;
+    }
+
+    #[tokio::test]
+    async fn losing_home_and_run_keeps_a_replacement_through_repeated_recovery() {
+        lost_owner(Loss::HomeAndRun).await;
+    }
+
+    #[tokio::test]
+    async fn the_earlier_runtime_marker_still_requires_the_missing_proof() {
+        lost_owner(Loss::EarlierHome).await;
+    }
+
+    enum Loss {
+        Record,
+        Home,
+        HomeAndRun,
+        EarlierHome,
+    }
+
+    async fn lost_owner(loss: Loss) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("world");
+        let host = host(folder.path(), Duration::from_secs(1));
+        let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
+        let home = host.inner.world.home();
+        let run = host.inner.world.run();
+        let avd = host.inner.world.avd_home().join(format!("{id}.avd"));
+        let pointer = avd.with_extension("ini");
+        let original_pointer = fs::read(&pointer).unwrap();
+        drop(host);
+        fs::rename(&avd, folder.path().join("original")).unwrap();
+        fs::create_dir(&avd).unwrap();
+        let saved = avd.join("userdata.img");
+        fs::write(&saved, "keep").unwrap();
+        let marker = format!(".tether-requires-owner-{id}");
+        let mut required = root.join(&marker);
+        match loss {
+            Loss::EarlierHome => {
+                let earlier = run.join(marker);
+                fs::rename(&required, &earlier).unwrap();
+                required = earlier;
+                fs::remove_dir_all(home).unwrap();
+            }
+            Loss::Record => fs::remove_dir_all(home.join(format!(".tether-avd-{id}"))).unwrap(),
+            Loss::Home => {
+                fs::rename(&home, folder.path().join("original-home")).unwrap();
+                crate::world::private_folder(&home).unwrap();
+            }
+            Loss::HomeAndRun => {
+                fs::remove_dir_all(home).unwrap();
+                fs::remove_dir_all(run).unwrap();
+            }
+        }
+        for _ in 0..2 {
+            let (world, recovery) = World::open(&root).unwrap();
+            assert!(recovery.deleted.is_empty());
+            assert_eq!(recovery.kept.as_slice(), std::slice::from_ref(&id));
+            assert!(world.retire(&id).result.is_err());
+            assert!(world.delete_avd(&id).is_err());
+            assert!(required.is_file());
+            assert_eq!(fs::read(&pointer).unwrap(), original_pointer);
+            assert_eq!(fs::read(&saved).unwrap(), b"keep");
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_forgets_the_requirement_only_after_retiring_the_original() {
+        for version in ["durable", "runtime", "identity-only"] {
+            let folder = tempfile::tempdir().unwrap();
+            let host = host(folder.path(), Duration::from_secs(1));
+            let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
+            let root = folder.path().join("world");
+            let marker = format!(".tether-requires-owner-{id}");
+            let required = root.join(&marker);
+            let earlier = host.inner.world.run().join(&marker);
+            let proof = host.inner.world.home().join(format!(".tether-avd-{id}"));
+            assert!(required.is_file() && proof.is_dir() && !earlier.exists());
+            drop(host);
+            match version {
+                "runtime" => fs::rename(&required, &earlier).unwrap(),
+                "identity-only" => fs::remove_file(&required).unwrap(),
+                _ => {}
+            }
+            let (world, recovery) = World::open(&root).unwrap();
+            assert_eq!(recovery.deleted, [id]);
+            assert!(world.worker_avds().is_empty());
+            assert!(!required.exists() && !earlier.exists() && !proof.exists());
+        }
+    }
+
+    #[test]
+    fn recovery_still_retires_an_original_fleet_avd_with_or_without_a_process_marker() {
+        use crate::world::{Marker, MarkerKind};
+
+        for marked in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let host = host(folder.path(), Duration::from_secs(1));
+            let world = &host.inner.world;
+            let id = avd::new_name(true);
+            // The original Fleet writer creates this exact config and pointer.
+            let avd = avd::create(world, &id, &host.inner.spec(&request()).unwrap()).unwrap();
+            if marked {
+                let marker = Marker::new(MarkerKind::Emulator, &id, &host.sdk().emulator_folder());
+                world.write_marker(&marker).unwrap();
+            }
+            drop(host);
+            let (world, recovery) = World::open(&folder.path().join("world")).unwrap();
+            assert!(recovery.kept.is_empty());
+            assert_eq!(recovery.deleted, [id]);
+            assert!(world.read_markers().is_empty());
+            assert!(!avd.folder.exists() && !avd.folder.with_extension("ini").exists());
+        }
     }
 
     #[tokio::test]

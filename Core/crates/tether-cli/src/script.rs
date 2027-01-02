@@ -30,11 +30,11 @@ pub(crate) const REPLAY: Cmd = Cmd {
   {"tool":"tap","arguments":{"label":"Sign In"}}
   {"tool":"press_button","arguments":{"button":"home"}}
 
-Use names from `tether tools`. Omit arguments for a tool that takes none. Give the device at replay time with --device or TETHER_DEVICE. A run_on_devices step names its own devices, so neither can be used with it. Use - to read standard input. Scripts can be up to 16 MiB. Each step goes through normal approval. --json prints an array of tool results.
+Use names from `tether tools`. Omit arguments for a tool that takes none. Give the device at replay time with --device or TETHER_DEVICE. A hand-written run_on_devices call must be the only step, without --device, TETHER_DEVICE or --stream. Use - to read standard input. Scripts can be up to 16 MiB. Each step goes through normal approval. --json prints an array of tool results.
 
 With replay - --stream, send one complete JSON object followed by a newline per step. Each line runs before reading the next, with the same session and approvals. Output is always JSON Lines. Earlier steps can already have run when a later line fails. An unterminated line is rejected.
 
-Only replay scripts you trust. Arguments are plain text. Recording potentially sensitive input such as typed text also requires --save-script-input. Leave off --save-script for secrets."#,
+When replaying on one device, the host checks its identity from connection through the last step, including while waiting for approval. Choose again if the device changes. Multi-device calls cannot be recorded. Only replay scripts you trust. Arguments are plain text. Recording potentially sensitive input such as typed text also requires --save-script-input. Leave off --save-script for secrets."#,
     example: "tether tap \"Sign In\" --save-script login.jsonl\n  tether replay login.jsonl --device \"Test iPhone\"",
     build: |parsed| {
         let path = parsed
@@ -53,6 +53,11 @@ Only replay scripts you trust. Arguments are plain text. Recording potentially s
 };
 
 pub(crate) fn check_options(parsed: &Parsed, plan: &Plan) -> Result<(), &'static str> {
+    if parsed.values("device").len() > 1
+        && (parsed.has("save-script") || matches!(plan.action, Action::Replay(_)))
+    {
+        return Err(ONE_DEVICE);
+    }
     match parsed.value("save-script") {
         None if parsed.has("save-script-input") => {
             Err("--save-script-input requires --save-script")
@@ -89,6 +94,17 @@ fn read_script(reader: impl Read) -> io::Result<String> {
     Ok(text)
 }
 
+const ONE_DEVICE: &str = "Recording or streaming a script for several devices is not supported. Save the steps for one device at a time.";
+
+// A script gets its recipient at replay time. Rebinding the outer device argument
+// cannot redirect the per-device command lists inside run_on_devices.
+fn check_recipient(tool: &str, arguments: &Map<String, Value>) -> Result<(), &'static str> {
+    if names_its_devices(tool) || arguments.contains_key("devices") {
+        return Err(ONE_DEVICE);
+    }
+    Ok(())
+}
+
 fn parse(text: &str) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
     for (index, line) in text.lines().enumerate() {
@@ -114,6 +130,9 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
                 .contains(|c: char| c.is_control() || c.is_whitespace())
         {
             return Err(format!("line {number}: invalid tool name"));
+        }
+        if step.arguments.contains_key("devices") && !names_its_devices(&step.tool) {
+            return Err(format!("line {number}: {ONE_DEVICE}"));
         }
         if step.arguments.contains_key("device") {
             return Err(format!(
@@ -173,13 +192,17 @@ impl<'a> Recording<'a> {
         let Some(path) = parsed.value("save-script") else {
             return Ok(None);
         };
-        if names_its_devices(name) {
-            return Err(Failure::new(
-                exit::USAGE,
-                "--save-script cannot save a call that runs on several devices, because a script leaves the device to replay. Save the steps with one --device, then replay the script on each device.",
-            ));
-        }
-        if !parsed.has("save-script-input") && sensitive(arguments) {
+        check_recipient(name, arguments).map_err(|message| Failure::new(exit::USAGE, message))?;
+        // Let the command parser recognize typed input even inside a multiline string.
+        // If this client cannot parse the commands, it cannot vouch for their contents.
+        let typed = || match Tool::from_name(name) {
+            Some(tool @ (Tool::RunSteps | Tool::RunGoal)) => {
+                ParsedCall::parse(tool, arguments, Path::new("/"))
+                    .map_or(true, |parsed| parsed.call.carries_typed_text())
+            }
+            _ => false,
+        };
+        if !parsed.has("save-script-input") && (sensitive(arguments) || typed()) {
             return Err(Failure::new(
                 exit::USAGE,
                 "This call may contain sensitive input. Omit --save-script or add --save-script-input to save the input in plain text.",
@@ -263,7 +286,9 @@ fn existing(path: &str, line: &mut Vec<u8>) -> io::Result<Option<File>> {
         return Err(io::Error::last_os_error());
     }
     let text = read_script(&file)?;
-    parse(&text).map_err(io::Error::other)?;
+    for step in parse(&text).map_err(io::Error::other)? {
+        check_recipient(&step.tool, &step.arguments).map_err(io::Error::other)?;
+    }
     if !text.is_empty() && !text.ends_with('\n') {
         line.insert(0, b'\n');
     }
@@ -306,8 +331,26 @@ pub(crate) fn replay(
     if steps.is_empty() {
         return Err(Failure::new(exit::USAGE, "The script contains no steps."));
     }
-    let mut session = Session::open(options)?;
     let total = steps.len();
+    let mut session = if let Some(index) =
+        steps.iter().position(|step| names_its_devices(&step.tool))
+    {
+        // One self-contained call pins its own recipients in run_on_devices.
+        // It cannot change the recipient of an earlier or later step.
+        if total != 1 || device.is_some() {
+            return Err(Failure::new(
+                exit::USAGE,
+                format!(
+                    "Step {} of {total} ({}) names its own devices. Replay it alone without --device or TETHER_DEVICE.",
+                    index + 1,
+                    steps[index].tool
+                ),
+            ));
+        }
+        Session::open(options)?
+    } else {
+        Session::open_script(options, device)?
+    };
     // Check all tools before the first side effect. For newer tools the server's own
     // validator is authoritative, as with `tether call`.
     for (index, step) in steps.iter_mut().enumerate() {
@@ -360,15 +403,6 @@ fn prepare_step(
     let schema = session
         .require(&step.tool)
         .map_err(|failure| Failure::new(failure.code, format!("{context}: {}", failure.message)))?;
-    if device.is_some() && names_its_devices(&step.tool) {
-        return Err(Failure::new(
-            exit::USAGE,
-            format!(
-                "{context} ({}) names its own devices, so --device and TETHER_DEVICE cannot choose one for it. Replay without them, or use run_steps in the script.",
-                step.tool
-            ),
-        ));
-    }
     if let Some(device) = device
         && has_property(schema, "device")
     {
@@ -399,7 +433,7 @@ fn prepare_step(
 fn stream_steps(options: &Options, device: Option<&str>) -> Result<i32, Failure> {
     let mut input = io::stdin().lock().take(MAX_BYTES + 1);
     let mut output = io::stdout().lock();
-    let mut session = Session::open(options)?;
+    let mut session = Session::open_script(options, device)?;
     let mut line = String::new();
     let mut number = 0;
     let mut executed = false;
@@ -427,6 +461,8 @@ fn stream_steps(options: &Options, device: Option<&str>) -> Result<i32, Failure>
         else {
             continue;
         };
+        check_recipient(&step.tool, &step.arguments)
+            .map_err(|message| Failure::new(exit::USAGE, format!("Step {number}: {message}")))?;
         prepare_step(&session, &mut step, device, &format!("Step {number}"))?;
         let result = session.call(&step.tool, step.arguments)?;
         let code = render::result_code(&result);

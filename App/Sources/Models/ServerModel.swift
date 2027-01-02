@@ -16,8 +16,24 @@ final class ServerModel {
     private(set) var startError: String?
     private(set) var socketInUse = false
 
-    /// The socket agents connect to, when the server has one.
+    /// The address shown in the UI, including the example address in the demo.
     let address: URL?
+
+    enum ClientEndpoint: Equatable, Sendable {
+        case unavailable
+        case stopped
+        case listening(URL)
+    }
+
+    /// The demo reports a running server without ever binding its display address.
+    /// Only the local listener can accept a bundled client. Observe status changes
+    /// for the UI and recheck the listener itself when dispatching a command.
+    var clientEndpoint: ClientEndpoint {
+        guard let listener = server as? TetherAgentServer else { return .unavailable }
+        guard isRunning, case .running = listener.status else { return .stopped }
+        return .listening(listener.socketURL)
+    }
+
     /// Headless (`tether headless`): the server is on for the whole run whatever the saved switch
     /// says, and the saved switch is neither changed nor followed.
     let isAlwaysOn: Bool

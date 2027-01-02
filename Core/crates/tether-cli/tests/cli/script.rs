@@ -341,6 +341,202 @@ fn streaming_replay_stops_at_a_denial_and_rejects_file_input() {
 }
 
 #[test]
+fn scripts_cannot_capture_or_replay_multiple_recipients() {
+    let world = two_booted();
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    let tablet = world.backend.fake_session("FAKE-IPAD").unwrap();
+    let args = json!({"devices":[{"device":"FAKE-IPHONE"},{"device":"FAKE-IPAD"}],
+                      "commands":"tap #sign-in"})
+    .to_string();
+    let script = format!(r#"{{"tool":"run_on_devices","arguments":{args}}}"#);
+    let path = world.folder().join("compare.jsonl");
+    for mut call in [
+        vec![
+            "steps",
+            "--text",
+            "tap #sign-in",
+            "-d",
+            "FAKE-IPHONE",
+            "-d",
+            "FAKE-IPAD",
+        ],
+        vec!["call", "run_on_devices", "--args", &args],
+    ] {
+        call.extend(["--save-script", "compare.jsonl", "--save-script-input"]);
+        assert_eq!(world.tether(&call).code, 2);
+        assert!(!path.exists());
+    }
+    fs::write(&path, format!("{HOME}\n{script}\n")).unwrap();
+    assert_eq!(
+        world
+            .tether(&["replay", "compare.jsonl", "-d", "FAKE-IPHONE"])
+            .code,
+        2
+    );
+    let mut child = cli(
+        &world.socket,
+        &["replay", "-", "--stream", "-d", "FAKE-IPHONE"],
+    )
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{script}").unwrap();
+    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(2));
+    assert!(phone.events().is_empty() && tablet.events().is_empty());
+    assert!(phone.touches().is_empty() && tablet.touches().is_empty());
+}
+
+#[test]
+fn saving_typed_step_commands_requires_consent() {
+    let world = allow();
+    let path = world.folder().join("commands.jsonl");
+    for args in [
+        [
+            "steps",
+            "--text",
+            r#"type "sample-input""#,
+            "--save-script",
+            "commands.jsonl",
+        ],
+        [
+            "steps",
+            "--text",
+            r#"fill #email "sample-input""#,
+            "--save-script",
+            "commands.jsonl",
+        ],
+    ] {
+        let refused = world.tether(&args);
+        assert_eq!(refused.code, 2);
+        assert!(refused.stderr.contains("--save-script-input"));
+        assert!(!refused.stderr.contains("sample-input"));
+        assert!(!path.exists());
+    }
+    assert!(world.events().is_empty());
+    let ran = world.tether(&[
+        "steps",
+        "--text",
+        r#"type "sample-input""#,
+        "--save-script",
+        "commands.jsonl",
+        "--save-script-input",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(fs::read_to_string(&path).unwrap().contains("sample-input"));
+    let tap = world.tether(&[
+        "steps",
+        "--text",
+        "tap #sign-in",
+        "--save-script",
+        "commands.jsonl",
+    ]);
+    assert_eq!(tap.code, 0, "{}", tap.stderr);
+}
+
+#[derive(Default)]
+struct ReplaceAfterStep {
+    phone: std::sync::OnceLock<Arc<tether_core::testing::FakeSession>>,
+    after: &'static str,
+}
+
+impl tether_core::host::ServerObserver for ReplaceAfterStep {
+    fn status_changed(&self, _: tether_core::host::ServerStatus) {}
+
+    fn activity(&self, activity: tether_core::host::AgentActivity) {
+        if activity.tool == self.after
+            && activity.outcome == tether_core::host::ActivityOutcome::Succeeded
+        {
+            self.phone
+                .get()
+                .unwrap()
+                .set_emulator_generation("replacement");
+        }
+    }
+}
+
+#[test]
+fn regular_and_streamed_replay_keep_the_first_registration_for_every_step() {
+    use tether_core::model::TouchPhase;
+    for stream in [false, true] {
+        for selector in [None, Some("Fake iPhone"), Some("FAKE-IPHONE")] {
+            let observer = Arc::new(ReplaceAfterStep {
+                after: "tap",
+                ..Default::default()
+            });
+            let world = World::start_with(ApprovalDecision::AllowOnce, |host| {
+                host.observer = observer.clone()
+            });
+            let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+            assert!(observer.phone.set(phone.clone()).is_ok());
+            let mut args = vec!["replay", "-"];
+            if stream {
+                args.push("--stream");
+            }
+            if let Some(device) = selector {
+                args.extend(["-d", device]);
+            }
+            let mut child = cli(&world.socket, &args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let tap = r#"{"tool":"tap","arguments":{"x":40,"y":100}}"#;
+            writeln!(child.stdin.take().unwrap(), "{tap}\n{DEVICES}\n{tap}").unwrap();
+            let result = child.wait_with_output().unwrap();
+            let taps = phone
+                .touches()
+                .iter()
+                .filter(|(phase, _)| *phase == TouchPhase::Began)
+                .count();
+            assert_eq!(
+                taps,
+                1,
+                "{args:?}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(!result.status.success(), "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn the_script_selects_before_a_host_only_first_line_even_through_the_http_bridge() {
+    for remote in [false, true] {
+        let observer = Arc::new(ReplaceAfterStep {
+            after: "list_devices",
+            ..Default::default()
+        });
+        let world = World::start_with(ApprovalDecision::AllowOnce, |host| {
+            host.observer = observer.clone()
+        });
+        let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+        assert!(observer.phone.set(phone.clone()).is_ok());
+        fs::write(world.folder().join("steps"), format!("{DEVICES}\n{HOME}")).unwrap();
+        let result = if remote {
+            let url = format!("http://{}", world.bridge());
+            world.tether(&[
+                "--url",
+                &url,
+                "--auth-token",
+                TOKEN,
+                "replay",
+                "steps",
+                "-d",
+                "Fake iPhone",
+            ])
+        } else {
+            world.tether(&["replay", "steps", "-d", "Fake iPhone"])
+        };
+        assert_ne!(result.code, 0);
+        assert!(result.stderr.contains("Step 2 of 2"));
+        assert!(phone.events().is_empty());
+    }
+}
+
+#[test]
 fn steps_for_several_devices_are_not_saved_and_never_ignore_the_replay_device() {
     let world = two_booted();
     let launch = "launch \"com.example.Notes\"";
@@ -373,4 +569,61 @@ fn steps_for_several_devices_are_not_saved_and_never_ignore_the_replay_device() 
     let ran = run(&world.socket, &replay, &[("TETHER_DEVICE", "")]);
     assert_eq!(ran.code, 0, "{}", ran.stderr);
     assert_eq!((launches("FAKE-IPHONE"), launches("FAKE-IPAD")), (1, 1));
+}
+
+#[test]
+fn an_explicit_group_cannot_be_mixed_streamed_or_extended_by_a_recorder() {
+    let world = two_booted();
+    let file = world.folder().join("compare.jsonl");
+    let group = json!({"tool":"run_on_devices","arguments":{
+        "devices":[{"device":"FAKE-IPHONE"},{"device":"FAKE-IPAD"}],
+        "commands": r#"launch "com.example.Notes""#
+    }})
+    .to_string();
+    for script in [
+        format!("{DEVICES}\n{group}"),
+        format!("{group}\n{HOME}"),
+        format!("{group}\n{group}"),
+    ] {
+        fs::write(&file, script).unwrap();
+        let result = run(
+            &world.socket,
+            &["replay", "compare.jsonl"],
+            &[("TETHER_DEVICE", "")],
+        );
+        assert_eq!(result.code, 2, "{}", result.stderr);
+        assert!(result.stderr.contains("Replay it alone"));
+    }
+
+    let mut child = cli(&world.socket, &["replay", "-", "--stream"])
+        .env_remove("TETHER_DEVICE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{group}").unwrap();
+    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(2));
+
+    fs::write(&file, &group).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let append = world.tether(&[
+        "press",
+        "home",
+        "-d",
+        "FAKE-IPHONE",
+        "--save-script",
+        "compare.jsonl",
+    ]);
+    assert_ne!(append.code, 0);
+    assert!(
+        append.stderr.contains("several devices"),
+        "{}",
+        append.stderr
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), group);
+    for id in ["FAKE-IPHONE", "FAKE-IPAD"] {
+        let session = world.backend.fake_session(id).unwrap();
+        assert!(session.events().is_empty() && session.touches().is_empty());
+    }
 }

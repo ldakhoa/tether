@@ -1426,7 +1426,7 @@ async fn capture_screen_context(
     let raw_session = if let Some(target) = registration {
         let session = host
             .registry
-            .review_session(&device.id, target.value)
+            .registered_session(&device.id, target.value)
             .await
             .map_err(|_| ToolFailure::Failed(DEVICE_CHANGED.into()))?;
         check()?;

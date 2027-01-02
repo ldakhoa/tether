@@ -1,6 +1,17 @@
 import Foundation
 import Synchronization
 
+/// The registry may be waiting for approval or closing a session while a
+/// different AVD takes the same name. Backends check this selection against
+/// the installed device at the operation itself, even without another listing.
+public struct EmulatorSelection: Sendable {
+    public let id: DeviceID
+    public let generation: String?
+
+    @TaskLocal static var selected: EmulatorSelection?
+    public static var current: EmulatorSelection? { selected }
+}
+
 public protocol DeviceLifecycleObserver: AnyObject, Sendable {
     func devicesChanged(_ devices: [DeviceDescriptor], closing: DeviceID?)
     /// Called before a new inventory can expose the same ID for another guest.
@@ -66,6 +77,13 @@ public actor DeviceRegistry {
         let backendID: String
         let kind: DeviceKind
         let emulatorGeneration: String?
+
+        func selection(reviewed: Bool) -> EmulatorSelection? {
+            // A reviewed request with no proof must fail closed in the Android
+            // backend. An ordinary, unreviewed console-only guest has no generation.
+            guard kind == .emulator, reviewed || emulatorGeneration != nil else { return nil }
+            return EmulatorSelection(id: DeviceID(id), generation: emulatorGeneration)
+        }
 
         init(_ device: DeviceDescriptor) {
             id = device.id.rawValue
@@ -360,10 +378,24 @@ public actor DeviceRegistry {
         return device.isSlim && device.serviceTier == tier
     }
 
-    public func boot(_ id: DeviceID, options: BootOptions = BootOptions()) async throws {
+    public func boot(
+        _ id: DeviceID, options: BootOptions = BootOptions(), reviewRegistration: String? = nil, allowRunning: Bool = false
+    ) async throws {
         let owner = try await backend(owning: id)
         let key = id.rawValue.lowercased()
         try checkNotStarting(key)
+        // A start can wait its turn. Check after the last suspension before boot.
+        if let reviewRegistration {
+            guard let entry = exactPresence(id), entry.reviewID == reviewRegistration,
+                  entry.kind == .simulator || entry.kind == .emulator,
+                  let state = entry.report.withLock({ $0?.state }) else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            // Plain boot on the selected device is idempotent. A reviewed
+            // browser start and a restart still require the stopped state.
+            if allowRunning, state == .booted, options == BootOptions() { return }
+            guard state == .shutdown else { throw DeviceError.deviceNotFound(id.rawValue) }
+        }
         var options = options
         options.policy = nil
         options.timeouts = timeouts == .standard ? nil : timeouts
@@ -386,8 +418,11 @@ public actor DeviceRegistry {
             capacity.giveBack(id.rawValue, token: place)
         }
         let began = ContinuousClock.now
+        let selection = exactPresence(id)?.selection(reviewed: reviewRegistration != nil)
         do {
-            try await owner.boot(id, options: options)
+            try await EmulatorSelection.$selected.withValue(selection) {
+                try await owner.boot(id, options: options)
+            }
         } catch {
             // A start that ran out of the time set for it ends in a known state. A device that
             // already ran, or that someone else was starting, is not this start's to stop.
@@ -395,9 +430,12 @@ public actor DeviceRegistry {
             let limit = if let slim { timeouts.limit(for: device?.kind ?? .simulator, slim: slim) } else {
                 [timeouts.ios, timeouts.slim].compactMap(\.self).min()
             }
-            if device?.state == .shutdown, let limit, Self.ranOut(error, after: .now - began, of: limit) {
+            if device?.state == .shutdown, let limit, Self.ranOut(error, after: .now - began, of: limit),
+               reviewRegistration == nil || exactPresence(id)?.reviewID == reviewRegistration {
                 let stop = stops.begin(key, .startFailed)
-                try? await owner.shutdown(id)
+                try? await EmulatorSelection.$selected.withValue(selection) {
+                    try await owner.shutdown(id)
+                }
                 stops.end(key, stop, settles: true)
             }
             if case DeviceError.operationFailed(DeviceError.serviceTierNotConfirmed) = error,
@@ -418,7 +456,10 @@ public actor DeviceRegistry {
             // The start is over, so a tier that was not certain while it lasted is now.
             let found = follow(backend, from: device.backendID, first: false)
             if !found.isEmpty { updates.send(inventory) }
-            if self.wasShutDown(prior), let entry = exactPresence(id) { startedHere[id] = Start(registration: entry) }
+            if self.wasShutDown(prior), let entry = exactPresence(id),
+               reviewRegistration == nil || entry.reviewID == reviewRegistration {
+                startedHere[id] = Start(registration: entry)
+            }
         }
     }
 
@@ -476,6 +517,7 @@ public actor DeviceRegistry {
     // to a replacement provider or operate over a newly opened session.
     private func performMaintenance(
         _ id: DeviceID, requiring token: UUID? = nil, unlessCopying: Bool = false,
+        reviewRegistration: String? = nil,
         operation: @Sendable (any DeviceBackend) async throws -> Void
     ) async throws {
         let owner = try await backend(owning: id)
@@ -485,7 +527,8 @@ public actor DeviceRegistry {
         maintenance.insert(key)
         defer { maintenance.remove(key) }
         guard let original = exactPresence(id), original.backendID == owner.id,
-              token == nil || token == original.token else {
+              token == nil || token == original.token,
+              reviewRegistration == nil || reviewRegistration == original.reviewID else {
             throw DeviceError.deviceNotFound(id.rawValue)
         }
         await closeSession(for: id)
@@ -498,7 +541,10 @@ public actor DeviceRegistry {
         }
         let asked = stops.begin(key, DeviceStopReason.current)
         defer { stops.end(key, asked, settles: true) }
-        try await operation(owner)
+        let selection = original.selection(reviewed: reviewRegistration != nil || token != nil)
+        try await EmulatorSelection.$selected.withValue(selection) {
+            try await operation(owner)
+        }
         await refreshAfterChange()
     }
 
@@ -508,8 +554,8 @@ public actor DeviceRegistry {
         }
     }
 
-    public func shutdown(_ id: DeviceID) async throws {
-        try await performMaintenance(id) { try await $0.shutdown(id) }
+    public func shutdown(_ id: DeviceID, reviewRegistration: String? = nil) async throws {
+        try await performMaintenance(id, reviewRegistration: reviewRegistration) { try await $0.shutdown(id) }
     }
 
     public func shutdown(_ id: DeviceID, requiring token: UUID) async throws {
@@ -682,12 +728,12 @@ public actor DeviceRegistry {
         return copy
     }
 
-    public func eraseSimulator(_ id: DeviceID) async throws {
-        try await performMaintenance(id) { try await $0.eraseSimulator(id) }
+    public func eraseSimulator(_ id: DeviceID, reviewRegistration: String? = nil) async throws {
+        try await performMaintenance(id, reviewRegistration: reviewRegistration) { try await $0.eraseSimulator(id) }
     }
 
-    public func deleteDevice(_ id: DeviceID) async throws {
-        try await performMaintenance(id) { [stops] backend in
+    public func deleteDevice(_ id: DeviceID, reviewRegistration: String? = nil) async throws {
+        try await performMaintenance(id, reviewRegistration: reviewRegistration) { [stops] backend in
             try await backend.deleteDevice(id)
             stops.deleted(id, DeviceStopReason.current)
         }
@@ -695,8 +741,8 @@ public actor DeviceRegistry {
     }
 
     /// Closes the device's session, then asks its backend to erase its apps and data.
-    public func wipeDeviceData(_ id: DeviceID) async throws {
-        try await performMaintenance(id) { try await $0.wipeDeviceData(id) }
+    public func wipeDeviceData(_ id: DeviceID, reviewRegistration: String? = nil) async throws {
+        try await performMaintenance(id, reviewRegistration: reviewRegistration) { try await $0.wipeDeviceData(id) }
     }
 
     /// The settings Edit… shows for a stopped Android emulator.

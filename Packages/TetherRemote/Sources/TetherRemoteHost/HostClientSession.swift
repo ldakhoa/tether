@@ -237,7 +237,23 @@ actor HostClientSession {
         }
     }
 
-    private func handle(_ message: ClientMessage) async {
+    private func handle(_ incoming: ClientMessage) async {
+        // A comparison start uses the same admission, queue and recovery as Boot.
+        // It also carries the registration the page saw before it asked to start.
+        let message: ClientMessage
+        let registration: String?
+        if isBrowser, version >= 16, case .callTool(let requestID, let deviceID, "flow_boot", let json) = incoming {
+            guard let args = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8)),
+                  args.count == 1, let token = args["registration"], !token.isEmpty else {
+                link.send(.reply(requestId: requestID, result: .failed(RemoteError(code: .failed, message: "Choose the device again."))))
+                return
+            }
+            message = .boot(requestId: requestID, deviceId: deviceID)
+            registration = token
+        } else {
+            message = incoming
+            registration = nil
+        }
         let captureAdmission: BrowserNetworkCapture.Admission?
         if case .callTool(_, _, let tool, _) = message, isBrowser, BrowserNetworkCapture.changesCapture(tool) {
             captureAdmission = server.admitBrowserCaptureChange(on: id)
@@ -263,7 +279,7 @@ actor HostClientSession {
                     return
                 }
                 do {
-                    try await registry.boot(DeviceID(deviceID))
+                    try await registry.boot(DeviceID(deviceID), reviewRegistration: registration)
                     try await recovery?.restore()
                     link.send(.reply(requestId: requestID, result: .done))
                 } catch {

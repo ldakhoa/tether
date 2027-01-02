@@ -1,0 +1,6 @@
+name: Reserve a stay
+steps:
+  - visible: {label: Reserve, exact: true, within: 10}
+  - tap: {label: Reserve, exact: true}
+  - visible: {label: View trip, exact: true, within: 5}
+  - visible: {label: You’re booked!, exact: true}

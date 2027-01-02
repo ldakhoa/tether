@@ -233,6 +233,45 @@ public struct AndroidSDK: Sendable, Hashable {
     }
 
     static func runningEmulators(fileManager: FileManager = .default, requireAnnouncements: Bool) -> [RunningEmulator] {
+        let found = discoverEmulators(fileManager: fileManager)
+        if requireAnnouncements && !found.listeners.isEmpty { return [] }
+        return runningEmulators(
+            announced: found.announced, listeners: found.listeners, avdName: EmulatorConsole.avdName(port:))
+    }
+
+    /// Local discovery only. Resolving a console-only listener would contact an
+    /// unverified guest. Keep those listeners separate from the announcements.
+    struct Discovery {
+        let announced: [RunningEmulator]
+        let listeners: [EmulatorListener]
+
+        /// Starting or erasing needs a complete inventory. Stopping a
+        /// positively identified running guest only needs its own process.
+        enum Purpose: Equatable { case shutdown, completeInventory }
+
+        func verified(for id: DeviceID, generation: String, purpose: Purpose) throws -> [RunningEmulator] {
+            let matches = announced.filter { $0.avdName == id.rawValue }
+            guard !generation.isEmpty, matches.count <= 1,
+                  matches.allSatisfy({ $0.avdGeneration == generation }) else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            if !listeners.isEmpty {
+                guard purpose == .shutdown, let target = matches.first,
+                      !listeners.contains(where: {
+                          $0.processID == target.processID || $0.consolePort == target.consolePort
+                      }) else {
+                    throw DeviceError.deviceNotFound(id.rawValue)
+                }
+            }
+            if let target = matches.first,
+               announced.contains(where: { $0.processID != target.processID && $0.consolePort == target.consolePort }) {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            return purpose == .shutdown ? matches : announced
+        }
+    }
+
+    static func discoverEmulators(fileManager: FileManager = .default) -> Discovery {
         var result: [Int32: RunningEmulator] = [:]
         for directory in discoveryDirectories() {
             let files = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -245,10 +284,7 @@ public struct AndroidSDK: Sendable, Hashable {
             }
         }
         let listeners = EmulatorListener.unadvertised(excluding: Set(result.keys))
-        // Console-only guests cannot prove which installation is running. A pinned
-        // request must not contact them to disambiguate a name.
-        if requireAnnouncements && !listeners.isEmpty { return [] }
-        return runningEmulators(announced: Array(result.values), listeners: listeners, avdName: EmulatorConsole.avdName(port:))
+        return Discovery(announced: Array(result.values), listeners: listeners)
     }
 
     static func runningEmulators(

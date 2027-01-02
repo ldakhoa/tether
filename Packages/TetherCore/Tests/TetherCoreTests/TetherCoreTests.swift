@@ -164,6 +164,80 @@ import TetherCoreTesting
         await #expect(throws: DeviceError.deviceNotFound("Pixel")) { try await registry.resolve("Pixel") }
     }
 
+    @Test func aQueuedComparisonStartCannotFollowAReusedID() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        let original = await registry.refresh()
+        let id: DeviceID = "FAKE-IPAD"
+        let before = await registry.reviewDevices()
+        let stopped = try #require(before.first { $0.device.id == id })
+        #expect(stopped.device.state == .shutdown)
+        backend.setDevices(original.filter { $0.id != id })
+        await registry.refresh()
+        backend.setDevices(original)
+        await registry.refresh()
+        #expect(!stopped.current())
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.boot(id, reviewRegistration: stopped.registration)
+        }
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.eraseSimulator(id, reviewRegistration: stopped.registration)
+        }
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.wipeDeviceData(id, reviewRegistration: stopped.registration)
+        }
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.deleteDevice(id, reviewRegistration: stopped.registration)
+        }
+        let after = await registry.reviewDevices()
+        let replacement = try #require(after.first { $0.device.id == id })
+        #expect(replacement.device.state == .shutdown)
+        #expect(replacement.registration != stopped.registration)
+        try await registry.boot(id, reviewRegistration: replacement.registration)
+        let started = await registry.reviewDevices()
+        let running = try #require(started.first { $0.device.id == id })
+        #expect(running.device.isBooted)
+        #expect(running.registration == replacement.registration)
+        try await registry.boot(id, reviewRegistration: running.registration, allowRunning: true)
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.boot(id, reviewRegistration: stopped.registration, allowRunning: true)
+        }
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.boot(id, reviewRegistration: running.registration)
+        }
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.boot(id, options: BootOptions(coldBoot: true), reviewRegistration: running.registration, allowRunning: true)
+        }
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.shutdown(id, reviewRegistration: stopped.registration)
+        }
+        #expect(running.current())
+        try await registry.shutdown(id, reviewRegistration: running.registration)
+        #expect(!running.current())
+    }
+
+    @Test func aQueuedCallCannotOpenAnotherInstallationOfTheSameEmulator() async throws {
+        var device = FakeBackend.sampleDevices()[0]
+        device.kind = .emulator
+        device.platform = .android
+        device.emulatorGeneration = "original"
+        let backend = FakeBackend(devices: [device])
+        let registry = DeviceRegistry(backends: [backend])
+        await registry.refresh()
+        let before = try #require(await registry.reviewDevices().first)
+        let id = before.device.id
+        device.emulatorGeneration = "replacement"
+        backend.setDevices([device])
+        await registry.refresh()
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            _ = try await registry.session(for: id, expectedEmulatorGeneration: nil, reviewRegistration: before.registration)
+        }
+        #expect(backend.fakeSession(for: id) == nil)
+        let after = try #require(await registry.reviewDevices().first)
+        let current = try await registry.session(for: id, expectedEmulatorGeneration: nil, reviewRegistration: after.registration)
+        #expect(current.device.emulatorGeneration == "replacement")
+    }
+
     @Test func refusesToGuessBetweenTwoBootedDevices() async throws {
         let backend = FakeBackend()
         let registry = DeviceRegistry(backends: [backend])

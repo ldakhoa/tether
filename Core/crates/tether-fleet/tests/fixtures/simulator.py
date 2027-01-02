@@ -121,7 +121,9 @@ else:
         assert rest == ["40,100", "--after", "none"]
         (folder / "tapped").touch()
     elif command == "type":
-        assert rest == ["Hello world", "--after", "none"]
+        assert rest in (["Hello world", "--after", "none"], ["phone", "--after", "none"])
+    elif command == "key":
+        assert rest == ["0x2d", "--after", "none"]
     elif command == "swipe":
         assert rest == ["40,100", "70,90", "250", "--after", "none"]
     elif command == "listapps":

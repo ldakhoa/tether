@@ -11,7 +11,7 @@ use rustix::process::Signal;
 use tether_android_host::container;
 use tether_android_host::world::{
     ADB_SOCKET, Marker as AndroidMarker, MarkerKind, TEST_AVD_PREFIX, World as AndroidWorld,
-    is_worker_avd_name,
+    is_worker_avd_name, owner_requirement,
 };
 use tether_fleet_client::worker::{Platform, private_dir};
 use tether_hub_link::protocol::{HostEvent, HostEventKind};
@@ -447,18 +447,6 @@ fn world_device(world: &Path, owner: &str) -> Result<Option<WorldIdentity>, Stri
     let Some(files) = entries(world)? else {
         return Ok(None);
     };
-    if files.iter().any(|(name, dir)| {
-        !matches!(
-            (name.as_str(), *dir),
-            ("home" | "avd" | "tmp" | "run" | "logs" | "markers", true)
-                | ("worker.lock" | "adb.sock", false)
-        )
-    }) {
-        return Err(format!(
-            "{owner}'s Android worker folder holds something unexpected. Inspect it by hand."
-        ));
-    }
-
     let unexpected =
         || format!("{owner}'s Android worker has an unexpected marker. Inspect it by hand.");
     let read = |path: &Path, limit| {
@@ -477,6 +465,24 @@ fn world_device(world: &Path, owner: &str) -> Result<Option<WorldIdentity>, Stri
     )?;
     let mut emulator = found.as_ref().is_some_and(|(_, ini, _)| *ini);
     let mut device = found.map(|(name, ..)| name);
+    // A requirement can only accompany this exact AVD. It cannot introduce
+    // another device, stand in for its identity or authorize a container.
+    let required = device.as_deref().map(owner_requirement);
+    for (file, dir) in files {
+        match (file.as_str(), dir) {
+            ("home" | "avd" | "tmp" | "run" | "logs" | "markers", true)
+            | ("worker.lock" | "adb.sock", false) => {}
+            (name, false) if required.as_deref() == Some(name) => {
+                read(&world.join(name), 0)?.ok_or_else(unexpected)?;
+                emulator = true;
+            }
+            _ => {
+                return Err(format!(
+                    "{owner}'s Android worker folder holds something unexpected. Inspect it by hand."
+                ));
+            }
+        }
+    }
     let folder = world.join("markers");
     if let Some(markers) = entries(&folder)? {
         private_dir(rustix::fs::CWD, &folder).map_err(|_| unexpected())?;
@@ -790,6 +796,7 @@ fn preview_id(file: &WorkersFile, record: &SlotRecord, plan: &Plan) -> Result<St
         }
         if let Some(name) = device {
             paths.push(root.join(format!("markers/emulator-{name}.json")));
+            paths.push(root.join(owner_requirement(name)));
             for file in ["container", "container-id"] {
                 paths.push(root.join(format!("avd/{name}.avd/{file}")));
             }
@@ -2570,6 +2577,54 @@ pub(super) mod tests {
         assert_eq!(load_slot(&w.file, 1).state, State::Free);
         assert!(!w.file.pool.join("2").join(marker::OCCUPIED).exists());
         assert!(left_nothing(&w.file, 1, &fake));
+    }
+
+    #[test]
+    fn a_prepared_android_requirement_survives_review_and_cannot_replace_the_identity() {
+        let w = world();
+        let root = as_linux_worker(&w, ANDROID);
+        let fake = Fake::default();
+        let required = root.join(owner_requirement(ANDROID));
+        let saved = root.join(format!("avd/{ANDROID}.avd/userdata.img"));
+        std::fs::write(&saved, b"replacement").unwrap();
+        store::write_private(&required, b"").unwrap();
+        let preview = || {
+            review(&w.file, 1, false, None, &fake)
+                .unwrap()
+                .expect
+                .unwrap()
+        };
+        let first = preview();
+        store::write_private(&required, b"").unwrap();
+        assert_ne!(first, preview());
+        // The world opens, but there is no proof in HOME. Neither the device
+        // in the slot log nor the requirement authorizes a deletion.
+        refused(&w, &fake, "still there");
+        assert!(required.is_file() && root.join("worker.lock").is_file());
+        assert_eq!(std::fs::read(saved).unwrap(), b"replacement");
+    }
+
+    #[test]
+    fn a_foreign_or_invalid_owner_requirement_never_opens_the_world() {
+        let w = world();
+        let root = as_linux_worker(&w, ANDROID);
+        let fake = Fake::default();
+        let foreign = root.join(owner_requirement(
+            "Fleet-CI-00000000-0000-4000-8000-00000000A00F",
+        ));
+        let required = root.join(owner_requirement(ANDROID));
+        store::write_private(&foreign, b"").unwrap();
+        refused(&w, &fake, "unexpected");
+        std::fs::remove_file(foreign).unwrap();
+        store::write_private(&required, b"unexpected contents").unwrap();
+        refused(&w, &fake, "unexpected marker");
+        store::write_private(&required, b"").unwrap();
+        std::fs::hard_link(&required, root.join("worker.lock")).unwrap();
+        refused(&w, &fake, "unexpected marker");
+        std::fs::remove_file(root.join("worker.lock")).unwrap();
+        std::fs::remove_dir_all(root.join("avd")).unwrap();
+        refused(&w, &fake, "unexpected");
+        assert!(required.is_file() && !root.join("worker.lock").exists());
     }
 
     #[test]

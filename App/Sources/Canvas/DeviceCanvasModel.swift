@@ -181,6 +181,39 @@ final class DeviceCanvasModel {
         if !(isNew && center != nil) { reveal(id) }
     }
 
+    /// Only unambiguous, local virtual devices can be picked for a comparison.
+    var comparisonChoices: [DeviceDescriptor] {
+        let listed = devices.sections.flatMap(\.devices)
+        let counts = Dictionary(grouping: devices.devices, by: \.id)
+        return listed.filter { device in
+            counts[device.id]?.count == 1 && !device.id.rawValue.isEmpty &&
+                ((device.kind == .simulator && device.platform == .iOS) ||
+                 (device.kind == .emulator && device.platform == .android))
+        }
+    }
+
+    func comparisonPair(_ ids: [DeviceID]) -> [DeviceDescriptor]? {
+        guard ids.count == 2, ids[0] != ids[1] else { return nil }
+        let choices = comparisonChoices
+        let pair = ids.compactMap { id in choices.first { $0.id == id } }
+        guard pair.count == 2, pair.allSatisfy({
+            !devices.isTransitioning($0.id) && ($0.isBooted || $0.state == .shutdown)
+        }) else { return nil }
+        return pair
+    }
+
+    /// Validate both choices before touching either, including when retrying a failed boot.
+    func startComparison(_ choices: [CanvasComparison.Choice], rows: [CanvasComparison.Row]) {
+        guard let pair = comparisonPair(choices.map(\.id)),
+              zip(pair, choices).allSatisfy({ device, choice in
+                  rows.contains { $0.device == device && $0.matches(choice) }
+              }) else { return }
+        for device in pair { add(device.id) }
+        for (device, choice) in zip(pair, choices) where device.state == .shutdown {
+            devices.boot(device.id, reviewRegistration: choice.registration)
+        }
+    }
+
     /// Starts a stopped simulator or emulator and puts it on the canvas.
     func startAndAdd(_ id: DeviceID) {
         guard let device = devices.device(id) else { return }

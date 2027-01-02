@@ -45,6 +45,63 @@ struct AVDTests {
         #expect(try #require(AVD.identity(of: folder)) != first)
     }
 
+    @Test func shutdownOfAnAnnouncedGuestIgnoresAnUnrelatedConsoleButStillRequiresOneTarget() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = DeviceID("TetherTest-Selected")
+        let target = try #require(RunningEmulator(fileName: "pid_42.ini", contents: """
+            avd.id=\(id.rawValue)
+            avd.dir=\(root.path)
+            port.serial=5582
+            """))
+        let saved = try #require(target.avdGeneration)
+        let other = EmulatorListener(processID: 43, consolePort: 5584)
+        typealias Discovery = AndroidSDK.Discovery
+        // Shutdown selection and the check just before signaling both operate
+        // on this local snapshot. There is no console lookup for the listener.
+        let found = Discovery(announced: [target], listeners: [other])
+        let selected = try #require(try found.verified(for: id, generation: saved, purpose: .shutdown).first)
+        #expect(selected == target)
+        let recheck = Discovery(announced: [target], listeners: [EmulatorListener(processID: 45, consolePort: 5590)])
+        #expect(try recheck.verified(for: id, generation: saved, purpose: .shutdown) == [selected])
+        let refused = DeviceError.deviceNotFound(id.rawValue)
+        #expect(throws: refused) {
+            try found.verified(for: id, generation: "replaced", purpose: .shutdown)
+        }
+        var duplicate = target
+        duplicate.processID = 44
+        duplicate.consolePort = 5586
+        // A restart can reuse the same installation. A signal about to be
+        // sent to the selected process may not be redirected to that restart.
+        let restarted = Discovery(announced: [duplicate], listeners: [other])
+        let live = try restarted.verified(for: id, generation: saved, purpose: .shutdown)
+        #expect(!live.contains(selected))
+        var unverified = target
+        unverified.avdGeneration = nil
+        for inventory in [
+            Discovery(announced: [], listeners: [other]),
+            Discovery(announced: [unverified], listeners: [other]),
+            Discovery(announced: [target, duplicate], listeners: [other]),
+            Discovery(announced: [target], listeners: [EmulatorListener(processID: 45, consolePort: target.consolePort)]),
+            Discovery(announced: [target], listeners: [EmulatorListener(processID: target.processID, consolePort: 5588)]),
+        ] {
+            #expect(throws: refused) {
+                try inventory.verified(for: id, generation: saved, purpose: .shutdown)
+            }
+        }
+        // Wipe, delete and a new launch cannot infer stopped state from
+        // incomplete discovery, even when no announcement matches the ID.
+        for inventory in [found, Discovery(announced: [], listeners: [other])] {
+            #expect(throws: refused) {
+                try inventory.verified(for: id, generation: saved, purpose: .completeInventory)
+            }
+        }
+        let stopped = Discovery(announced: [], listeners: [])
+        #expect(try stopped.verified(for: id, generation: saved, purpose: .completeInventory).isEmpty)
+        #expect(try stopped.verified(for: id, generation: saved, purpose: .shutdown).isEmpty)
+    }
+
     @Test func reviewOpensOnlyTheSavedInstallation() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appending(path: "TetherTest-Review-\(UUID().uuidString)")

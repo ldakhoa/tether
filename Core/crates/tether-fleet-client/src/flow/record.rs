@@ -743,7 +743,8 @@ impl Recording {
             return;
         }
         let private = self.private();
-        let steps: Vec<_> = case.steps.iter().enumerate().map(|(index, step)| {
+        let reached = case.reached_steps();
+        let steps: Vec<_> = reached.iter().enumerate().map(|(index, step)| {
             let mut entry = json!({"index":index, "name":step.name, "status":step.status, "durationMs":step.duration_ms});
             // Even a receipt would distinguish an unchanged private switch from a press.
             let switch = matches!(step.name.as_str(), "turn_on" | "turn_off");
@@ -834,7 +835,7 @@ impl Recording {
             }
             body["failureMessage"] = match case.failed_step() {
                 Some((number, step)) => json!(format!("Step {number} ({}) failed", step.name)),
-                None if case.steps.is_empty() => json!("Device setup failed"),
+                None if reached.is_empty() => json!("Device setup failed"),
                 None => json!("Flow interrupted"),
             };
         }

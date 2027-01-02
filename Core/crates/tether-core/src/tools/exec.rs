@@ -3769,6 +3769,7 @@ pub(super) async fn boot(
     device: &DeviceDescriptor,
     cold: bool,
 ) -> Result<ToolOutput, ToolFailure> {
+    host.registry.check_recipient(device).await?;
     let (description, summary) = if cold {
         check_cold_boot(device)?;
         host.registry.cold_boot(&device.id).await?;

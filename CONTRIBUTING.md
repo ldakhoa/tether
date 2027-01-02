@@ -229,7 +229,7 @@ package until approval.
   window, over `TetherLookin`, `TetherViewProbe` or a device's accessibility elements),
   `TetherViewProbe` (the library inserted into a simulator app relaunched for inspection, built by
   `Scripts/build-view-probe.sh`, and its client).
-- `Core/`: the Rust workspace (22 crates). `tether-core` (tools, approvals, flows, MCP logic),
+- `Core/`: the Rust workspace (24 crates). `tether-core` (tools, approvals, flows, MCP logic),
   `tether-mcp`, `tether-cli` (the `tether` command, `tether hub`, and its agent skill),
   `tether-ffi` (UniFFI bindings for `TetherAgent`), `tether-android-host` (Android emulators on a
   Linux or macOS machine without the app), `tether-device-agent` (what a hub may do with a device
@@ -238,6 +238,8 @@ package until approval.
   `tether-fleet`), `tether-gateway` (lets a device tool with its own remote protocol use a fleet),
   `tether-service` (runs the hub, a Mac and its workers as services of the logged-in user),
   `tether-update` (updates Tether and restarts those services),
+  `tether-linux-host` (what `tether serve` runs on Linux), `tether-x86sim` (iOS simulators on Linux
+  through a separately installed launcher),
   `tether-components` (installs iOS runtimes and Android images), `tether-remote`,
   `tether-remote-ffi` (for the iOS app), `tether-remote-wasm` (for the browser client),
   `tether-h264-wasm` (on-demand software H.264 decoder for the browser),
