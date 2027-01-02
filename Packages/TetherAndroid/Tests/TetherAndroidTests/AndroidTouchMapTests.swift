@@ -51,6 +51,21 @@ struct AndroidTouchMapTests {
         return try AndroidTouchMap(data: JSONSerialization.data(withJSONObject: report), geometry: geometry ?? portrait)
     }
 
+    @Test func switchHitsDistinguishUncheckedFromMissingState() throws {
+        func hit(_ state: [String: String]) throws -> UIElement {
+            let attributes = ["class": "android.widget.Switch", "clickable": "true"].merging(state) { _, new in new }
+            let report = try map([root, node("Sound", extra: attributes)])
+            return try #require(report.hit(at: middle))
+        }
+        let off = try hit(["checkable": "true", "checked": "false"])
+        #expect(off.role == "Switch" && off.value == "0")
+        #expect(off.traits.contains("checkable") && !off.traits.contains("checked"))
+        let on = try hit(["checkable": "true", "checked": "true"])
+        #expect(on.value == "1" && on.traits.contains("checked"))
+        #expect(try hit(["checkable": "true"]).value == nil)
+        #expect(try hit(["checked": "false"]).value == nil)
+    }
+
     @Test func higherSiblingWinsEvenWhenItsNeighbourHasALaterDrawingChild() throws {
         let report = try map([
             root,

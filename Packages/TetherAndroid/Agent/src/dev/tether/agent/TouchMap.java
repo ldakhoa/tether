@@ -146,11 +146,18 @@ public final class TouchMap {
         attribute(attributes, "class", node.getClassName());
         attribute(attributes, "resource-id", node.getViewIdResourceName());
         attribute(attributes, "content-desc", node.getContentDescription());
-        if (!node.isPassword() && !node.isEditable()) attribute(attributes, "text", node.getText());
+        boolean readable = !node.isPassword() && !node.isEditable();
+        if (readable) attribute(attributes, "text", node.getText());
         if (!node.isEnabled()) attributes.put("enabled", "false");
         if (node.isPassword()) attributes.put("password", "true");
         if (node.isClickable()) attributes.put("clickable", "true");
         if (node.isScrollable()) attributes.put("scrollable", "true");
+        // A guarded tap checks this fresh hit against the earlier hierarchy.
+        // Keep an explicit false distinct from a node with no checked state.
+        if (readable && node.isCheckable()) {
+            attributes.put("checkable", "true");
+            attributes.put("checked", Boolean.toString(node.isChecked()));
+        }
         int index = nodes.length();
         nodes.put(new JSONObject().put("parent", parent).put("order", node.getDrawingOrder())
                 .put("attributes", attributes));
