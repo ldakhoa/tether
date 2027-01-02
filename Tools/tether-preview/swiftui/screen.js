@@ -281,7 +281,7 @@ export function startScreen() {
         return draw(command).convertToBlob();
       case 'preview':
         if (!window.tetherShow) throw new Error('This build has no previews.');
-        await window.tetherShow(command.id);
+        await window.tetherShow(command);
         break;
       case 'previews':
         if (!window.tetherPreviews) throw new Error('This build has no previews.');

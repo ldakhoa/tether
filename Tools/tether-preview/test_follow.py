@@ -110,9 +110,9 @@ class ScreensTests(unittest.TestCase):
 
     @patch("render.Screen")
     def test_a_preview_is_shown_again_when_the_app_opens_again(self, screen):
-        show = dict(FRAME, action="preview", id="Home.swift/Dark")
+        show = dict(FRAME, action="preview", id="Home.swift/Dark", line=7)
         made = self.dispatch(screen, lambda: self.host.restart([dict(code="1")]), show, lambda: self.host.restart([dict(code="2")]), FRAME)
-        self.assertEqual([item.load.call_args.args[1] for item in made], ["Home.swift/Dark"] * 2)
+        self.assertEqual([item.load.call_args.args[1] for item in made], [dict(id="Home.swift/Dark", line=7)] * 2)
 
     @patch("render.Screen")
     def test_an_app_that_cannot_change_to_a_preview_is_opened_with_it(self, screen):
@@ -130,7 +130,7 @@ class ScreensTests(unittest.TestCase):
         self.host.tasks.put((show, result))
         self.host.tasks.put(None)
         self.host.dispatch(Mock())
-        self.assertEqual([item.load.call_args.args[1] for item in made], [None, "Home.swift"])
+        self.assertEqual([item.load.call_args.args[1] for item in made], [None, dict(id="Home.swift", line=0)])
         made[0].context.close.assert_called_once()
         self.assertEqual(result.result(0), made[1].run.return_value)
 

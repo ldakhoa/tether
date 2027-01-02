@@ -5,6 +5,7 @@ import { parseJSON, replyText } from '../lib/tools.ts';
 import { MacFilterField } from '../ui/MacControls.tsx';
 import { errorMessage, type CallTool } from '../types.ts';
 import type { AppPreview, AppPreviews } from './appScreen.ts';
+import { deviceChanges, onDeviceChange } from './changes.ts';
 import { editNews, onEditNews } from './edits.ts';
 
 export const titleOf = ({ name, file }: AppPreview) => name ?? file.replace(/\.swift$/, '');
@@ -50,20 +51,25 @@ function PreviewCard({ preview, shown, disabled, version, callTool, open }: {
 
 export default function PreviewsTab({ callTool }: { callTool: CallTool }) {
   const { version } = useSyncExternalStore(onEditNews, editNews);
+  const changes = useSyncExternalStore(onDeviceChange, deviceChanges);
   const [list, setList] = useState<AppPreviews | null>(null);
   const [filter, setFilter] = useState('');
   const [opening, setOpening] = useState(false);
   const [problem, setProblem] = useState('');
+  const [unread, setUnread] = useState('');
+
+  // An edit can mend a preview that stopped.
+  useEffect(() => { setProblem(''); }, [version]);
 
   useEffect(() => {
     let current = true;
     callTool('list_previews').then(result => {
       if (!current) return;
       setList(parseJSON<AppPreviews>(result, 'list of previews'));
-      setProblem('');
-    }).catch(error => { if (current) setProblem(errorMessage(error)); });
+      setUnread('');
+    }).catch(error => { if (current) setUnread(errorMessage(error)); });
     return () => { current = false; };
-  }, [version, callTool]);
+  }, [version, changes, callTool]);
 
   async function open(id: string) {
     setOpening(true);
@@ -109,7 +115,7 @@ export default function PreviewsTab({ callTool }: { callTool: CallTool }) {
       {list && !previews.length && <p className="px-1 text-center text-[11.5px] text-secondary">No matching previews.</p>}
       <footer className="inspector-footer flex flex-none items-center gap-2 min-h-[36px] mt-auto -mx-3 pl-3.5 pr-2 py-1 border-t border-separator">
         <span className="inspector-status flex-1 min-w-0 text-[11px] text-secondary break-words" role="status">
-          {problem || (!list ? 'Reading the previews…' : shown ? 'Showing ' + titleOf(shown) : 'Showing the app')}
+          {problem || unread || (!list ? 'Reading the previews…' : shown ? 'Showing ' + titleOf(shown) : 'Showing the app')}
         </span>
         <button type="button" className="push-button small" disabled={!shown || opening} onClick={() => void open('')}>Show App</button>
       </footer>

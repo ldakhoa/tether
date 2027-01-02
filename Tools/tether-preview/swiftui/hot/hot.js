@@ -15,7 +15,7 @@ export function hotReload(fail) {
   const instantiate = WebAssembly.instantiate;
   let runtime, library = {}, app;
   // The preview that is shown in the app's place. Empty is the app itself.
-  let preview = '';
+  let preview = { id: '', line: 0 };
   WebAssembly.instantiate = async (source, imports) => {
     const result = await instantiate(source, imports);
     WebAssembly.instantiate = instantiate;
@@ -75,12 +75,12 @@ export function hotReload(fail) {
     return exports;
   }
 
-  /** Calls one of the runtime's functions with a text. */
-  function tell(name, text) {
+  /** Calls one of the runtime's functions with a text, and `more` after it. */
+  function tell(name, text, ...more) {
     const bytes = new TextEncoder().encode(text + '\0');
     const at = runtime.malloc(bytes.length);
     new Uint8Array(runtime.memory.buffer, at, bytes.length).set(bytes);
-    runtime[name](at);
+    runtime[name](at, ...more);
     runtime.free(at);
   }
 
@@ -149,8 +149,8 @@ export function hotReload(fail) {
       made.tether_hot_register();
       if (kind === 'app') app = made;
     }
-    tell('tether_previews_select', preview);
-    if (preview) runtime.tether_previews_launch();
+    tell('tether_previews_select', preview.id, preview.line);
+    if (preview.id) runtime.tether_previews_launch();
     else if (app.tether_hot_launch) app.tether_hot_launch();
     // A main.swift is its module's own start.
     else app.__main_argc_argv(0, 0);
@@ -159,16 +159,16 @@ export function hotReload(fail) {
 
   /** Shows a preview in the app's place, or the app again if it is empty. Nothing keeps its state.
       An app that only runs as its page opens cannot come back into a page that is open. */
-  async function show(id) {
-    if (!app || id === preview) {
-      preview = id;
+  async function show({ id, line = 0 }) {
+    if (!app || id === preview.id) {
+      preview = { id, line };
       return;
     }
     if (!id && !app.tether_hot_take_over) throw new Error('Open the app again to show it.');
-    tell('tether_previews_select', id);
+    tell('tether_previews_select', id, line);
     if (!id) app.tether_hot_take_over();
     else if (!runtime.tether_previews_show()) throw new Error('Open the app again to show a preview.');
-    preview = id;
+    preview = { id, line };
     await frame();
     await frame();
   }
@@ -190,7 +190,7 @@ export function hotReload(fail) {
   let last = Promise.resolve();
   const next = run => last = last.catch(() => {}).then(() => Promise.race([stopped, run()]));
   window.tetherHot = parts => next(() => take(parts).catch(error => { fail(error); throw error; }));
-  window.tetherShow = id => next(() => show(id));
+  window.tetherShow = chosen => next(() => show(chosen));
   window.tetherPreviews = () => next(async () => list());
 
   function start() {
@@ -200,7 +200,7 @@ export function hotReload(fail) {
     addEventListener('message', ({ source, data }) => {
       if (source !== parent) return;
       if (data?.type === 'tether:load') window.tetherHot(data.parts).catch(() => {});
-      if (data?.type === 'tether:preview') window.tetherShow(data.id).catch(() => {});
+      if (data?.type === 'tether:preview') window.tetherShow(data.preview).catch(() => {});
     });
     parent.postMessage({ type: 'tether:waiting' }, '*');
   }

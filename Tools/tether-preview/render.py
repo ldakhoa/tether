@@ -92,10 +92,16 @@ def validate(command, build, *, watch=False):
                 or type(command.get("contrast")) is not bool):
             raise ValueError("Invalid display preference.")
     elif action == "preview":
-        if not isinstance(command.get("id"), str) or len(command["id"]) > 500:
+        if (not isinstance(command.get("id"), str) or len(command["id"]) > 500
+                or type(command.get("line", 0)) is not int or not 0 <= command.get("line", 0) < 1 << 31):
             raise ValueError("Unknown preview.")
     elif action not in ("frame", "screenshot", "elements", "previews"):
         raise ValueError("Unknown screen command.")
+
+def chosen(command):
+    """The preview that a command names. Its line finds it once an edit has renamed it."""
+    return {"id": command["id"], "line": command.get("line", 0)}
+
 
 # Where a Swift viewer shows its app: Codex Cloud's puts it in a frame, swiftui/shell.html in the page.
 SWIFT_SCREEN = "iframe:visible, #device > #app"
@@ -178,7 +184,7 @@ class Screen:
         """Start the app that these are the parts of, or one of its previews. An app that runs here
         takes them as edits."""
         if preview:
-            self.page.evaluate("id => window.tetherShow(id)", preview)
+            self.page.evaluate("preview => window.tetherShow(preview)", preview)
         self.page.evaluate("""([parts, limit]) => Promise.race([window.tetherHot(parts), new Promise(
             (_, reject) => setTimeout(reject, limit, new Error("The app did not start.")))])""",
                            [parts, FIRST_DISPLAY_MS])
@@ -218,7 +224,7 @@ class Screen:
                                     reduced_motion="reduce" if command["reduceMotion"] else "no-preference",
                                     contrast="more" if command["contrast"] else "no-preference")
         elif action == "preview":
-            self.page.evaluate("id => window.tetherShow(id)", command["id"])
+            self.page.evaluate("preview => window.tetherShow(preview)", chosen(command))
         elif action == "previews":
             return self.page.evaluate("() => window.tetherPreviews()").encode(), "application/json"
         elif action == "elements":
@@ -362,7 +368,7 @@ class Screens:
                     result.set_result((b"", "text/plain"))
                     continue
                 if command["action"] == "preview":
-                    self.previews[key] = command["id"]
+                    self.previews[key] = chosen(command)
                 if key not in screens:
                     self.open(browser, screens, key, command)
                 if self.follower and command["action"] == "settings":

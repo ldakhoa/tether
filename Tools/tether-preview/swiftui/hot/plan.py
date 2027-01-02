@@ -283,6 +283,8 @@ def patch(running, now, touched):
                     continue
                 if item.kind == "type":
                     if was is None:
+                        if any("PreviewProvider" in inherited(made) for made in flat([item])):
+                            raise Whole(f"{item.name} has a new preview")
                         if item.node == "extension_decl":
                             if ":" in item.head:
                                 raise Whole(f"{item.name} conforms to something new")

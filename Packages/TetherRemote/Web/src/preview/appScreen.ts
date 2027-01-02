@@ -19,12 +19,15 @@ export type AppInput =
   | { action: 'keys'; sequence: string[] }
   | { action: 'settings' } & Preferences
   /** Shows one of the app's previews in its place, or the app again if the identifier is empty. */
-  | { action: 'preview'; id: string };
+  | { action: 'preview' } & ChosenPreview;
 
 export type AppRequest = AppInput | { action: 'screenshot' | 'elements' | 'previews' };
 
 /** A `#Preview` or `PreviewProvider` in the app's source (swiftui/hot/HotPreviews.swift). */
 export interface AppPreview { id: string; name?: string; file: string; line: number; isLandscape: boolean }
+
+/** An edit can rename a preview, so that only its `line` tells which one it is when the app opens again. */
+export interface ChosenPreview { id: string; line?: number }
 
 /** What an app answers to `previews`. */
 export interface AppPreviews { shown?: string; previews: AppPreview[]; languages: string[] }
@@ -70,7 +73,7 @@ export type PageMessage =
   /** The whole app for a frame that waits for it, or the edits that a running app does not have. */
   | { type: 'tether:load'; parts: AppPart[] }
   /** What to open instead of the app, for a frame that waits for its parts. */
-  | { type: 'tether:preview'; id: string }
+  | { type: 'tether:preview'; preview: ChosenPreview }
   | { type: 'tether:screen'; command: AppCommand }
   /** One of the page's animation frames, in milliseconds since 1970. */
   | { type: 'tether:frame'; time: number };
@@ -88,7 +91,7 @@ declare global {
     /** Lists the visible elements of the app's page (accessibility.js). */
     readElements(root: Element): unknown;
     /** Shows a preview, and lists them as JSON. There while an app's source is followed (hot/hot.js). */
-    tetherShow?(preview: string): Promise<void>;
+    tetherShow?(preview: ChosenPreview): Promise<void>;
     tetherPreviews?(): Promise<string>;
     /** Read by SwiftUIWeb as it starts. */
     __swiftuiwebGLConfig?: { mode: 'blit' };

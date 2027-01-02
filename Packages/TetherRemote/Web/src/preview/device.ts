@@ -11,7 +11,8 @@ import { previewEvent, type LogLevel } from './diagnostics.ts';
 import { persist, source } from './live.ts';
 import { display, nativeFrame, pictureDensity, picturesInPage, Screen, type Frame } from './screen.ts';
 import type { Simulator } from './simulators.ts';
-import type { AppInput, Preferences } from './appScreen.ts';
+import type { AppInput, AppPreview, Preferences } from './appScreen.ts';
+import { deviceChanged } from './changes.ts';
 
 type Deliver = (event: object) => void;
 let shells: ReturnType<typeof loadDuoShells> | undefined;
@@ -105,6 +106,7 @@ export class PreviewDevice {
     persist();
     void this.input({ action: 'settings', ...this.preferences });
     this.wake();
+    deviceChanged();
   }
 
   stop(shutdown: boolean) {
@@ -128,8 +130,10 @@ export class PreviewDevice {
     }
   }
 
-  /** Shows one of the app's previews, or the app again if `id` is empty. */
-  async show(id: string, name: string, isLandscape = false) {
+  /** Shows one of the app's previews, or the app again. Returns its name. */
+  async show(preview?: AppPreview) {
+    const { id, line, isLandscape } = preview ?? { id: '', line: 0, isLandscape: false };
+    const name = preview ? preview.name ?? preview.file + ':' + line : source.name;
     if (!this.screen) this.launch();
     this.snapshot = undefined;
     const turned = this.orientation.startsWith('landscape');
@@ -139,12 +143,14 @@ export class PreviewDevice {
     }
     this.preview = id;
     try {
-      await this.screen!.request(this.display.size, { action: 'preview', id });
+      await this.screen!.request(this.display.size, { action: 'preview', id, line });
       this.log('Opened ' + name + '.');
+      return name;
     } catch {
       throw new Error(name + ' stopped as it opened.');
     } finally {
       this.wake();
+      deviceChanged();
     }
   }
 

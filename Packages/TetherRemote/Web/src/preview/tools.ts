@@ -26,7 +26,7 @@ export async function capturePreview(device: PreviewDevice, args: Record<string,
   const { width, height } = device.display.size;
   const turned = preview.isLandscape && !device.duo && width < height;
   try {
-    const data = await pictureOf(preview.id, turned ? { width: height, height: width } : { width, height }, device.preferences);
+    const data = await pictureOf(preview, turned ? { width: height, height: width } : { width, height }, device.preferences);
     return { mimeType: 'image/png', data };
   } catch {
     throw new Error('This preview stopped. Open it to see why.');
@@ -127,14 +127,8 @@ export async function call(tool: string, args: Record<string, unknown>, device: 
     }
     case 'list_previews': return JSON.stringify(await previewsOf(device));
     case 'open_preview': {
-      if (!args.id) {
-        await device.show('', source.name);
-        return 'Opened ' + source.name + '.';
-      }
-      const preview = await findPreview(device, args.id);
-      const name = preview.name ?? preview.file + ':' + preview.line;
-      await device.show(preview.id, name, preview.isLandscape);
-      return 'Opened the preview ' + name + '.';
+      if (!args.id) return 'Opened ' + await device.show() + '.';
+      return 'Opened the preview ' + await device.show(await findPreview(device, args.id)) + '.';
     }
     case 'list_apps':
       return JSON.stringify({ apps: sim.installed && (!args.running_only || device.screen) ? [{

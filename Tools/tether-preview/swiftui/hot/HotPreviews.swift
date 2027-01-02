@@ -48,10 +48,11 @@ final class _HotPreviews {
         return found
     }
 
-    func select(_ id: String) {
-        let found = all.first { $0.id == id }
-        // The app's own code may not be there yet.
-        selected = id.isEmpty ? nil : (id, found?.file ?? String(id.prefix { $0 != "/" }), found?.line ?? 0)
+    /// `line` is where it was when it was chosen, for an app that opens again after an edit has renamed it.
+    func select(_ id: String, line: Int) {
+        // The app's own code may not be there yet. An identifier begins with the file's name.
+        let found = all.first { $0.id == id }, file = id.components(separatedBy: ".swift")[0] + ".swift"
+        selected = id.isEmpty ? nil : (id, found?.file ?? file, found?.line ?? line)
     }
 
     func add(_ preview: Preview, isApp: Bool) {
@@ -147,12 +148,12 @@ public func _tetherPreviewsFind(_ start: UInt, _ stop: UInt, _ isApp: Bool) {
     }
 }
 
-/// Selects the preview with this identifier, or the app if it is empty.
+/// Selects the preview with this identifier, which was at `line`, or the app if it is empty.
 @_expose(wasm, "tether_previews_select")
 @_cdecl("tether_previews_select")
-public func _tetherPreviewsSelect(_ id: UnsafePointer<CChar>) {
+public func _tetherPreviewsSelect(_ id: UnsafePointer<CChar>, _ line: Int) {
     let id = String(cString: id)
-    MainActor.assumeIsolated { _HotPreviews.shared.select(id) }
+    MainActor.assumeIsolated { _HotPreviews.shared.select(id, line: line) }
 }
 
 /// Opens the selected preview as if it were the app, whose own start does not run.

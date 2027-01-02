@@ -1,7 +1,7 @@
 // The app's previews: which ones there are, and pictures of them. The pictures come from a screen of
 // their own that nobody sees, so that the app on the device stays as it is.
 import type { Size } from '../types.ts';
-import type { AppPreviews, Preferences } from './appScreen.ts';
+import type { AppPreviews, ChosenPreview, Preferences } from './appScreen.ts';
 import type { PreviewDevice } from './device.ts';
 import { source } from './live.ts';
 import { ScreenNetwork } from './network.ts';
@@ -61,10 +61,10 @@ export async function previewsOf(device: PreviewDevice): Promise<AppPreviews> {
   });
 }
 
-export function pictureOf(id: string, size: Size, preferences: Preferences): Promise<Uint8Array<ArrayBuffer>> {
+export function pictureOf({ id, line }: ChosenPreview, size: Size, preferences: Preferences): Promise<Uint8Array<ArrayBuffer>> {
   return onOwnScreen(async from => {
     await from.request(size, { action: 'settings', ...preferences });
-    await from.request(size, { action: 'preview', id });
+    await from.request(size, { action: 'preview', id, line });
     await pause(SETTLE_MS);
     const image = await from.request(size, { action: 'screenshot' });
     return new Uint8Array(await image.arrayBuffer());
