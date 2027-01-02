@@ -558,7 +558,7 @@ private final class MultiTouchSession: DeviceSession, @unchecked Sendable {
             try await session.autoReplacementTarget("東京")
         }
         await #expect(throws: DeviceError.unsupported("replacing text in an app")) {
-            try await session.replaceTextInApp("ABC", processID: 1)
+            try await session.replaceTextInApp("ABC", target: ReplacementTarget(processID: 1, focus: "field"))
         }
     }
 

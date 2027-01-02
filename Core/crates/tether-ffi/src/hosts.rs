@@ -16,7 +16,9 @@ use async_trait::async_trait;
 use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use tether_core::app_files::{AppContainer, AppFileEntry};
 use tether_core::camera::{CameraFeedReport, CameraSource, MacCamera};
-use tether_core::device::{DeviceBackend, DeviceSession, RunningDevice, TapDecision, TypingRoute};
+use tether_core::device::{
+    DeviceBackend, DeviceSession, ReplacementTarget, RunningDevice, TapDecision, TypingRoute,
+};
 use tether_core::host::{
     self, ActivityOutcome, AgentActivity, AgentClient, ApprovalDecision, ApprovalProvider,
     ApprovalRequest, HandoffOutcome, HandoffProvider, HandoffReason, HandoffRequest, Passcode,
@@ -339,6 +341,13 @@ impl From<FfiSimulatorCatalog> for SimulatorCatalog {
     }
 }
 
+/// The focus value belongs to the app and is passed back only for the checked edit.
+#[derive(uniffi::Record)]
+pub struct FfiReplacementTarget {
+    pub process_id: i32,
+    pub focus: String,
+}
+
 /// One open device session: `TetherCore.DeviceSession`. Gestures the core composes from
 /// touches (double tap, pinch, strokes, drags) go through `send_touch` and `send_touches`;
 /// the rest use the session's own implementation.
@@ -386,11 +395,14 @@ pub trait FfiSessionHost: Send + Sync {
 
     async fn send_key(&self, key: u16, phase: FfiKeyPhase) -> Result<(), FfiDeviceError>;
     async fn press(&self, keystroke: FfiKeystroke) -> Result<(), FfiDeviceError>;
-    async fn check_auto_replacement(&self, text: String) -> Result<Option<i32>, FfiDeviceError>;
+    async fn check_auto_replacement(
+        &self,
+        text: String,
+    ) -> Result<Option<FfiReplacementTarget>, FfiDeviceError>;
     async fn replace_text_in_app(
         &self,
         text: String,
-        process_id: i32,
+        target: FfiReplacementTarget,
     ) -> Result<(), FfiDeviceError>;
     async fn type_text(&self, text: String) -> Result<(), FfiDeviceError>;
     async fn type_text_routed(
@@ -986,19 +998,27 @@ impl DeviceSession for SessionAdapter {
         self.auto_replacement_target(text).await.map(|_| ())
     }
 
-    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<i32>> {
+    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<ReplacementTarget>> {
         if self.device().kind != DeviceKind::Simulator {
             return Ok(None);
         }
-        Ok(self.0.check_auto_replacement(text.to_owned()).await?)
-    }
-
-    async fn replace_text_in_app(&self, text: &str, process_id: i32) -> DeviceResult<()> {
-        let _span = trace::span("input_dispatch");
         Ok(self
             .0
-            .replace_text_in_app(text.to_owned(), process_id)
-            .await?)
+            .check_auto_replacement(text.to_owned())
+            .await?
+            .map(|target| ReplacementTarget {
+                process_id: target.process_id,
+                focus: target.focus,
+            }))
+    }
+
+    async fn replace_text_in_app(&self, text: &str, target: ReplacementTarget) -> DeviceResult<()> {
+        let _span = trace::span("input_dispatch");
+        let target = FfiReplacementTarget {
+            process_id: target.process_id,
+            focus: target.focus,
+        };
+        Ok(self.0.replace_text_in_app(text.to_owned(), target).await?)
     }
 
     async fn type_text(&self, text: &str) -> DeviceResult<()> {

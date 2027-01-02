@@ -60,8 +60,8 @@ for (const [code, message] of [
   ['typing-focus', 'Focus a field in an app enabled for direct typing on this Mac.'],
   ['typing-unsupported', 'Direct typing requires a native text field or text view.'],
   ['typing-unavailable', 'Launch the app through Tether and focus an editable field for direct typing.'],
-  ['typing-helper-unavailable', "Tether could not connect to the app's typing helper. Launch the app through Tether."],
-  ['typing-sandbox', "Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input."],
+  ['typing-helper-unavailable', "Tether could not connect to the app's typing helper. Launch the app through Tether. Check the field before trying again."],
+  ['typing-sandbox', 'Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input. Check the field before trying again.'],
   ['typing-unknown', 'Direct typing was not confirmed. Check the field before trying again.'],
 ]) {
   test(`private replay only describes ${code} for a failed type step with the exact reason`, async () => {
@@ -82,6 +82,20 @@ for (const [code, message] of [
     }
   });
 }
+
+test('typing without clear keeps the original recovery advice for helper and sandbox failures', async () => {
+  for (const [reason, message] of [
+    ['typing-helper-unavailable', "Tether could not connect to the app's typing helper. Launch the app through Tether."],
+    ['typing-sandbox', 'Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input.'],
+  ]) {
+    const trial = run([{ type: { secret: 'INPUT_1' } }], call => call.requestId === 1
+      ? reply(ready) : reply({ ...failed, evidence: {}, message: 'sensitive', reason }), 'sensitive');
+    assert.equal(await replayFlow(trial.options), 'failed');
+    assert.equal(trial.events.at(-1)?.result?.message, message);
+    assert.doesNotMatch(JSON.stringify(trial.events), /sensitive/);
+    assert.equal(trial.inputs.size, 0);
+  }
+});
 
 test('the exact export including launch is checked in full before any action and replayed in order', async () => {
   const steps = [press, { visible: { id: 'done' } }];

@@ -792,11 +792,11 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         }
     }
 
-    public func replaceTextInApp(_ text: String, processID: Int32) async throws {
+    public func replaceTextInApp(_ text: String, target: ReplacementTarget) async throws {
         guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
         try checkOpen()
         try await DirectTyping.replaceInApp(
-            text, processID: processID, policy: directTyping, sandboxed: capabilities.contains(.sandboxed)
+            text, processID: target.processID, policy: directTyping, sandboxed: capabilities.contains(.sandboxed)
         ) {
             // Preparing the guest can take time. Read the foreground process after it finishes.
             _ = await GuestPreparation.passwordAutoFill.prepare(guest)
@@ -805,7 +805,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         } replace: { bundleID, web in
             try checkOpen()
             return await SimulatorTextInput.insert(text, simulator: device.id.rawValue, bundleID: bundleID,
-                                                   processID: processID, web: web, replace: true)
+                                                   processID: target.processID, web: web, replace: true, focus: target.focus)
         }
     }
 

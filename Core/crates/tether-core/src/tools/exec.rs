@@ -19,7 +19,7 @@ use crate::accessibility::voiceover;
 use crate::ax_refs::{self, RefError, SnapshotFilter};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
 use crate::crash;
-use crate::device::{DeviceSession, TypingRoute, current_cancellation, pause};
+use crate::device::{DeviceSession, ReplacementTarget, TypingRoute, current_cancellation, pause};
 use crate::keyboard::{HardwareText, KeyboardLayout};
 use crate::model::*;
 use crate::ui::{self, ElementQuery, format};
@@ -2198,8 +2198,8 @@ impl Executor<'_> {
                         .before_typing(session, device_id, replace.then_some(&field.text))
                         .await?;
                 }
-                if let Some(pid) = target {
-                    session.replace_text_in_app(&field.text, pid).await?;
+                if let Some(target) = target {
+                    session.replace_text_in_app(&field.text, target).await?;
                     self.report
                         .sent_so_far(fill_receipt(index + 1, fields.len()));
                 } else {
@@ -2305,7 +2305,7 @@ impl Executor<'_> {
         session: &dyn DeviceSession,
         device_id: &str,
         replacement: Option<&str>,
-    ) -> Result<Option<i32>, ToolFailure> {
+    ) -> Result<Option<ReplacementTarget>, ToolFailure> {
         let ready = match replacement {
             Some(text) => session.auto_replacement_target(text).await,
             None => Ok(None),
@@ -3165,7 +3165,7 @@ async fn type_text(
     text: &str,
     hardware: Option<&HardwareText>,
     typing: TypingRoute,
-    replacement_target: Option<i32>,
+    replacement_target: Option<ReplacementTarget>,
     submit: bool,
     clear: bool,
     observed: &mut Option<UiElement>,
@@ -3174,6 +3174,7 @@ async fn type_text(
     let report = executor.report;
     let device = session.device().id;
     let sent = typed_receipt(clear, text);
+    let in_app = typing == TypingRoute::Direct || replacement_target.is_some();
     // A simulator refuses such text only when it comes to type it, after the field is cleared. A
     // keyboard layout has checked its text already and may enter more.
     if clear
@@ -3204,8 +3205,8 @@ async fn type_text(
                 }
             })
             .await?;
-    } else if let Some(pid) = replacement_target {
-        session.replace_text_in_app(text, pid).await?;
+    } else if let Some(target) = replacement_target {
+        session.replace_text_in_app(text, target).await?;
     } else if clear && typing == TypingRoute::Direct {
         // Only the app can say whether it accepts a direct edit. Never send Delete first.
         session
@@ -3274,7 +3275,6 @@ async fn type_text(
             "Sent the keystrokes for {shown}. This device cannot report which element has keyboard focus and the screen could not be read to check, so it is not confirmed that any field received the text."
         )
     };
-    let in_app = typing == TypingRoute::Direct || replacement_target.is_some();
     let sentence = if clear && in_app && !dropped {
         "Replaced the focused field.".to_owned()
     } else if clear && !text.is_empty() && !in_app {

@@ -39,7 +39,7 @@ struct DirectTyping {
                 : "Tether could not connect to the app's typing helper. Launch the app through Tether."
             throw DeviceError.operationFailed(advice)
         case .unavailable: throw DeviceError.operationFailed("Launch the app through Tether and focus an editable field for direct typing.")
-        case .unknown: throw DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")
+        case .ready, .unknown: throw DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")
         }
     }
 }
@@ -69,7 +69,7 @@ extension DirectTyping {
     static func checkReplacement(
         _ text: String, policy: DirectTyping?, sandboxed: Bool, clipboard: SimulatorClipboardAccess,
         foreground: () async throws -> AppInfo?
-    ) async throws -> Int32? {
+    ) async throws -> (app: AppInfo, pid: Int32, web: Bool)? {
         let keyboard = USKeyboardLayout.keystrokes(for: text) != nil
         guard let policy else {
             if !keyboard, let reason = clipboard.typingRefusal(of: text) {
@@ -83,7 +83,7 @@ extension DirectTyping {
         }
         if sandboxed { throw blocked }
         guard target.pid > 0 else { throw focus }
-        return target.pid
+        return target
     }
 
     /// Even another approved app must not receive a replacement intended for the first one.

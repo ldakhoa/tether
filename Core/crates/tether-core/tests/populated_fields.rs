@@ -8,7 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use common::Harness;
 use serde_json::json;
-use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession};
+use tether_core::device::{DeviceBackend, DeviceRegistry, DeviceSession, ReplacementTarget};
 use tether_core::keyboard::KeyboardLayout;
 use tether_core::model::{
     Capabilities, DeviceDescriptor, DeviceError, DeviceResult, HidKey, KeyPhase, Keystroke, Point,
@@ -19,9 +19,23 @@ use tether_core::testing::{FakeBackend, FakeEvent, FakeSession};
 struct Form {
     phone: Arc<FakeSession>,
     selected: AtomicBool,
+    attempts: AtomicUsize,
     app_edits: AtomicUsize,
     redirect: AtomicBool,
+    redirect_at_dispatch: AtomicBool,
     lose_reply: bool,
+}
+
+fn focused_field(tree: &UiElement) -> DeviceResult<usize> {
+    tree.children
+        .iter()
+        .position(|field| field.traits.iter().any(|t| t == "focused"))
+        .ok_or_else(|| DeviceError::OperationFailed("Nothing has keyboard focus.".into()))
+}
+
+fn move_focus(tree: &mut UiElement) {
+    tree.children[0].traits.clear();
+    tree.children[1].traits.push("focused".into());
 }
 
 #[async_trait]
@@ -59,30 +73,40 @@ impl DeviceSession for Form {
         self.phone.check_auto_replacement(text).await
     }
 
-    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<i32>> {
+    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<ReplacementTarget>> {
         self.check_auto_replacement(text).await?;
+        let mut tree = self.ui_tree().await?;
+        let target = if matches!(text, "é0" | "Đặng") {
+            Some(ReplacementTarget {
+                process_id: 42,
+                focus: format!("field-{}", focused_field(&tree)?),
+            })
+        } else {
+            None
+        };
         if self.redirect.swap(false, Ordering::Relaxed) {
-            let mut tree = self.ui_tree().await?;
-            tree.children[0].traits.clear();
-            tree.children[1].traits.push("focused".into());
+            move_focus(&mut tree);
             self.phone.set_ui_tree(tree);
         }
-        Ok(matches!(text, "é0" | "Đặng").then_some(42))
+        Ok(target)
     }
 
-    async fn replace_text_in_app(&self, text: &str, process_id: i32) -> DeviceResult<()> {
-        assert_eq!(process_id, 42);
+    async fn replace_text_in_app(&self, text: &str, target: ReplacementTarget) -> DeviceResult<()> {
+        self.attempts.fetch_add(1, Ordering::Relaxed);
+        let mut tree = self.ui_tree().await?;
+        if self.redirect_at_dispatch.swap(false, Ordering::Relaxed) {
+            move_focus(&mut tree);
+            self.phone.set_ui_tree(tree.clone());
+        }
+        let index = focused_field(&tree)?;
+        if target.process_id != 42 || target.focus != format!("field-{index}") {
+            return Err(DeviceError::OperationFailed("Field focus changed.".into()));
+        }
         self.app_edits.fetch_add(1, Ordering::Relaxed);
         if text == "é0" {
             return Err(DeviceError::OperationFailed("App refused the edit.".into()));
         }
-        let mut tree = self.ui_tree().await?;
-        let field = tree
-            .children
-            .iter_mut()
-            .find(|field| !field.traits.is_empty())
-            .unwrap();
-        field.value = Some(text.into());
+        tree.children[index].value = Some(text.into());
         self.phone.set_ui_tree(tree);
         Ok(())
     }
@@ -146,8 +170,10 @@ fn form(lose_reply: bool) -> (Harness, Arc<FakeSession>, Arc<Form>) {
     let form = Arc::new(Form {
         phone: phone.clone(),
         selected: AtomicBool::new(false),
+        attempts: AtomicUsize::new(0),
         app_edits: AtomicUsize::new(0),
         redirect: AtomicBool::new(false),
+        redirect_at_dispatch: AtomicBool::new(false),
         lose_reply,
     });
     let harness = Harness::with(vec![], |host| {
@@ -352,6 +378,33 @@ async fn a_focused_ref_only_avoids_the_tap_while_focus_is_unambiguous() {
         );
     }
     assert_eq!(app.app_edits.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_focus_change_in_the_same_app_refuses_the_edit_without_retry_or_submit() {
+    for (tool, args) in [
+        (
+            "type_text",
+            json!({"text":"Đặng","clear":true,"submit":true}),
+        ),
+        (
+            "fill",
+            json!({"fields":[{"label":"Name","text":"Đặng"}],"submit":true}),
+        ),
+    ] {
+        let (h, phone, app) = form(false);
+        h.text("tap", json!({"label":"Name"})).await;
+        let initial = phone.events().len();
+        app.redirect_at_dispatch.store(true, Ordering::Relaxed);
+        let error = h.call(tool, args).await.unwrap_err().to_string();
+        assert!(error.contains("Field focus changed."));
+        assert!(!error.contains("field-0"));
+        assert_eq!(app.attempts.load(Ordering::Relaxed), 1);
+        assert_eq!(app.app_edits.load(Ordering::Relaxed), 0);
+        assert_eq!(phone.events().len(), initial);
+        assert_eq!(values(&phone).await, ["old", "kept", "untouched"]);
+        assert_eq!(focused_field(&phone.ui_tree().await.unwrap()).unwrap(), 1);
+    }
 }
 
 #[tokio::test(start_paused = true)]

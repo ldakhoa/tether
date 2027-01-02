@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use crate::app_files::{AppContainer, AppFileEntry};
 use crate::camera::{CameraFeedReport, CameraSource};
-use crate::device::{DeviceSession, TapDecision, TypingRoute};
+use crate::device::{DeviceSession, ReplacementTarget, TapDecision, TypingRoute};
 use crate::locale::{DeviceLocale, LocaleChange};
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
@@ -199,12 +199,12 @@ impl DeviceSession for UprightSession {
         self.inner.check_auto_replacement(text).await
     }
 
-    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<i32>> {
+    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<ReplacementTarget>> {
         self.inner.auto_replacement_target(text).await
     }
 
-    async fn replace_text_in_app(&self, text: &str, process_id: i32) -> DeviceResult<()> {
-        self.inner.replace_text_in_app(text, process_id).await
+    async fn replace_text_in_app(&self, text: &str, target: ReplacementTarget) -> DeviceResult<()> {
+        self.inner.replace_text_in_app(text, target).await
     }
 
     async fn type_text(&self, text: &str) -> DeviceResult<()> {

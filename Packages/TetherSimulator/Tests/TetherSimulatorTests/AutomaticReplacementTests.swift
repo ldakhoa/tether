@@ -44,7 +44,7 @@ struct AutomaticReplacementTests {
         let web = AppInfo(bundleID: "dev.web", name: "Web", processID: 2)
         for (text, app, isWeb) in [("đổi", native, false), ("東京🙂", web, true), ("abcd", web, true)] {
             let target = try await DirectTyping.checkReplacement(text, policy: policy, sandboxed: false, clipboard: clipboard) { app }
-            let pid = try #require(target)
+            let pid = try #require(target?.pid)
             #expect(pid == app.processID)
             var calls = 0
             try await DirectTyping.replaceInApp(text, processID: pid, policy: policy, sandboxed: false) {
@@ -98,7 +98,7 @@ struct AutomaticReplacementTests {
         let policy = try #require(DirectTyping("dev.native", webApps: "dev.web"))
         let original = AppInfo(bundleID: "dev.native", name: "Native", processID: 1)
         let target = try await DirectTyping.checkReplacement("東京", policy: policy, sandboxed: false, clipboard: clipboard) { original }
-        let pid = try #require(target)
+        let pid = try #require(target?.pid)
         for app: AppInfo? in [
             AppInfo(bundleID: "dev.native", name: "Relaunched", processID: 2),
             AppInfo(bundleID: "dev.web", name: "Also allowed", processID: 3),

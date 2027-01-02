@@ -321,7 +321,9 @@ automatically. US keyboard input and explicit clipboard actions are unchanged.
 
 For direct typing with `clear`, the helper asks the app to replace the whole field in one
 edit. This includes replacements where `auto` or `fill` selects direct typing. Tether checks
-that the same app process is still in front. If a populated field already has keyboard focus,
+that the same app process is still in front. For automatic replacements the helper also
+checks that the original field still has focus, including inside a web page. If the helper
+predates that check, relaunch the app through Tether. If a populated field already has keyboard focus,
 `fill` checks the field again and skips the tap that would collapse the selection.
 A refusal does not trigger a separate Delete.
 In a web view the helper must be able to verify the full selection before replacing a

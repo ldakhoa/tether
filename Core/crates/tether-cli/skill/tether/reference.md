@@ -298,7 +298,8 @@ app IDs if missing. Approval is per install. Check for partial success before an
   With `direct` and `clear: true`, the app gets a single replacement. A refused edit sends no
   Delete or Return. The simulator sandbox does not support `direct`, even with the Mac's opt-in.
   Use `typing: keys` for US keyboard input. When `auto` or `fill` selects direct typing for a
-  replacement, the app also gets one edit. Keyboard and paste routes can still clear the field
+  replacement, the app checks that the same field has focus and gets one edit. If the helper
+  is out of date, relaunch the app through Tether. Keyboard and paste routes can still clear the field
   before typing fails. Check the field before retrying.
 - `fill`: `fields`* (each one of `label`, `identifier` or `ref`, `text`*, `clear`), `submit`. A
   `ref` field takes the same live checks as a tap by ref, and is refused the same way.

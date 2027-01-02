@@ -53,6 +53,7 @@ let webTypingFixture = #"""
                 field.oninput = () => {
                   if (field.value === 'accepted') report('webASCII');
                   if (field.value === '1234') report('webDigits');
+                  if (field.value === '4567') report('webAutomatic');
                   if (field.value === '5678') setTimeout(() => {
                     field.setSelectionRange(1, 3, 'backward');
                     report('webSelected');

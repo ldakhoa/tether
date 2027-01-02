@@ -242,14 +242,18 @@ final class SessionAdapter: FfiSessionHost {
         await observe(.key, action: "Key press", at: start)
     }
 
-    func checkAutoReplacement(text: String) async throws -> Int32? {
-        try await bridging { try await session.autoReplacementTarget(text) }
+    func checkAutoReplacement(text: String) async throws -> FfiReplacementTarget? {
+        let target = try await bridging { try await session.autoReplacementTarget(text) }
+        return target.map { FfiReplacementTarget(processId: $0.processID, focus: $0.focus) }
     }
 
-    func replaceTextInApp(text: String, processId: Int32) async throws {
+    func replaceTextInApp(text: String, target: FfiReplacementTarget) async throws {
         try await prepareScreen()
         let start = Date()
-        try await bridging { try await session.replaceTextInApp(text, processID: processId) }
+        try await bridging {
+            try Task.checkCancellation()
+            try await session.replaceTextInApp(text, target: ReplacementTarget(processID: target.processId, focus: target.focus))
+        }
         await observe(.key, action: "Replace text", at: start, end: Date())
     }
 

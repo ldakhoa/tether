@@ -9,6 +9,16 @@ static NSString *const TVPWebEdit =
      "if (!(field instanceof HTMLTextAreaElement) && !(field instanceof HTMLInputElement && "
      "['text', 'tel', 'search', 'url', 'email', 'password'].includes(field.type))) return 'unsupported';"
      "if (field.readOnly || field.matches(':disabled')) return 'refused';"
+     // WKWebView can keep the same UIKit responder while moving between HTML inputs.
+     // Keep the element in the isolated content world, without retaining a removed field.
+     "if (prepare) {"
+     "  globalThis.pendingReplacement = new WeakMap([[field, focus]]);"
+     "  return 'ready';"
+     "}"
+     "if (focus) {"
+     "  if (globalThis.pendingReplacement?.get(field) !== focus) return 'unavailable';"
+     "  globalThis.pendingReplacement.delete(field);"
+     "}"
      "const before = field.value, first = field.selectionStart, last = field.selectionEnd;"
      "const start = replace ? 0 : first, end = replace ? before.length : last;"
      "if (replace && before.length && first === null) return 'unsupported';"
@@ -49,7 +59,8 @@ static NSString *const TVPWebEdit =
      "if (before.charCodeAt(index) !== after.charCodeAt(index + length - before.length)) return 'unknown';"
      "return 'changed';";
 
-BOOL TVPInsertWebText(UIView *responder, NSString *text, BOOL replace, void (^finish)(NSString *status)) {
+BOOL TVPInsertWebText(UIView *responder, NSString *text, BOOL replace, NSString *focus,
+                      BOOL prepare, void (^finish)(NSString *status)) {
     UIView *view = responder;
     while (view && ![view isKindOfClass:WKWebView.class]) view = view.superview;
     if (!view) return NO;
@@ -60,12 +71,13 @@ BOOL TVPInsertWebText(UIView *responder, NSString *text, BOOL replace, void (^fi
         return YES;
     }
     NSDictionary *arguments = @{@"text": text, @"replace": @(replace), @"address": web.URL.absoluteString,
+                                @"focus": focus ?: @"", @"prepare": @(prepare),
                                 @"deadline": @(NSDate.date.timeIntervalSince1970 * 1000 + 1000)};
     [web callAsyncJavaScript:TVPWebEdit arguments:arguments inFrame:nil
               inContentWorld:[WKContentWorld worldWithName:@"dev.tether.typing"]
            completionHandler:^(id result, NSError *error) {
         if (error || ![result isKindOfClass:NSString.class] ||
-            ![@[@"changed", @"identical", @"unchanged", @"unavailable", @"refused", @"unsupported"] containsObject:result]) {
+            ![@[@"changed", @"identical", @"unchanged", @"unavailable", @"refused", @"unsupported", @"ready"] containsObject:result]) {
             finish(@"unknown");
             return;
         }
