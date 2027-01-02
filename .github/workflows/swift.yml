@@ -41,6 +41,7 @@ jobs:
       - run: python3 -B Scripts/ci/test_bindings.py
       - run: python3 -B Scripts/ci/test_source_times.py
       - run: python3 -B Scripts/ci/test_native_rust.py
+      - run: python3 -B Scripts/ci/test_affected_tests.py
       - run: python3 -B Scripts/ci/test_retry_mac.py
       - run: python3 -B Scripts/ci/test_alert_main.py
       - run: python3 -B Scripts/ci/test_nightly.py
@@ -109,9 +110,34 @@ jobs:
         id: tuist
         if: ${{ !cancelled() && matrix.app && steps.products.outcome == 'success' }}
 
+      # What Xcode compiled, which it reuses for the same inputs. Main saves the first build of each
+      # day, and builds that one from nothing so that the cache does not grow. Other runs start from
+      # the newest one.
+      - name: Name the compile cache
+        id: compiled
+        if: ${{ !cancelled() && matrix.app && steps.tuist.outcome == 'success' }}
+        env:
+          BUILD: ${{ steps.build.outputs.key }}
+        run: |
+          echo "prefix=xcode-v1-$BUILD-" >> "$GITHUB_OUTPUT"
+          echo "key=xcode-v1-$BUILD-$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: ${{ !cancelled() && steps.compiled.outcome == 'success' && github.ref == 'refs/heads/main' }}
+        with:
+          path: ${{ runner.temp }}/xcode-cache
+          key: ${{ steps.compiled.outputs.key }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: ${{ !cancelled() && steps.compiled.outcome == 'success' && github.ref != 'refs/heads/main' }}
+        with:
+          path: ${{ runner.temp }}/xcode-cache
+          key: ${{ steps.compiled.outputs.key }}
+          restore-keys: ${{ steps.compiled.outputs.prefix }}
+
       - name: Test the Mac app
         if: ${{ !cancelled() && matrix.app && steps.tuist.outcome == 'success' }}
         timeout-minutes: 60
+        env:
+          TETHER_CI_COMPILE_CACHE: ${{ runner.temp }}/xcode-cache
         run: make test-app
 
       # The Debug host does not depend on the Release bindings or Swift tests.

@@ -73,6 +73,19 @@ rust() {
     (cd Core && "$@")
 }
 
+# A pull request compiles every test and runs the ones its changes can reach. Anywhere else, and
+# when that cannot be told, all of them run.
+rust_tests() {
+    if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
+        local plan; plan="$(mktemp)"
+        if python3 Scripts/ci/affected_tests.py plan > "$plan"; then
+            export TETHER_TEST_PLAN="$plan"
+            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="python3 $PWD/Scripts/ci/affected_tests.py run"
+        fi
+    fi
+    rust ${heavy[@]+"${heavy[@]}"} cargo test --locked -j "$jobs" --workspace
+}
+
 middleware() {
     need node "install Node.js 20.19 or later" || return 1
     (cd Tools/tether-middleware && node --test)
@@ -82,8 +95,7 @@ run "Nothing private in the tracked files" nothing_private
 run "Rust formatting (cargo fmt)" rust cargo fmt --all --check
 run "Rust lints (cargo clippy)" rust ${heavy[@]+"${heavy[@]}"} \
     cargo clippy --locked -j "$jobs" --workspace --all-targets -- -D warnings
-run "Rust tests (cargo test)" rust ${heavy[@]+"${heavy[@]}"} \
-    cargo test --locked -j "$jobs" --workspace
+run "Rust tests (cargo test)" rust_tests
 run "Development server middleware tests" middleware
 
 echo

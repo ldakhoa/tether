@@ -200,7 +200,8 @@ pub struct Planned {
 pub(crate) const SUPERVISOR_VARIABLE: &str = "TETHER_SUPERVISOR_PID";
 
 /// Locates `tether-daemon`: `TETHER_DAEMON`, sibling next to `executable`, `PATH`, or a local
-/// checkout's `build/standalone/bin` / `Packages/TetherDaemon/.build/{release,debug}`.
+/// checkout's `build/standalone/bin` / `Packages/TetherDaemon/.build/release` /
+/// `.build/packages/debug` (`make test-packages`) / `Packages/TetherDaemon/.build/debug`.
 pub fn find_daemon(
     executable: &Path,
     environment: impl Fn(&str) -> Option<String>,
@@ -218,6 +219,7 @@ pub fn find_daemon(
                 root.join("build/standalone/bin").join(DAEMON_NAME),
                 root.join("Packages/TetherDaemon/.build/release")
                     .join(DAEMON_NAME),
+                root.join(".build/packages/debug").join(DAEMON_NAME),
                 root.join("Packages/TetherDaemon/.build/debug")
                     .join(DAEMON_NAME),
             ]

@@ -32,9 +32,9 @@ env:
   CARGO_TERM_COLOR: always
 
 # What both Fleet jobs do on a pull request: compile and lint without the rest of the workspace. The
-# same pull request runs these crates' tests in Scripts/check.sh on Linux, so running them here
-# too would only do the work twice. After the merge that script runs on a Mac, and the Fleet jobs
-# run the tests.
+# same pull request runs the tests of these crates that it can reach in Scripts/check.sh on Linux, so
+# running them here too would only do the work twice. After the merge that script runs on a Mac, and
+# the Fleet jobs run the tests.
 jobs:
   plan:
     name: Select the Linux checks
@@ -48,7 +48,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       # A pull request is checked out as a merge, whose first parent is the branch it goes to.
-      # The tests that read docs/ or fixtures outside Core run in Scripts/check.sh, whatever changed.
+      # The tests that read docs/ or fixtures outside Core run in Scripts/check.sh.
       - name: Look for changes that reach the Fleet programs
         id: plan
         run: |
@@ -135,6 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 2 # what a pull request changed
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -149,10 +150,10 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
 
-      # A pull request's own cache would serve no other branch, and a few of them fill the
-      # repository's allowance. Pull requests read the one that linux-cache saves on main.
+      # A branch's own cache would serve no other branch, and a few of them fill the repository's
+      # allowance. Only main saves one. Pull requests read the one that linux-cache saves.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: github.event_name == 'pull_request'
+        if: github.ref != 'refs/heads/main'
         with:
           path: |
             ~/.cargo/registry/index
@@ -164,7 +165,7 @@ jobs:
             core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main'
         with:
           path: |
             ~/.cargo/registry/index
