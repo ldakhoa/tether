@@ -22,11 +22,11 @@ class Stop(Exception):
         self.code = code
 
 
-def invoke(args, timeout, *, git=False):
+def invoke(args, timeout, *, offline=False):
     env = os.environ.copy()
-    # No ambient device, publication token or recording. Git needs no Fleet access.
+    # Local checks and Git need no Fleet access. Only use the device token on the runner.
     for key in list(env):
-        if (git and key.startswith("TETHER_")) or key in (
+        if (offline and key.startswith("TETHER_")) or key in (
             "TETHER_FLEET_DEVICE", "TETHER_HUB_RUN_TOKEN", "TETHER_HUB_RUN_TOKEN_FILE",
         ):
             del env[key]
@@ -40,7 +40,7 @@ def invoke(args, timeout, *, git=False):
 
 
 def git(*args):
-    reply = invoke(["git", *args], 20, git=True)
+    reply = invoke(["git", *args], 20, offline=True)
     if reply.returncode:
         raise Stop("Use a Git checkout with a committed HEAD and a tracked flow.")
     return reply.stdout
@@ -56,8 +56,8 @@ def clean(expected=None):
     return head.decode()
 
 
-def fleet(*args, timeout=60):
-    reply = invoke(["tether-fleet", *args, "--json"], timeout)
+def fleet(*args, timeout=60, offline=False):
+    reply = invoke(["tether-fleet", *args, "--json"], timeout, offline=offline)
     if reply.returncode and args[:2] == ("flow", "check"):
         raise Stop("Invalid flow. Run tether-fleet flow check on the original YAML for diagnostics.")
     try:
@@ -95,7 +95,7 @@ def run_action(name, action, *args, timeout=240):
 def check_build(options, proof):
     proof["stage"] = "build"
     revision = proof["commit"]
-    request = options.resume or secrets.token_hex(16)
+    request = options.resume or proof.get("requestId") or secrets.token_hex(16)
     proof["requestId"] = request
     # A hard stop can prevent the final receipt. Emit this before submitting,
     # so a caller with only the log can still check the same request.
@@ -309,14 +309,60 @@ def run_flow(options, proof, flow):
         raise Stop(proof["cleanupError"])
 
 
+def handoff(options, proof, assertions):
+    """Compare data only. All build settings and permissions come from the runner."""
+    def unique(fields):
+        obj = dict(fields)
+        if len(obj) != len(fields):
+            raise ValueError
+        return obj
+
+    expected = dict(action="check", project=options.project.split("@")[0],
+                    commit=proof["commit"], flowSha256=proof["flowSha256"],
+                    bundle=options.bundle_id, model=options.model, os=options.os_version,
+                    assertions=assertions)
+    if options.prepare:
+        proposal = dict(expected, id=secrets.token_hex(16))
+        if len(json.dumps(proposal)) >= 4096:
+            raise Stop("The handoff exceeds 4 KiB. Check the bundle ID, model and OS.")
+        return proposal
+    try:
+        path = Path(options.handoff)
+        if not path.is_file():
+            raise ValueError
+        with path.open("rb") as file:
+            data = file.read(4097)
+        if len(data) > 4096:
+            raise ValueError
+        ticket = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+    except (OSError, ValueError, RecursionError):
+        raise Stop("Use the JSON file from --prepare, at most 4 KiB.")
+    request = ticket.get("id") if isinstance(ticket, dict) else None
+    if (not isinstance(request, str) or not re.fullmatch("[a-f0-9]{32}", request)
+            or options.resume and request != options.resume
+            or type(ticket.get("assertions")) is not int or ticket != dict(expected, id=request)):
+        raise Stop("The handoff does not match the reviewed revision, flow or target. No request sent.")
+    proof["requestId"] = request
+
+
 def check(options, proof):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,47}@[A-Za-z0-9_-]{22}", options.project):
+    name = r"[A-Za-z0-9][A-Za-z0-9._-]{0,47}"
+    if options.prepare:
+        if not re.fullmatch(name, options.project):
+            raise Stop("Give the short project name to --prepare, without the writer ID.")
+        if (options.handoff is not None or options.resume is not None or options.queue
+                or options.create or options.watch_private or options.retention):
+            raise Stop("Use --prepare alone with the project name, flow, bundle, model and OS.")
+    elif not re.fullmatch(name + r"@[A-Za-z0-9_-]{22}", options.project):
         raise Stop("Use the project address printed by the Mac.")
-    if options.resume and not re.fullmatch("[a-f0-9]{32}", options.resume):
+    if ((options.prepare or options.handoff is not None)
+            and (not (options.model or "").strip() or not options.os_version)):
+        raise Stop("Give --model and --os-version for a handoff.")
+    if options.resume is not None and not re.fullmatch("[a-f0-9]{32}", options.resume):
         raise Stop("Use the original request ID with --resume.")
     if not 1 <= options.wait <= 2400:
         raise Stop("Choose a build wait from 1 to 2400 seconds.")
-    if (not options.any_pool and not options.pool.strip()) or not options.bundle_id.strip() or options.model == "":
+    if (options.pool is not None and not options.pool.strip()) or not options.bundle_id.strip() or options.model == "":
         raise Stop("Use a non-empty pool, bundle ID and requested model.")
     if options.os_version is not None:
         version(options.os_version)
@@ -335,7 +381,7 @@ def check(options, proof):
     with tempfile.TemporaryDirectory(prefix="tether-cloud-") as temp:
         snapshot = Path(temp) / "check.yaml"
         snapshot.write_bytes(source)
-        validation = fleet("flow", "check", str(snapshot))
+        validation = fleet("flow", "check", str(snapshot), offline=options.prepare or options.handoff is not None)
         checked = validation.get("flows", [])
         if (validation.get("exit_code") != 0 or len(checked) != 1
                 or checked[0].get("status") != "checked"):
@@ -345,6 +391,11 @@ def check(options, proof):
             raise Stop("Update tether-fleet to a version that reports assertions in flow check.")
         if assertions < 1:
             raise Stop("Add a UI assertion for the change with visible, absent, field_value or expect.")
+        if options.prepare or options.handoff is not None:
+            clean(revision)
+            proposal = handoff(options, proof, assertions)
+            if options.prepare:
+                return proposal
         if not options.resume:
             access = fleet("builder", "check", options.project, "--commit", revision)
             state = access.get("availability")
@@ -367,12 +418,14 @@ def check(options, proof):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("project", help="project address printed by the Mac")
+    parser.add_argument("project", help="project address printed by the Mac, or its short name for --prepare")
     parser.add_argument("flow", help="reviewed, committed YAML with assertions for the change")
     parser.add_argument("--bundle-id", required=True, help="approved simulator app ID")
     pool = parser.add_mutually_exclusive_group(required=True)
     pool.add_argument("--pool", help="named group of Macs in device-pools.json")
     pool.add_argument("--any-pool", action="store_true", help="allow any eligible Mac this token can use")
+    pool.add_argument("--prepare", action="store_true", help="print a request without contacting a hub")
+    parser.add_argument("--handoff", metavar="FILE", help="match a prepared request against this checkout and target")
     parser.add_argument("--model")
     parser.add_argument("--os-version")
     parser.add_argument("--create", action="store_true", help="allow creating a disposable simulator")
@@ -392,7 +445,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGHUP, interrupt)
     try:
-        check(options, proof)
+        proposal = check(options, proof)
     except (Stop, OSError, ValueError, KeyError, TypeError, AttributeError, KeyboardInterrupt) as error:
         proof["status"] = "stopped"
         proof["message"] = str(error) if isinstance(error, Stop) else "Interrupted or invalid reply. Inspect the original request."
@@ -401,7 +454,15 @@ def main():
                                  "tether-fleet builder cancel " + proof["requestId"])
         print(json.dumps(proof), file=sys.stderr)
         return error.code if isinstance(error, Stop) else 2
+    if options.prepare:
+        print(json.dumps(proposal))
+        return 0
     proof.update(stage="done", status="passed")
+    if options.handoff is not None:
+        # Keep private host, session, hold and booking information on this runner.
+        proof = {key: proof[key] for key in ("status", "requestId", "commit", "flowSha256",
+                 "bundle", "build", "sha256", "os", "steps", "assertions", "cleanup")}
+        proof.update(model=options.model, project=options.project.split("@")[0])
     print(json.dumps(proof))
     return 0
 

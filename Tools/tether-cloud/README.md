@@ -12,4 +12,4 @@ Start with [the setup guide](../../docs/fleet-cloud-ios.md). Use your agent’s 
 - For an Agent Skills client, run `tether-fleet instructions cloud --export-skill "$HOME/.agents/skills"` with the correct skills directory. This creates a new folder without overwriting an existing one. You can also copy [the entire skill folder](skills/tether-cloud). For a file upload, zip that folder with `tether-cloud/SKILL.md` inside. The optional script needs Python 3.9+, Git and `tether-fleet` on the agent’s PATH.
 - For a client with instructions only, point it at [SKILL.md](skills/tether-cloud/SKILL.md) and its two references. The same text travels with `tether-fleet instructions cloud` and the MCP tool `get_testing_guide` with topic `cloud`.
 
-An agent that can only read a repository can inspect a trusted CI result or prepare a handoff. It cannot reach the Mac from instructions alone.
+A shell without private network access can [prepare a handoff](../../docs/fleet-cloud-ios.md#hand-off-a-check) for a trusted runner. An agent that can only read a repository can inspect a trusted CI result.

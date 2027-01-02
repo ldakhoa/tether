@@ -35,7 +35,10 @@ from pathlib import Path
 
 args = sys.argv[1:]
 assert args.pop() == "--json"
-assert os.getenv("TETHER_HUB_API_TOKEN") == "fake-device-token"
+if os.environ["CASE"] in ("prepare", "handoff") and args[:2] == ["flow", "check"]:
+    assert not any(k.startswith("TETHER_") for k in os.environ)
+else:
+    assert os.getenv("TETHER_HUB_API_TOKEN") == "fake-device-token"
 for var in ["TETHER_FLEET_DEVICE", "TETHER_HUB_RUN_TOKEN", "TETHER_HUB_RUN_TOKEN_FILE"]:
     assert var not in os.environ
 scenario = os.environ["CASE"]
@@ -190,7 +193,12 @@ for line in child.stderr:
         os.write(master, sys.stdin.buffer.readline())
 sys.exit(child.wait())
 `] : []
-        const selection = scenario === 'unnamed' ? [...args.slice(0, 2), '--any-pool', ...args.slice(4)] : args
+        let selection = scenario === 'unnamed' ? [...args.slice(0, 2), '--any-pool', ...args.slice(4)] : args
+        if (scenario === 'prepare') selection = ['notes', 'smoke.yaml', '--prepare', ...args.slice(4, 6), ...args.slice(7)]
+        if (scenario === 'handoff') {
+            file('request.json', input)
+            selection = [...selection, '--handoff', 'request.json']
+        }
         const result = spawnSync('python3', [...runner, script, ...selection, ...extra], {
             cwd: dir, encoding: 'utf8', timeout: 20000, input,
             env: {
@@ -204,7 +212,8 @@ sys.exit(child.wait())
         assert.equal(readdirSync(dir).some(name => name.startsWith('tether-cloud-')), false)
         const output = (result.status ? result.stderr : result.stdout).trim().split('\n').at(-1)
         const proof = JSON.parse(output)
-        assert.equal(proof.status, result.status ? 'stopped' : 'passed')
+        if (scenario === 'prepare' && result.status === 0) assert.equal(proof.action, 'check')
+        else assert.equal(proof.status, result.status ? 'stopped' : 'passed')
         const calls = readFileSync(join(dir, 'calls'), 'utf8')
         assert.doesNotMatch(calls, /unexpected|--share-live|--live-grid|--physical|ambient/)
         return { proof, calls, code: result.status, stderr: result.stderr }
@@ -212,6 +221,46 @@ sys.exit(child.wait())
         rmSync(dir, { recursive: true, force: true })
     }
 }
+
+test('an offline agent can hand off one committed flow without credentials or a device', () => {
+    const { proof: ticket, calls, code } = check('prepare')
+    assert.equal(code, 0)
+    assert.match(calls, /^flow check [^\n]+\n$/)
+    assert.match(ticket.id, /^[a-f0-9]{32}$/)
+    assert.match(ticket.flowSha256, /^[a-f0-9]{64}$/)
+    assert.deepEqual(ticket, { action: 'check', id: ticket.id, project: 'notes', commit,
+        flowSha256: ticket.flowSha256, bundle: 'org.example.notes', assertions: 1,
+        model: 'apple/iphone-17', os: '26.0' })
+    const run = check('handoff', [], JSON.stringify(ticket))
+    assert.equal(run.code, 0)
+    assert.ok(run.calls.includes('--id ' + ticket.id))
+    assert.equal(run.proof.requestId, ticket.id)
+    assert.equal(run.proof.flowSha256, ticket.flowSha256)
+    assert.equal(run.proof.project, 'notes')
+    assert.equal(run.proof.cleanup, 'deleted')
+    for (const key of ['bookingId', 'hold', 'device', 'flow', 'watchUrl']) assert.ok(!(key in run.proof))
+    const resume = check('handoff', ['--resume', ticket.id], JSON.stringify(ticket))
+    assert.equal(resume.code, 0)
+    assert.doesNotMatch(resume.calls, /builder request/)
+})
+
+test('the runner rejects changed handoffs and unexpected fields before contacting Fleet', () => {
+    const { proof: ticket } = check('prepare')
+    for (const key of [...Object.keys(ticket), 'command', 'pool']) {
+        const changed = { ...ticket, [key]: key === 'assertions' ? true : 'different' }
+        const result = check('handoff', [], JSON.stringify(changed))
+        assert.equal(result.code, 2, key)
+        assert.match(result.calls, /^flow check [^\n]+\n$/, key)
+    }
+    for (const data of ['[]', '{', 'x'.repeat(4097), '{"action":"check",' + JSON.stringify(ticket).slice(1)]) {
+        const result = check('handoff', [], data)
+        assert.equal(result.code, 2)
+        assert.match(result.calls, /^flow check [^\n]+\n$/)
+    }
+    const conflict = check('handoff', ['--resume', id], JSON.stringify({ ...ticket, id: 'e'.repeat(32) }))
+    assert.equal(conflict.code, 2)
+    assert.match(conflict.calls, /^flow check [^\n]+\n$/)
+})
 
 test('one pinned request, then one bound simulator and an asserted flow', () => {
     const { code, proof, calls } = check('ok')

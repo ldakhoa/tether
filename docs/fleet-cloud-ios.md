@@ -19,6 +19,7 @@ Replace the device, action and expected result with yours. An agent can run the 
 | A terminal on a Mac you trust | [A connected Mac](#a-connected-mac) for one project command or an Xcode build |
 | A Linux or macOS shell, or a stdio MCP server beside the agent | [A private Fleet project](#a-private-fleet-project) for a Mac that polls for approved work |
 | HTTPS from your own integration | [Build request API](fleet-api.md#build-requests) for the same queue. Use a Fleet client for device control. |
+| A shell that cannot reach the private hub | [Hand off a check](#hand-off-a-check) to a trusted runner with access. No network changes are required. |
 | Only repository and CI results | Check a trusted job for this exact revision. Use its simulator artifact when available. Report any native work that still needs a runner. |
 
 ### Give the agent the skill
@@ -136,6 +137,30 @@ The helper verifies the commit, project, bundle and archive digest format before
 - **Watch with me.** Add `--watch-private` from an interactive terminal. Open the [view-only link](fleet-device-control.md#watch-a-fleet-agent) while signed in as the device token's owner, then enter `ready` within 90 seconds. The screen is unredacted. The link ends when the hold ends. For MCP, ask for the link before installation and confirm viewing in chat. A [shell without interactive input](#watch-from-a-shell-without-interactive-input) can use separate commands.
 - **Keep the device session private.** Add `--retention none` instead of watching. The helper requires confirmed deletion. Build requests and the shared build library have independent retention.
 - **Build only.** Use `tether-fleet builder request "$PROJECT" --commit "$SHA" --wait 0 --json`. Save the returned ID. Read the original job with `tether-fleet builder status "$ID" --wait 120 --json`. Only `state: ready` identifies a completed build. With MCP, keep the ID supplied by `get_build_access`, call `request_build` once with that ID and commit, then `get_build_request`.
+
+### Hand off a check
+
+If your cloud environment cannot reach the private hub, a runner you trust can perform the native check. Both sides need the same clean revision, Git, Python 3.9+, the Fleet CLI and this skill. Only the runner needs Fleet access.
+
+In the cloud, choose the short project name and write the JSON file outside the checkout. Set `REQUEST` to a new private file path.
+
+```sh
+python3 "$SKILL_DIR/scripts/check.py" notes smoke.yaml --prepare \
+  --bundle-id "$BUNDLE_ID" --model apple/iphone-17 --os-version "$IOS" > "$REQUEST"
+```
+
+This checks the committed flow locally. It sends nothing and does not request a build. Share the request through an approved channel. The file contains the short project name, revision, flow digest, assertion count, target and a fresh request ID.
+
+On the trusted runner, review the commit and flow independently. Select the project address and pool from your own configuration. Use the same Mac approval as for a direct check. Run once from the reviewed checkout, with `REQUEST` pointing to the received file.
+
+```sh
+python3 "$SKILL_DIR/scripts/check.py" "$PROJECT" smoke.yaml --handoff "$REQUEST" \
+  --pool "$POOL" --bundle-id "$BUNDLE_ID" --model apple/iphone-17 --os-version "$IOS"
+```
+
+The helper compares the request with local inputs before any hub call. A mismatch stops the check. Add `--create` only if a disposable simulator may be created. If interrupted, check the original request and booking before trying again. A repeated check can take a new hold.
+
+Send the successful JSON result back through the trusted channel. It omits the hold, booking, full project address and device name. Verify the request ID, revision, flow digest, bundle, target, assertions, archive digest and cleanup. The report relies on trust in the runner and channel. A handoff does not give the cloud session live access or prove that its network can reach the Mac.
 
 ### Watch from a shell without interactive input
 
