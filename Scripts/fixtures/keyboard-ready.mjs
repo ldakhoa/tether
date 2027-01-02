@@ -5,14 +5,31 @@ import { cpus } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { readSimulatorInventory, simulatorSet } from './fleet-simulator.mjs'
 
+const hostBudget = 20 * 60_000
+const sampleInterval = 5000
+const requiredSamples = 5
+const finalCheckMs = requiredSamples * sampleInterval
+
 export async function waitForKeyboardGuest(name, env, {
     run = execFileSync, now = () => performance.now(), wait = sleep, sample = cpuSample,
+    settleBeforeProbes = false,
 } = {}) {
     const id = env.TETHER_SIM_UDID
     if (env.GITHUB_ACTIONS !== 'true' || env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
         env.TETHER_ISOLATED_TEST_DEVICES !== '1' || env.TETHER_SIM_KEYBOARD_TESTS !== '1' ||
         env.TETHER_HEAVY_HELD !== '1' || env.TETHER_SIM_HELD !== '1' || !id || env.TETHER_SIM_UDIDS !== id) {
         throw new Error('Expected one disposable keyboard simulator under both locks on a hosted runner')
+    }
+    // On a staged build the Mac can still be busy after bootstatus. Wait without
+    // querying the simulator and reserve five fresh intervals for the final check.
+    let hostRemaining = hostBudget
+    if (settleBeforeProbes) {
+        const before = now()
+        await waitForKeyboardHost(sample, now, wait, hostBudget - finalCheckMs)
+        const elapsed = now() - before
+        hostRemaining -= elapsed
+        if (hostRemaining <= finalCheckMs) throw new Error('No spare CPU for the keyboard simulator')
+        console.log(`The Mac had spare CPU after ${Math.round(elapsed)} ms. Starting the guest probes.`)
     }
     const start = now()
     const remaining = () => Math.ceil(420_000 - (now() - start))
@@ -29,8 +46,25 @@ export async function waitForKeyboardGuest(name, env, {
         if (set !== current) throw new Error('Keyboard simulator set changed')
     }
     let quick = 0
+    let retriedInventory = false
     while (remaining() > 0) {
-        verify(bounded)
+        try {
+            verify(bounded)
+        } catch (error) {
+            // A cold CoreSimulator can stall before the guest responds. Discard
+            // partial output and require a new listing of the same device set.
+            if (error.code !== 'ETIMEDOUT') throw error
+            const left = remaining()
+            console.log(`Inventory timeout after ${Math.round(now() - start)} ms of guest checks and ${quick} quick probes.`)
+            if (retriedInventory) throw error
+            if (left <= 0) break
+            retriedInventory = true
+            quick = 0
+            console.log('Keyboard simulator inventory timed out. Waiting for one fresh listing.')
+            await wait(Math.min(4000, left))
+            continue
+        }
+        if (remaining() <= 0) break
         const began = now()
         try {
             // A fast launchctl reply does not mean the guest can answer a
@@ -45,7 +79,7 @@ export async function waitForKeyboardGuest(name, env, {
         if (remaining() <= 0) break
         if (quick === 3) {
             const guestMs = Math.round(now() - start)
-            const hostMs = await waitForKeyboardHost(sample, now, wait)
+            const hostMs = await waitForKeyboardHost(sample, now, wait, hostRemaining)
             verify(run)
             return { guestMs, hostMs }
         }
@@ -73,20 +107,23 @@ export function spareCores(before, after) {
     return total > 0 && idle >= 0 && idle <= total ? idle * after.count / total : 0
 }
 
-export async function waitForKeyboardHost(sample = cpuSample, now = () => performance.now(), wait = sleep) {
+export async function waitForKeyboardHost(
+    sample = cpuSample, now = () => performance.now(), wait = sleep, budget = hostBudget,
+) {
     const start = now()
-    const deadline = start + 20 * 60_000
+    const deadline = start + budget
     let previous = sample()
     let ready = 0
     while (true) {
-        const remaining = deadline - now()
-        if (remaining <= 0) break
-        await wait(Math.min(5_000, remaining))
+        // A fractional remainder can round down in the timer. Never count a
+        // shortened interval as the last sample.
+        if (deadline - now() < sampleInterval) break
+        await wait(sampleInterval)
         const current = sample()
         const end = now()
         if (end >= deadline) break
         ready = spareCores(previous, current) >= 1 ? ready + 1 : 0
-        if (ready === 5) return Math.round(end - start)
+        if (ready === requiredSamples) return Math.round(end - start)
         previous = current
     }
     throw new Error('No spare CPU for the keyboard simulator')

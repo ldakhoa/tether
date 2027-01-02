@@ -7,8 +7,15 @@ helper="$PWD/Scripts/fixtures/fleet-installed.mjs"
 cd candidate
 source_dir=$PWD
 revision=$(git rev-parse HEAD)
-test "$revision" = 473c632b9b60fe5fab95f54ce30f1bbf5029f916
+expected=$(node "$helper" revision "$FLEET_INSTALL_SUITE" "$GITHUB_SHA")
+test "$revision" = "$expected"
+state=$(git status --porcelain)
+test -z "$state"
 echo "Release source $revision, checks $GITHUB_SHA"
+if [[ $FLEET_INSTALL_SUITE == installed-current-27 ]]; then
+    # Match the project’s Mac build without changing the runner-wide selection.
+    export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+fi
 xcodebuild -version
 umask 077
 # Keep the Unix sockets well inside macOS's path limit.
@@ -26,6 +33,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 unset DEBUG TETHER_CI_BINDINGS TETHER_RUST_FAST
+# Check the installed runtimes before building. The dedicated iOS 27 run
+# must stop here if this image cannot provide the exact requested version.
+xcrun simctl list runtimes -j | node "$helper" select "$FLEET_INSTALL_SUITE" > "$work/runtimes"
+test -s "$work/runtimes"
 # On macOS /tmp is a symlink. UniFFI computes relative includes from the
 # registry source path to physical template paths. Use the same spelling for
 # both, while keeping the shorter paths for the simulator and daemon sockets.
@@ -56,7 +67,7 @@ diff -qr build/standalone/web "$installed/web"
 (cd "$installed" && shasum -a 256 bin/{tether,tether-fleet,tether-daemon,TetherViewProbe.dylib} web/dashboard/{ui.css,ui.js})
 
 # The loopback fixture resolves both binary roots against its working directory.
-# Require two actual passes, even if an opt-in or the test names change.
+# Require an actual pass for each selected test, even if an opt-in or name changes.
 ln -s "$installed" "$work/check/build/standalone"
 ln -s "$installed" "$work/check/build/fleet"
 # Keep a dashboard failure while still exercising the native input checks.
@@ -66,21 +77,23 @@ set +e
     cd "$work/check"
     test -x "$AGENT_BROWSER_EXECUTABLE_PATH"
     HOME="$work/home" agent-browser --version
+    checks=$(node "$helper" browser "$FLEET_INSTALL_SUITE")
+    test -n "$checks"
     "$source_dir/Scripts/heavy.sh" env HOME="$work/home" TMPDIR="$work" TETHER_TEST_FLEET_BROWSER=1 \
-        node --test --test-name-pattern='^tablet workspace|^phone tabs' \
+        node --test --test-name-pattern="^($checks)$" \
         --test-reporter=spec --test-reporter-destination=stdout \
         --test-reporter=junit --test-reporter-destination="$work/browser.xml" "$source_dir/Scripts/test-flow-fleet.mjs"
-    for check in 'tablet workspace' 'phone tabs'; do
-        test "$(xmllint --xpath "count(//testcase[starts-with(@name,'$check') and not(skipped or failure or error)])" "$work/browser.xml")" = 1
+    IFS='|' read -r -a names <<< "$checks"
+    for check in "${names[@]}"; do
+        path="//testcase[@name='$check']"
+        test "$(xmllint --xpath "count($path) = 1 and not($path[skipped or failure or error])" "$work/browser.xml")" = true
     done
 )
 failed=$?
 set -e
 
-# Use only runtimes already on the disposable runner. Reuse the same fixture
-# preparation, lock order, boot checks and identity-checked cleanup as keyboard.
-xcrun simctl list runtimes -j | node "$helper" select > "$work/runtimes"
-test -s "$work/runtimes"
+# Reuse the same fixture preparation, lock order, boot checks and
+# identity-checked cleanup as keyboard.
 defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false
 test "$(defaults read com.apple.iphonesimulator PasteboardAutomaticSync)" = 0
 xcrun simctl runtime dyld_shared_cache update --all

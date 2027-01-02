@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { flows, runFlow, verifyTyped } from './customer.mjs'
-import { Fleet } from './fleet.mjs'
+import { flows, lease, queue, runFlow, verifyTyped } from './customer.mjs'
+import { APP, checkPackages, Fleet } from './fleet.mjs'
 import { commandsInUnit, emulatorHelper, final, firewallTable, Scrubber, shownWords, Steps, until } from './steps.mjs'
 
 const quiet = options => {
@@ -165,8 +165,209 @@ test('the firewall table of the guide takes the port of a hub on the same machin
     assert.throws(() => firewallTable('nothing here'), /no table/)
 })
 
+test('finding the emulator port keeps unrelated process arguments out of the log', async () => {
+    const fleet = {
+        run(command, options) {
+            assert.equal(command[0], 'ps')
+            assert.equal(options?.logOutput, false)
+            return { stdout: '123 4096 qemu-system-x86_64 -avd nested -port 5600\n' }
+        },
+    }
+    const info = await Fleet.prototype.emulator.call(fleet, 'nested')
+    assert.equal(info.console, 5600)
+    assert.equal(info.adb, 5601)
+})
+
+test('omitting output keeps command results available without printing them on error', async t => {
+    const logs = mkdtempSync(join(tmpdir(), 'worker-logs-'))
+    t.after(() => rmSync(logs, { recursive: true, force: true }))
+    const fleet = { logs, scrubber: { clean: text => text }, run: Fleet.prototype.run }
+    const options = { input: 'inventory-marker', logOutput: false }
+    const { stdout } = await fleet.run([process.execPath, '-e', 'process.stdin.pipe(process.stdout)'], options)
+    assert.equal(stdout, options.input)
+    await assert.rejects(fleet.run([process.execPath, '-e', 'process.exitCode = 3; process.stdin.pipe(process.stderr)'], options),
+        error => /exit 3/.test(error.message) && !error.message.includes(options.input))
+    const log = readFileSync(join(logs, 'commands.log'), 'utf8')
+    assert.match(log, /exit 0/)
+    assert.match(log, /exit 3/)
+    assert.ok(!log.includes(options.input))
+})
+
+test('package reads select one serial on the private worker socket and suppress the inventory', async () => {
+    for (const sdk of ['sdk', undefined]) {
+        const serial = sdk ? 'emulator-5600' : '127.0.0.1:5555'
+        const account = sdk ? 'operator' : undefined
+        const fleet = {
+            sdk, account, state: 'state', workerEnv: {}, adb: Fleet.prototype.adb,
+            serial: sdk ? Fleet.prototype.serial : () => serial,
+            emulator(device) {
+                assert.equal(device, 'initial')
+                return { console: 5600 }
+            },
+            run(command, options) {
+                assert.deepEqual(command, [sdk ? join(sdk, 'platform-tools/adb') : 'adb',
+                    '-L', 'localfilesystem:' + join('state', 'slots/2/daemon/FleetWorld/adb.sock'),
+                    '-s', serial, 'shell', 'pm', 'list', 'packages'])
+                assert.equal(options.account, account)
+                assert.equal(options.env, this.workerEnv)
+                assert.equal(options.logOutput, false)
+                assert.ok(options.seconds > 0 && options.seconds <= 60)
+                return { status: 0, stdout: 'package:android\n' }
+            },
+        }
+        await checkPackages(fleet, { slot: 2, device: 'initial' }, false)
+    }
+})
+
+// Drive both checks through the same connect and status records as the CLI.
+function guests() {
+    const first = { state: 'held', host: 'slot-2', sessionId: 'one', revision: 'first', bookingId: 'original' }
+    const next = { ...first, sessionId: 'three', revision: 'next', bookingId: 'queued' }
+    const records = {
+        one: { generation: 'a', device: 'initial' },
+        three: { generation: 'b', device: 'replacement' },
+    }
+    const calls = []
+    const status = name => ({ status: 0, stdout: JSON.stringify(name === 'one' ? first : next) })
+    const fleet = {
+        first, next, records, calls, json: Fleet.prototype.json, slotOf: Fleet.prototype.slotOf,
+        ready() {}, holds: () => [{ state: 'waiting' }],
+        connect(name, { more }) {
+            assert.deepEqual(more, ['--json'])
+            return status(name)
+        },
+        client([, action, name]) {
+            if (action === 'disconnect') return
+            assert.equal(action, 'status')
+            this.name = name
+            return status(name)
+        },
+        record: () => records[fleet.name],
+        device(name, args, options) {
+            assert.deepEqual(args, ['launch', APP])
+            assert.equal(options.logOutput, false)
+            calls.push(['launch', name])
+            return {
+                status: 1,
+                stderr: 'tether-fleet: This app is not installed on the device, so nothing was launched. ' +
+                    'Install it first, or check the app ID.\n',
+            }
+        },
+        serial(slot, device) {
+            assert.equal(slot, 2)
+            return device
+        },
+        adb(slot, args, options) {
+            assert.equal(options.logOutput, false)
+            assert.equal(slot, 2)
+            assert.deepEqual(args, ['-s', records[this.name].device, 'shell', 'pm', 'list', 'packages'])
+            calls.push(['packages', this.name])
+            return { status: 0, stdout: 'package:android\r\npackage:com.example.neighbour\r\n' }
+        },
+    }
+    return fleet
+}
+
+const only = (...ids) => ({ run: (id, title, options, work) => ids.includes(id) && work() })
+const clean = fleet => lease(fleet, only('clean'), {})
+const serve = fleet => queue(fleet, only('queue', 'queue-served'), { more: [] })
+
+test('the first hold and its queued replacement each check the packages on their own guest', async () => {
+    const fleet = guests()
+    await clean(fleet)
+    await serve(fleet)
+    assert.deepEqual(fleet.calls, [['packages', 'one'], ['launch', 'one'], ['packages', 'three'], ['launch', 'three']])
+    assert.equal(fleet.held, 'three')
+})
+
+test('a failed launch cannot stand in for a working package manager or an absent sample app', async () => {
+    for (const check of [clean, serve]) {
+        for (const reply of [
+            { status: 0, stdout: 'package:android\npackage:' + APP + '\n' },
+            { status: 0, stdout: '' }, { status: 0, stdout: 'package:MARKER' },
+            { status: 0, stdout: 'package:android\nError: MARKER' },
+            { status: 0, stdout: 'package:android', stderr: 'Error: MARKER' },
+            { status: 1, stdout: 'package:android' },
+            { status: null, signal: 'SIGKILL', stdout: 'package:android' },
+        ]) {
+            const fleet = guests()
+            fleet.adb = () => reply
+            await assert.rejects(check(fleet), error => {
+                assert.match(error.message, /package|sample app/)
+                assert.doesNotMatch(error.message, /MARKER|com\.example/)
+                return true
+            })
+            assert.deepEqual(fleet.calls, [])
+        }
+        for (const status of [0, null, 8]) {
+            const fleet = guests()
+            fleet.device = () => ({ status })
+            await assert.rejects(check(fleet), /launch/)
+        }
+    }
+})
+
+test('an unrelated launch error cannot prove the missing app refusal', async () => {
+    for (const check of [clean, serve]) {
+        for (const stderr of [undefined, '', 'tether-fleet: MARKER unavailable', 'tether-fleet: This app is not installed']) {
+            const fleet = guests()
+            fleet.device = () => ({ status: 1, stderr })
+            await assert.rejects(check(fleet), error => {
+                assert.match(error.message, /launch/)
+                assert.doesNotMatch(error.message, /MARKER/)
+                return true
+            })
+        }
+    }
+})
+
+test('a different hold or worker during the inventory check stops before launch', async () => {
+    for (const check of [clean, serve]) {
+        for (const changed of [{ state: 'ended' }, { host: 'slot-1' }, { sessionId: 'elsewhere' },
+            { revision: 'changed' }, { bookingId: 'changed' }, { device: 'other' }, { generation: 'swapped' }]) {
+            const fleet = guests()
+            fleet.adb = () => {
+                const hold = check === clean ? fleet.first : fleet.next
+                Object.assign('device' in changed || 'generation' in changed ? fleet.records[fleet.name] : hold, changed)
+                return { status: 0, stdout: 'package:android' }
+            }
+            await assert.rejects(check(fleet), /hold|guest|slot/)
+            assert.deepEqual(fleet.calls, [])
+        }
+    }
+})
+
+test('a mismatched receipt cannot authorize reading packages from a different hold', async () => {
+    for (const check of [clean, serve]) {
+        const fleet = guests()
+        const connect = fleet.connect
+        fleet.connect = (name, options) => {
+            const receipt = connect(name, options)
+            Object.assign(name === 'one' ? fleet.first : fleet.next, { sessionId: 'changed' })
+            return receipt
+        }
+        await assert.rejects(check(fleet), /hold/)
+        assert.deepEqual(fleet.calls, [])
+    }
+})
+
+test('a queued grant needs a new booking, session, device and generation on the freed slot', async () => {
+    for (const change of [{ host: 'slot-1' }, { bookingId: 'original' }, { sessionId: 'one' },
+        { device: 'initial' }, { generation: 'a' }]) {
+        const fleet = guests()
+        Object.assign('device' in change || 'generation' in change ? fleet.records.three : fleet.next, change)
+        await assert.rejects(serve(fleet), /hold|slot|device|generation|session|booking/)
+        assert.deepEqual(fleet.calls, [])
+    }
+    const fleet = guests()
+    delete fleet.records.one.generation
+    await assert.rejects(serve(fleet), /generation/)
+    assert.deepEqual(fleet.calls, [])
+})
+
 const dialog = [{ identifier: 'android:id/alertTitle' }, { identifier: 'android:id/aerr_wait', enabled: true }]
-const form = [{ role: 'Button', label: 'Sign in' }, { role: 'TextField', value: 'someone@example.com' }]
+const email = { identifier: 'com.example.lakeside:id/email', role: 'TextField', focused: true, enabled: true }
+const form = [{ role: 'Button', label: 'Sign in' }, { ...email, value: 'someone@example.com' }]
 function screenCheck(screens, tapStatus = 0) {
     const actions = []
     return {
@@ -213,7 +414,15 @@ test('missing or repeated text and a persistent system dialog still fail the wor
     }
 })
 
-const email = { identifier: 'com.example.lakeside:id/email', role: 'TextField', focused: true, enabled: true }
+test('typing needs the exact value in the single non-secure email field', async () => {
+    const typed = form[1]
+    const other = { ...typed, identifier: 'MARKER' }
+    for (const fields of [[other], [email, other], [typed, email], [{ ...typed, secure: true }]]) {
+        const fleet = screenCheck([fields])
+        await assert.rejects(verifyTyped(fleet, 'one', []), /text is not on the screen/)
+        assert.deepEqual(fleet.actions, ['elements'])
+    }
+})
 
 test('the failure summary finds the field after a large photo without logging screen contents', async () => {
     const { lines, steps } = quiet()

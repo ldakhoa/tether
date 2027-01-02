@@ -30,8 +30,9 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
         const timeout = Math.min(limit, Math.floor(deadline - started))
         if (timeout <= 0) throw new Error('worker check: ios ' + stage + ' deadline')
         console.error('worker check: ios ' + stage)
+        let result, elapsed
         try {
-            return execute('xcrun', ['simctl', command, id, ...args], {
+            result = execute('xcrun', ['simctl', command, id, ...args], {
                 encoding: 'utf8', stdio: 'pipe',
                 timeout, killSignal: 'SIGKILL',
             }).trim()
@@ -41,8 +42,13 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
                 : Number.isInteger(error.status) ? 'exit ' + error.status : 'failed'
             throw new Error('worker check: ios ' + stage + ' ' + reason)
         } finally {
-            console.error('probe timing ' + stage + ' ' + Math.round(now() - started))
+            elapsed = now() - started
+            console.error('probe timing ' + stage + ' ' + Math.round(elapsed))
         }
+        // A blocked host can deliver a nominal success late. Even the last
+        // termination must finish in time before we accept the lease proof.
+        if (elapsed >= timeout) throw new Error('worker check: ios ' + stage + ' timeout')
+        return result
     }
     const app = 'dev.tether.sessionprobe'
     const launch = async (mode, expected) => {
@@ -55,13 +61,15 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
         assert.ok(!existsSync(file), 'stale probe status')
         if (privateSet) {
             // Recheck immediately before each launch, including after slow installs.
-            const timeout = Math.min(5000, Math.floor(deadline - now()))
+            const started = now()
+            const timeout = Math.min(5000, Math.floor(deadline - started))
             if (timeout <= 0) throw new Error('worker check: ios pasteboard sync deadline')
             let sync
             try {
                 sync = host('/usr/bin/defaults', ['read', 'com.apple.iphonesimulator', 'PasteboardAutomaticSync'],
                     { encoding: 'utf8', stdio: 'pipe', timeout, killSignal: 'SIGKILL' }).trim()
             } catch { /* Unknown sync state must stop the probe. */ }
+            if (now() - started >= timeout) throw new Error('worker check: ios pasteboard sync deadline')
             assert.ok(sync === '0', 'worker check: ios pasteboard sync unsafe')
         }
         sim('launch', app, mode, ...(privateSet ? ['private-pasteboard', 'private-network'] : []))
@@ -74,10 +82,18 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
         if (privateSet && status === 'pasteboard') throw new Error('worker check: ios pasteboard ' + mode)
         let receipt = expected + '-cookie'
         if (privateSet) {
-            if (['network-inherited', 'network-http', 'network-cache', 'network-route'].includes(status)) {
+            if (['network-inherited', 'network-http', 'network-cache', 'network-route',
+                'network-listener', 'network-cache-port', 'network-cache-flush', 'network-cache-lookup', 'network-cache-task',
+                'network-cache-directory', 'network-cache-open', 'network-cache-content', 'network-cache-disk',
+                'network-cache-capacity', 'network-cache-policy'].includes(status)) {
                 throw new Error('worker check: ios ' + status + ' ' + mode)
             }
-            receipt += mode === 'seed' ? '-private-network-seeded' : '-private-network-retained'
+            // An exact seed read can precede disk accounting. The two cold processes below
+            // must each recover the entry without another write, whatever the seed reported.
+            if (mode === 'seed' && status === receipt + '-private-network-pending') {
+                console.error('worker check: ios network-cache-pending seed')
+                receipt += '-private-network-pending'
+            } else receipt += mode === 'seed' ? '-private-network-seeded' : '-private-network-retained'
         }
         assert.ok(status === receipt, 'worker check: ios unexpected status ' + mode)
         sim('terminate', app)

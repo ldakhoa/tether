@@ -525,6 +525,9 @@ fn accounts() -> Vec<Route> {
         .json(json!({"action":"token","name":"Lab Mac","host":true,"write":false}))
         .save("lab_token", "/token")
         .call(Admin, "/api/account", 200)
+        .json(json!({"action":"token","name":"Linux worker","host":true,"write":false}))
+        .save("worker_token", "/token")
+        .call(Admin, "/api/account", 200)
         .json(json!({"action":"token","name":"History","host":false,"write":false,"devices":false,"operations":true}))
         .save("opstoken", "/token")
         .call(Admin, "/api/account", 403)
@@ -850,7 +853,8 @@ fn devices() -> Vec<Route> {
         {"role":"button","label":"Odd","frame":frame},
     ]});
 
-    let route = list(Route::new("GET /api/v1/devices"), "?platform=android")
+    let route = list(Route::new("GET /api/v1/devices"), "?platform=android");
+    let route = list(route, "?platform=android&pool=mobile")
         .save("emulator", "/items/0/sessionId")
         .save("emulator_rev", "/items/0/revision");
     let route = list(route, "?model=Phone")
@@ -1032,6 +1036,12 @@ fn devices() -> Vec<Route> {
             .upgrade()
             .call(
                 DeviceToken,
+                "/api/v1/devices/{sim}?revision={sim_rev}&filters=1&tag=ci&pool=mobile&form=phone&imageTag=google_apis&capabilities=screen&model=apple/iphone-17-pro&baseline=shop@3",
+                404,
+            )
+            .upgrade()
+            .call(
+                DeviceToken,
                 "/api/v1/devices/{sim}?revision={sim_rev}&wait=1",
                 101,
             )
@@ -1051,6 +1061,12 @@ fn devices() -> Vec<Route> {
             )
             .upgrade()
             .loose()
+            .call(
+                DeviceToken,
+                "/api/v1/devices/any?wait=1&candidate={sim}.{sim_rev}&filters=1&tag=ci&pool=mobile&form=phone&imageTag=google_apis&capabilities=screen&model=apple/iphone-17-pro&baseline=shop@3",
+                409,
+            )
+            .upgrade()
             .call(
                 DeviceToken,
                 "/api/v1/devices/any?wait=1&candidate={sim}.{sim_rev}",
@@ -1073,6 +1089,12 @@ fn devices() -> Vec<Route> {
             )
             .upgrade()
             .loose()
+            .call(
+                DeviceToken,
+                &format!("/api/v1/devices/pool?wait=1&{both}&filters=1&tag=ci&pool=mobile&form=phone&imageTag=google_apis&capabilities=screen&model=apple/iphone-17-pro&baseline=shop@3"),
+                409,
+            )
+            .upgrade()
             .call(
                 DeviceToken,
                 &format!("/api/v1/devices/pool?wait=1&routing=warm&{both}"),
@@ -1170,6 +1192,9 @@ fn bookings() -> Vec<Route> {
         body
     };
     let route = post(route, &unfit, "", 409, requiring("tag=nightly"));
+    let mut filtered = choose(600);
+    filtered["filters"] = json!({"tag":"ci","pool":"mobile","form":"phone","imageTag":"google_apis","capabilities":"screen","model":"apple/iphone-17-pro","baseline":"shop@3"});
+    let route = post(route, &id(41), "", 409, filtered);
     let route = post(route, &unread, "", 400, requiring("tag=Not a tag"));
     let job = |name: &str| {
         let mut body = choose(600);
@@ -2660,7 +2685,10 @@ fn runs() -> Vec<Route> {
         json!({
             "status": status, "durationMs": 1200, "sessionId": "session-a", "deviceId": "device-a",
             "deviceName": "Test iPhone", "platform": "ios",
-            "steps": [{"index": 0, "name": "tap", "status": status, "durationMs": 80, "message": "Tapped Save", "reach": "hit", "reachNote": "Found by label", "effect": "changed"}]
+            "steps": [
+                {"index": 0, "name": "tap", "status": status, "durationMs": 80, "message": "Tapped Save", "reach": "hit", "reachNote": "Found by label", "effect": "changed"},
+                {"index": 1, "name": "turn_off", "status": "passed", "durationMs": 500, "stateChange": "changed", "reach": "verified", "effect": "confirmed"}
+            ]
         })
     };
     vec![

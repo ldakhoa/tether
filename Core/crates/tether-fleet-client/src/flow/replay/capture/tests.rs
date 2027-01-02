@@ -498,6 +498,159 @@ fn gestures_prefer_unique_visible_anchors_and_reject_unsafe_fractions() {
 }
 
 #[test]
+fn captured_swipes_keep_the_dispatched_duration_on_both_passes() {
+    let snapshot = screen(json!([]));
+    let swipe = |duration: Option<Value>| {
+        let mut args = json!({"from_x":10,"from_y":20,"to_x":100,"to_y":300});
+        if let Some(ms) = duration {
+            args["duration_ms"] = ms;
+        }
+        request("swipe", args)
+    };
+    for (duration, expected) in [
+        (None, 300),
+        (Some(json!(875)), 875),
+        (Some(json!(875.0)), 875),
+        (Some(json!("875")), 875),
+    ] {
+        let mut capture = capture();
+        let gesture = swipe(duration);
+        let step = capture.prepare(&gesture, Some(&snapshot), None).unwrap();
+        assert_eq!(step.value["swipe"]["duration_ms"], expected);
+        capture.record(step, Some(&snapshot), None);
+        let mut times = Vec::new();
+        let result = verify(&mut capture, json!({}), |request| {
+            if request.tool == "swipe" {
+                times.push(request.arguments["duration_ms"].clone());
+            }
+            success(request)
+        });
+        assert_eq!(result["verified"], true, "{result}");
+        assert_eq!(times, [json!(expected), json!(expected)]);
+        let yaml: Value = serde_yaml_ng::from_str(result["yaml"].as_str().unwrap()).unwrap();
+        assert_eq!(yaml["steps"][2]["swipe"]["duration_ms"], expected);
+    }
+    let capture = capture();
+    for invalid in [
+        json!(null),
+        json!(0),
+        json!(60001),
+        json!(875.5),
+        json!("bad"),
+    ] {
+        assert!(
+            capture
+                .prepare(&swipe(Some(invalid)), Some(&snapshot), None)
+                .is_err()
+        );
+    }
+    let mut unsupported = swipe(None);
+    unsupported
+        .arguments
+        .insert("durationMs".into(), json!(875));
+    assert!(unsupported.operation().is_none());
+    assert!(
+        capture
+            .prepare(&unsupported, Some(&snapshot), None)
+            .is_err()
+    );
+    let tree = screen(json!([button()]));
+    for hold in [
+        json!(null),
+        json!("875"),
+        json!(875.0),
+        json!(0),
+        json!(60001),
+    ] {
+        let invalid = request("tap", json!({"ref":"@e1","holdMs":hold}));
+        assert!(invalid.operation().is_none());
+        assert!(capture.prepare(&invalid, Some(&tree), None).is_err());
+    }
+}
+
+#[test]
+fn explicit_offsets_respect_the_visible_half_open_edges_and_the_last_point_inside() {
+    let capture = capture();
+    let press = |at: [f64; 2]| request("tap", json!({"identifier":"next","at":at}));
+    let mut clipped = button();
+    clipped["visibleFrame"] = json!({"x":40,"y":80,"width":40,"height":20});
+    let tree = screen(json!([clipped]));
+    for at in [[0.5, 0.25], [0.25, 0.5]] {
+        assert!(capture.prepare(&press(at), Some(&tree), None).is_err());
+    }
+    assert!(
+        capture
+            .prepare(&press([0.49, 0.49]), Some(&tree), None)
+            .is_ok()
+    );
+    // At the far end of the full frame, the host touches half a point inside.
+    for (width, allowed) in [(79.5, false), (79.75, true), (80.0, true)] {
+        clipped["visibleFrame"]["width"] = json!(width);
+        clipped["visibleFrame"]["height"] = json!(40);
+        let tree = screen(json!([clipped]));
+        assert_eq!(
+            capture
+                .prepare(&press([1.0, 1.0]), Some(&tree), None)
+                .is_ok(),
+            allowed
+        );
+    }
+    let mut edge = button();
+    edge["frame"]["x"] = json!(360);
+    assert!(
+        capture
+            .prepare(&press([0.5, 0.5]), Some(&screen(json!([edge]))), None)
+            .is_err()
+    );
+}
+
+#[test]
+fn rounding_cannot_move_a_press_across_a_clip_or_make_it_a_switch_command() {
+    let capture = capture();
+    let mut item = button();
+    item["role"] = json!("Switch");
+    item["checked"] = json!(false);
+    let tree = |item: &Value| {
+        screen::parse(
+            &json!({
+                "checkedTap":true,"screen":{"width":400,"height":800},"elements":[item]
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let receipt = r#"{"reach":"verified"}"#;
+    let center = request("tap", json!({"x":80,"y":100}));
+    let full = tree(&item);
+    let step = capture.prepare(&center, Some(&full), None).unwrap();
+    assert!(screen::watch_switch(&step, &full, receipt));
+    let near = request("tap", json!({"x":80.001,"y":100}));
+    let step = capture.prepare(&near, Some(&full), None).unwrap();
+    assert!(step.review);
+    assert_eq!(
+        step.value,
+        json!({"tap":[80.001 / 400.0, 0.125],"viewport":[400.0,800.0]})
+    );
+    assert!(!screen::watch_switch(&step, &full, receipt));
+
+    item["visibleFrame"] = json!({"x":40,"y":80,"width":79.75,"height":40});
+    let partial = tree(&item);
+    let step = capture.prepare(&center, Some(&partial), None).unwrap();
+    assert!(!screen::watch_switch(&step, &partial, receipt));
+
+    item["visibleFrame"]["width"] = json!(60);
+    let partial = tree(&item);
+    let near_edge = request("tap", json!({"x":99.999,"y":100,"holdMs":750}));
+    let step = capture.prepare(&near_edge, Some(&partial), None).unwrap();
+    assert!(step.review);
+    assert_eq!(
+        step.value,
+        json!({"long_press":{"target":[99.999 / 400.0,0.125],"duration_ms":750},"viewport":[400.0,800.0]})
+    );
+    assert!(screen::reanchor(&step.value, &partial, &capture.private).is_none());
+}
+
+#[test]
 fn coordinate_flows_refuse_mismatched_or_unknown_size_before_reset() {
     let mut capture = capture();
     record(
@@ -1297,6 +1450,89 @@ fn browser_and_mcp_preserve_the_same_intent_through_both_passes_and_yaml() {
                 yaml["steps"][3],
                 json!({"visible":{"id":"sound","checked":checked}})
             );
+        }
+    }
+}
+
+#[test]
+fn capture_verification_warns_only_when_a_switch_press_may_have_reached_the_device() {
+    const TARGET: &str = "private-toggle-id";
+    const ERROR: &str = "private host details";
+    for (failure, pass, expected_taps) in
+        [("before", 1, 0), ("reply", 1, 1), ("confirmation", 2, 1)]
+    {
+        let mut capture = capture();
+        record(
+            &mut capture,
+            "type_text",
+            json!({"text":PRIVATE}),
+            None,
+            None,
+        );
+        capture.record(
+            CapturedStep::new("turn_on", json!({"turn_on":{"id":TARGET}})),
+            None,
+            None,
+        );
+        let mut resets = 0;
+        let mut taps = 0;
+        let (result, events) = watched(&mut capture, Some(true), |request| {
+            match request.tool.as_str() {
+                "clear_app_data" => resets += 1,
+                "type_text" => assert_eq!(request.arguments["text"], PRIVATE),
+                "query_ui_tree" => {
+                    if failure == "before" || taps > 0 {
+                        return Err(ERROR);
+                    }
+                    // On a second-pass failure the first pass needed no press.
+                    return Ok(
+                        json!({"checkedTap":true,"screen":{"width":400,"height":800},
+                        "elements":[{"ref":"@e42","role":"Switch","identifier":TARGET,
+                            "center":{"x":80,"y":100},"enabled":true,"checked":resets < pass}]})
+                        .to_string(),
+                    );
+                }
+                "tap" => {
+                    taps += 1;
+                    assert_eq!(
+                        json!(request.arguments),
+                        json!({"ref":"@e42","if_checked":false})
+                    );
+                    return if failure == "reply" {
+                        Err(ERROR)
+                    } else {
+                        Ok(r#"{"reach":"verified"}"#.into())
+                    };
+                }
+                _ => {}
+            }
+            success(request)
+        });
+        assert_eq!((resets, taps), (pass, expected_taps), "{failure}");
+        assert_eq!(result["verified"], false);
+        assert_eq!(result["step"], 3);
+        assert_eq!(result["flowStep"], 4);
+        assert_eq!(
+            events.last().unwrap()["result"],
+            json!({"status":"failed","step":4})
+        );
+        assert_eq!(
+            result["reason"],
+            if failure == "before" {
+                "Device operation failed. Check the hold, approval and device state."
+            } else {
+                "The switch may have been pressed. Check its state before trying again."
+            }
+        );
+        assert!(result.get("yaml").is_none());
+        assert!(
+            events
+                .iter()
+                .all(|event| event["result"].get("yaml").is_none())
+        );
+        let report = json!([result, events]).to_string();
+        for hidden in [PRIVATE, ERROR, TARGET, "@e42"] {
+            assert!(!report.contains(hidden));
         }
     }
 }

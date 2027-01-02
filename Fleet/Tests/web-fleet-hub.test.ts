@@ -1366,7 +1366,9 @@ test('live links on a run are local and follow the running flow on each device',
   assert.deepEqual(page.posted, []);
 });
 
-function watchPage() {
+const watchAccount = async () => Response.json({ profile: { id: 'member' } });
+
+function watchHarness(fetch = watchAccount) {
   const id = '00000000-0000-4000-8000-00000000a001';
   const node = (tag: string) => Object.assign(fakeNode(tag), { dataset: {}, querySelectorAll: () => [] });
   const nodes = new Map<string, ReturnType<typeof node>>();
@@ -1394,26 +1396,37 @@ function watchPage() {
   }
   const timers = new Map<number, () => void>();
   const lifecycle = new Map<string, () => void>();
+  const document = Object.assign(new EventTarget(), { hidden: false, getElementById: get, createElement: node });
+  const setHidden = (hidden: boolean) => {
+    document.hidden = hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
   const context = vm.createContext({
-    document: { getElementById: get, createElement: node }, URL, Blob, WebSocket: WatchSocket, AbortSignal,
+    document, URL, Blob, WebSocket: WatchSocket, AbortSignal,
     location: { href: `https://fleet.example.com/watch#${id}`, protocol: 'https:', hash: `#${id}` },
     setTimeout: (task: () => void, delay: number) => { timers.set(delay, task); return delay; },
     clearTimeout: (delay: number) => timers.delete(delay),
     addEventListener(name: string, handler: () => void) { lifecycle.set(name, handler); },
     createImageBitmap: async () => ({ width: 100, height: 200, close() {} }),
-    fetch: async () => ({ ok: true, json: async () => ({ profile: {} }) }),
+    fetch,
   });
   const script = new URL('../../Core/crates/tether-hub/web/watch.js', import.meta.url);
   vm.runInContext(readFileSync(script, 'utf8'), context);
-  const socket = sockets[0];
-  socket.emit({ state: 'live' });
-  return { context, socket, sockets, canvas, line, timers, get, lifecycle };
+  return { context, sockets, canvas, line, timers, get, lifecycle, setHidden };
 }
 
-test('only hub watch states link a run, including late attachment and recovery after dropped events', () => {
+async function watchPage() {
+  const page = watchHarness();
+  await settle();
+  const socket = page.sockets[0];
+  socket.emit({ state: 'live' });
+  return { ...page, socket };
+}
+
+test('only hub watch states link a run, including late attachment and recovery after dropped events', async () => {
   const runId = '0362c1a2-7476-455f-beef-657eabe89a39';
   for (const state of ['live', 'lagged']) {
-    const { socket, get } = watchPage();
+    const { socket, get } = await watchPage();
     const report = get('watch-report');
     socket.emit({ action: 'tap', flow: 1, step: 1, status: 'passed', runId });
     for (const value of [null, [runId], '//example.net', runId + '&case=1', runId + '#runs']) {
@@ -1429,7 +1442,7 @@ test('only hub watch states link a run, including late attachment and recovery a
 });
 
 test('watch is receive-only, coalesces steps, draws gestures and keeps the last screen on reconnect', async () => {
-  const { context, socket, sockets, canvas, line, timers, get } = watchPage();
+  const { context, socket, sockets, canvas, line, timers, get } = await watchPage();
   socket.onmessage!({ data: new ArrayBuffer(8) });
   await settle();
   const event = { flow: 1, step: 1, action: 'type', characters: 9, text: 'sensitive' };
@@ -1461,16 +1474,18 @@ test('watch is receive-only, coalesces steps, draws gestures and keeps the last 
   await settle();
   assert.equal(canvas.hidden, false);
   timers.get(1000)!();
+  await settle();
   assert.equal(sockets.length, 2);
   sockets[1].emit({ state: 'ended' });
+  await settle();
   assert.equal(get('watch-status').textContent, 'Session ended');
   assert.equal(canvas.hidden, false);
   assert.equal(context.latest.groups[0].rows.length, 100);
   assert.equal(timers.has(1000), false);
 });
 
-test('Watch reports a stalled source and resumes on the same read-only connection', () => {
-  const { socket, sockets, get, timers } = watchPage();
+test('Watch reports a stalled source and resumes on the same read-only connection', async () => {
+  const { socket, sockets, get, timers } = await watchPage();
   socket.emit({ state: 'stalled' });
   assert.equal(get('watch-status').textContent, 'Waiting for updates');
   assert.equal(get('watch-placeholder').textContent, 'Waiting for updates');
@@ -1484,7 +1499,7 @@ test('Watch reports a stalled source and resumes on the same read-only connectio
 
 test('Watch discards a pending and queued picture after takeover, leaving or reconnecting', async () => {
   for (const end of ['takeover', 'pagehide', 'reconnect']) {
-    const { context, socket, sockets, canvas, lifecycle, timers } = watchPage();
+    const { context, socket, sockets, canvas, lifecycle, timers } = await watchPage();
     let release!: () => void;
     let closed = 0, started = 0;
     context.createImageBitmap = () => new Promise(resolve => {
@@ -1499,6 +1514,7 @@ test('Watch discards a pending and queued picture after takeover, leaving or rec
       socket.onclose!({ target: socket });
       await settle();
       timers.get(1000)!();
+      await settle();
       sockets[1].emit({ state: 'live' });
     }
     release();
@@ -1517,7 +1533,7 @@ test('Watch discards a pending and queued picture after takeover, leaving or rec
 
 test('Watch stops retrying and clears the previous account’s picture and activity on lost access', async () => {
   for (const status of [200, 401, 403]) {
-    const { context, socket, canvas, get, timers } = watchPage();
+    const { context, socket, canvas, get, timers } = await watchPage();
     socket.emit({ state: 'live', runId: '0362c1a2-7476-455f-beef-657eabe89a39' });
     socket.emit({ flow: 1, step: 1, action: 'tap', status: 'running' });
     socket.onmessage!({ data: new ArrayBuffer(8) });
@@ -1536,7 +1552,7 @@ test('Watch stops retrying and clears the previous account’s picture and activ
 
 test('Watch checks access when sign-out arrives as an end notice or while an ended tab is away', async () => {
   for (const away of [false, true]) {
-    const { context, socket, canvas, get, timers, sockets, lifecycle } = watchPage();
+    const { context, socket, canvas, get, timers, sockets, lifecycle } = await watchPage();
     socket.emit({ state: 'live', runId: '0362c1a2-7476-455f-beef-657eabe89a39' });
     socket.emit({ flow: 1, step: 1, action: 'tap', status: 'passed' });
     socket.onmessage!({ data: new ArrayBuffer(8) });
@@ -1565,8 +1581,239 @@ test('Watch checks access when sign-out arrives as an end notice or while an end
 const verification = { flow: 3, attempt: 2, steps: 3, refined: false };
 const verifiedSource = '# MCP capture verified on try 2 (2 recorded steps).\nname: Demo\nsteps: [clear_state, launch, back]\n';
 
-test('Watch distinguishes missing outcomes from actual failures and accepts late results after a gap', () => {
-  const { context, socket, get } = watchPage();
+test('Watch needs a member even on an unconfigured local hub and ignores a superseded first check', async () => {
+  for (const account of [{ initialized: false, setup: true }, { initialized: true, setup: false }, { profile: null }]) {
+    const page = watchHarness(async () => Response.json(account));
+    await settle();
+    assert.equal(page.sockets.length, 0);
+    assert.equal(page.get('watch-status').textContent, 'Sign in to watch.');
+  }
+
+  const first = Promise.withResolvers<Response>();
+  const page = watchHarness(() => first.promise);
+  assert.equal(page.sockets.length, 0);
+  page.lifecycle.get('pagehide')!();
+  page.context.fetch = watchAccount;
+  page.lifecycle.get('pageshow')!();
+  await settle();
+  assert.equal(page.sockets.length, 1);
+  page.sockets[0].emit({ state: 'live' });
+  first.resolve(new Response(null, { status: 401 }));
+  await settle();
+  assert.equal(page.sockets.length, 1);
+  assert.equal(page.get('watch-status').textContent, 'Live');
+});
+
+test('Watch binds the first viewer before an end, reconnect or return can change accounts', async () => {
+  for (const change of ['end', 'reconnect', 'pageshow', 'visible']) {
+    const { context, socket, sockets, canvas, get, setHidden, lifecycle, timers } = await watchPage();
+    const oldMessage = socket.onmessage!;
+    const oldClose = socket.onclose!;
+    socket.emit({ state: 'live', runId: '0362c1a2-7476-455f-beef-657eabe89a39' });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    socket.emit({ verification, result: { status: 'passed', yaml: verifiedSource } });
+    await settle();
+    vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+    const file = context.latest.groups[0].file;
+    let exports = 0;
+    context.navigator = { clipboard: { writeText: () => { exports++; } } };
+    context.document.createElement = () => ({ click() { exports++; } });
+    context.URL = class extends URL { static createObjectURL() { return 'blob:local'; } };
+    assert.equal(canvas.hidden, false);
+    assert.equal(get('watch-report').hidden, false);
+    await file.copy();
+    file.download();
+    assert.equal(exports, 2);
+
+    const account = Promise.withResolvers<Response>();
+    context.fetch = () => account.promise;
+    if (change === 'end') socket.emit({ state: 'ended' });
+    if (change === 'reconnect') oldClose({ target: socket });
+    if (change === 'pageshow') {
+      lifecycle.get('pagehide')!();
+      lifecycle.get('pageshow')!();
+    }
+    if (change === 'visible') { setHidden(true); setHidden(false); }
+    const concealed = canvas.hidden && get('watch-activity').hidden && get('watch-report').hidden;
+    await file.copy();
+    file.download();
+    account.resolve(Response.json({ profile: { id: 'other' } }));
+    await settle();
+    assert.equal(get('watch-status').textContent, 'Sign in to watch.', change);
+    assert.ok(concealed, 'previous contents stayed hidden while the account check was pending');
+    assert.equal(exports, 2);
+    assert.equal(get('watch-report').getAttribute('href'), null);
+    assert.equal(context.latest.groups.length, 0);
+    await file.copy();
+    file.download();
+    assert.equal(exports, 2);
+    oldMessage({ data: JSON.stringify({ state: 'live' }) });
+    oldMessage({ data: new ArrayBuffer(8) });
+    oldClose({ target: socket });
+    await settle();
+    assert.equal(get('watch-status').textContent, 'Sign in to watch.');
+    assert.equal(canvas.hidden, true);
+    assert.equal(sockets.length, 1);
+    assert.deepEqual([...timers.keys()], [30000], 'only the blob cleanup timer remains');
+  }
+});
+
+test('Watch keeps private activity in the background but only paints and exports after confirming the same viewer', async () => {
+  const { context, socket, sockets, canvas, get, line, setHidden } = await watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  let copies = 0;
+  context.navigator = { clipboard: { writeText: () => { copies++; } } };
+  const account = Promise.withResolvers<Response>();
+  context.fetch = () => account.promise;
+  setHidden(true);
+  socket.emit({ verification, result: { status: 'passed', yaml: verifiedSource } });
+  socket.onmessage!({ data: new ArrayBuffer(8) });
+  await settle();
+  const file = context.latest.groups[0].file;
+  await file.copy();
+  assert.equal(copies, 0);
+  assert.ok(canvas.hidden && get('watch-activity').hidden);
+
+  setHidden(false);
+  socket.emit({ state: 'live', runId: '0362c1a2-7476-455f-beef-657eabe89a39' });
+  socket.emit({ flow: 4, step: 1, action: 'swipe', status: 'passed', point: [0.5, 0.9], end: [0.2, 0.1] });
+  socket.onmessage!({ data: new ArrayBuffer(8) });
+  await settle();
+  await file.copy();
+  assert.equal(copies, 0);
+  assert.ok(canvas.hidden && get('watch-activity').hidden && get('watch-report').hidden);
+  assert.deepEqual(line, []);
+  assert.equal(get('watch-placeholder').textContent, 'Checking sign-in…');
+
+  account.resolve(await watchAccount());
+  await settle();
+  assert.equal(sockets.length, 1);
+  assert.ok(!canvas.hidden && !get('watch-activity').hidden && !get('watch-report').hidden);
+  assert.deepEqual(line, [[50, 180], [20, 20]]);
+  await file.copy();
+  assert.equal(copies, 1);
+});
+
+test('a viewer limit cannot cancel the account check when returning to Watch', async () => {
+  for (const allowed of [true, false]) {
+    const { context, sockets, setHidden, get } = watchHarness();
+    await settle();
+    setHidden(true);
+    context.fetch = allowed ? watchAccount : async () => new Response(null, { status: 401 });
+    setHidden(false);
+    sockets[0].emit({ state: 'full' });
+    await settle();
+    const reason = allowed ? 'Four viewers are already connected.' : 'Sign in to watch.';
+    assert.equal(get('watch-placeholder').textContent, reason);
+    assert.equal(get('watch-status').textContent, reason);
+    assert.equal(sockets.length, 1);
+  }
+});
+
+test('Watch checks again after temporary failure and never runs an obsolete reconnect timer', async () => {
+  const page = watchHarness(async () => new Response(null, { status: 503 }));
+  await settle();
+  assert.equal(page.sockets.length, 0);
+  page.context.fetch = watchAccount;
+  page.timers.get(1000)!();
+  await settle();
+  assert.equal(page.sockets.length, 1);
+  const socket = page.sockets[0];
+  socket.emit({ state: 'live' });
+  socket.onmessage!({ data: new ArrayBuffer(8) });
+  await settle();
+  socket.onclose!({ target: socket });
+  await settle();
+  const obsolete = page.timers.get(1000)!;
+  page.lifecycle.get('pagehide')!();
+  page.context.fetch = async () => Response.json({ profile: { id: 'other' } });
+  page.lifecycle.get('pageshow')!();
+  await settle();
+  obsolete();
+  await settle();
+  assert.equal(page.sockets.length, 1);
+  assert.equal(page.get('watch-status').textContent, 'Sign in to watch.');
+  assert.equal(page.canvas.hidden, true);
+});
+
+test('Watch rechecks an ended tab on return and clears the last picture, activity and YAML on lost access', async () => {
+  for (const next of [null, { id: 'other' }]) {
+    const { context, socket, sockets, canvas, get, setHidden, lifecycle, timers } = await watchPage();
+    let checks = 0;
+    let profile: { id: string } | null = { id: 'member' };
+    context.fetch = async () => { checks++; return Response.json({ profile }); };
+    setHidden(true);
+    setHidden(false);
+    await settle();
+    assert.equal(checks, 1);
+    assert.equal(sockets.length, 1);
+    assert.equal(get('watch-status').textContent, 'Live');
+    socket.emit({ state: 'live', runId: '0362c1a2-7476-455f-beef-657eabe89a39' });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    socket.emit({ flow: 1, step: 1, action: 'tap', status: 'passed' });
+    socket.emit({ verification, result: { status: 'passed', yaml: verifiedSource } });
+    await settle();
+    socket.emit({ state: 'ended' });
+    await settle();
+    setHidden(true);
+    assert.equal(checks, 2);
+    setHidden(false);
+    await settle();
+    assert.equal(checks, 3);
+    assert.equal(get('watch-status').textContent, 'Session ended');
+    assert.equal(canvas.hidden, false);
+    assert.ok(texts(get('watch-activity')).includes('1. Tap'));
+    assert.deepEqual(buttons(get('watch-activity')).map(button => button.textContent), ['Copy YAML', 'Download']);
+    vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+    const file = context.latest.groups[1].file;
+    setHidden(true);
+    profile = next;
+    setHidden(false);
+    await settle();
+    assert.equal(checks, 4);
+    assert.equal(get('watch-status').textContent, 'Sign in to watch.');
+    assert.equal(get('watch-report').getAttribute('href'), null);
+    assert.equal(canvas.hidden, true);
+    assert.equal(context.latest.groups.length, 0);
+    assert.equal(context.latest.received, 0);
+    let exports = 0;
+    context.navigator = { clipboard: { writeText: () => { exports++; } } };
+    context.document.createElement = () => ({ click() { exports++; } });
+    context.URL = class extends URL { static createObjectURL() { return 'blob:local'; } };
+    await file.copy();
+    file.download();
+    assert.equal(exports, 0);
+    lifecycle.get('pagehide')!();
+    lifecycle.get('pageshow')!();
+    assert.equal(timers.has(1000), false);
+    assert.equal(sockets.length, 1);
+  }
+});
+
+test('Watch ignores an older ended-tab check that completes after the current verdict', async () => {
+  for (const allowed of [true, false]) {
+    const { context, socket, sockets, canvas, setHidden, get } = await watchPage();
+    let release!: (reply: Response) => void;
+    context.fetch = () => new Promise(resolve => { release = resolve; });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    await settle();
+    socket.emit({ state: 'ended' });
+    setHidden(true);
+    const signedIn = () => Response.json({ profile: { id: 'member' } });
+    const signedOut = () => new Response(null, { status: 401 });
+    context.fetch = allowed ? signedIn : signedOut;
+    setHidden(false);
+    await settle();
+    release(allowed ? signedOut() : signedIn());
+    await settle();
+    assert.equal(get('watch-status').textContent, allowed ? 'Session ended' : 'Sign in to watch.');
+    assert.equal(canvas.hidden, !allowed);
+    assert.equal(sockets.length, 1);
+  }
+});
+
+test('Watch distinguishes missing outcomes from actual failures and accepts late results after a gap', async () => {
+  const { context, socket, get } = await watchPage();
   const event = { flow: 1, step: 1, action: 'tap', status: 'running' };
   socket.emit(event);
   socket.emit({ ...event, step: 2, status: 'passed' });
@@ -1586,27 +1833,113 @@ test('Watch distinguishes missing outcomes from actual failures and accepts late
   assert.equal(context.latest.received, 3);
 });
 
-test('Watch tracks a retry at the same flow and step even when its result goes missing', () => {
-  const { context, socket } = watchPage();
+test('Watch tracks a retry at the same flow and step even when its result goes missing', async () => {
+  const { context, socket } = await watchPage();
   vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
   const event = { flow: 1, step: 1, action: 'tap', status: 'running' };
   socket.emit({ ...event, status: 'failed' });
   assert.equal(context.latest.failure.step, 1);
   socket.emit(event);
-  assert.equal(context.latest.groups[0].rows[0].status, 'running');
+  assert.equal(context.latest.groups[0].rows[0].status, 'failed');
+  assert.equal(context.latest.groups[1].rows[0].status, 'running');
   socket.emit({ state: 'ended' });
-  assert.equal(context.latest.groups[0].rows[0].outcome, 'No result');
-  assert.equal(context.latest.failure, undefined);
-  assert.equal(context.latest.received, 1);
+  assert.equal(context.latest.groups[1].rows[0].outcome, 'No result');
+  assert.equal(context.latest.failure.id, context.latest.groups[0].id);
+  assert.equal(context.latest.received, 2);
 });
 
-test('Watch accepts a verification result after restoring the page and preserves explicit failure locations', () => {
-  const { context, socket, sockets, lifecycle } = watchPage();
+test('Watch keeps failures in their own flow attempts after a shorter retry and a recovery', async () => {
+  const { context, socket, get } = await watchPage();
+  const first = { flow: 1, step: 1, action: 'turn_on', status: 'running' };
+  const second = { flow: 1, step: 2, action: 'visible', status: 'failed' };
+  socket.emit(first);
+  socket.emit({ ...first, status: 'passed' });
+  socket.emit(second);
+  socket.emit(second);
+  socket.emit(first);
+  socket.emit({ ...first, point: [0.3, 0.7] });
+  socket.emit({ ...first, status: 'failed' });
+  assert.ok(texts(get('watch-activity')).includes('Flow 1 · Attempt 2'));
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  socket.emit(first);
+  socket.emit({ ...first, status: 'passed' });
+  socket.emit({ ...second, status: 'passed' });
+  const { groups, targets, received } = context.latest;
+  assert.equal(received, 5);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].rows[1].status, 'failed');
+  assert.equal(groups[1].rows.length, 1);
+  assert.equal(groups[1].rows[0].status, 'failed');
+  assert.equal(groups[2].title, 'Flow 1 · Attempt 3');
+  assert.equal(groups[2].rows[1].status, 'passed');
+  assert.notEqual(groups[0].id, groups[1].id);
+  assert.deepEqual(Array.from(targets, (target: { id: string; step: number }) => [target.id, target.step]),
+    [[groups[0].id, 2], [groups[1].id, 1]]);
+});
+
+test('Watch keeps the first failure seen by a viewer who missed step 1', async () => {
+  const { context, socket } = await watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const first = { flow: 1, step: 1, action: 'tap', status: 'running' };
+  const second = { ...first, step: 2 };
+  socket.emit({ ...second, status: 'failed' });
+  socket.emit(first);
+  socket.emit({ ...first, point: [0.3, 0.7] });
+  socket.emit({ ...first, status: 'passed' });
+  socket.emit(second);
+  socket.emit({ ...second, status: 'passed' });
+  const { groups, failure, received } = context.latest;
+  assert.equal(received, 3);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].rows[0].status, 'failed');
+  assert.equal(groups[1].rows[1].status, 'passed');
+  assert.equal(failure.id, groups[0].id);
+  assert.equal(failure.step, 2);
+});
+
+test('Watch coalesces interrupted and non-flow updates without creating retries', async () => {
+  const { context, socket } = await watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const first = { flow: 1, step: 1, action: 'tap', status: 'running' };
+  socket.emit(first);
+  socket.emit({ state: 'lagged' });
+  socket.emit(first);
+  socket.emit({ ...first, status: 'passed' });
+  for (const extra of [{ direct: true }, { test: 1 }, { verification, flow: verification.flow }]) {
+    socket.emit({ ...first, ...extra, status: 'failed' });
+    socket.emit({ ...first, ...extra });
+    socket.emit({ ...first, ...extra, status: 'passed' });
+  }
+  assert.equal(context.latest.received, 4);
+  assert.equal(context.latest.groups.length, 4);
+  assert.equal(context.latest.targets.length, 0);
+});
+
+test('Watch bounds flow attempts even after their first steps leave the timeline', async () => {
+  const { context, socket } = await watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const first = { flow: 1, step: 1, action: 'tap', status: 'running' };
+  for (let step = 1; step <= 101; step++) socket.emit({ ...first, step, status: step === 101 ? 'failed' : 'passed' });
+  socket.emit(first);
+  assert.equal(context.latest.groups.length, 2);
+  assert.equal(context.latest.groups[0].rows.length, 99);
+  assert.equal(context.latest.targets[0].step, 101);
+  for (let step = 1; step <= 100; step++) socket.emit({ ...first, step, status: 'passed' });
+  assert.equal(context.latest.groups.length, 1);
+  assert.equal(context.latest.groups[0].title, 'Flow 1 · Attempt 2');
+  assert.equal(context.latest.groups[0].rows.length, 100);
+  assert.equal(context.latest.targets.length, 0);
+  assert.equal(context.latest.received, 201);
+});
+
+test('Watch accepts a verification result after restoring the page and preserves explicit failure locations', async () => {
+  const { context, socket, sockets, lifecycle } = await watchPage();
   vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
   const event = { verification, flow: verification.flow, step: 1, action: 'clear_state', status: 'running' };
   socket.emit(event);
   lifecycle.get('pagehide')!();
   lifecycle.get('pageshow')!();
+  await settle();
   const group = () => context.latest.groups[0];
   assert.equal(group().result.status, 'unknown');
   assert.equal(group().rows[0].status, 'unknown');
@@ -1620,7 +1953,7 @@ test('Watch accepts a verification result after restoring the page and preserves
 });
 
 test('Watch reconnect marks an interrupted step unknown without confusing it with new activity', async () => {
-  const { context, socket, sockets, timers } = watchPage();
+  const { context, socket, sockets, timers } = await watchPage();
   vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
   const event = { flow: 1, step: 1, action: 'tap', status: 'running' };
   socket.emit(event);
@@ -1628,14 +1961,15 @@ test('Watch reconnect marks an interrupted step unknown without confusing it wit
   await settle();
   assert.equal(context.latest.groups[0].rows[0].status, 'unknown');
   timers.get(1000)!();
+  await settle();
   sockets[1].emit({ ...event, status: 'passed' });
   assert.equal(context.latest.groups[0].rows[0].status, 'passed');
   assert.equal(context.latest.received, 1);
   assert.equal(context.latest.failure, undefined);
 });
 
-test('watch groups captured actions, preserves distinct flow steps and closes Test on verification', () => {
-  const { context, socket, get } = watchPage();
+test('watch groups captured actions, preserves distinct flow steps and closes Test on verification', async () => {
+  const { context, socket, get } = await watchPage();
   const activity = get('watch-activity');
   const direct = { flow: 1, step: 1, test: 1, action: 'tap', direct: true };
   socket.emit({ ...direct, status: 'running' });
@@ -1665,8 +1999,8 @@ test('watch groups captured actions, preserves distinct flow steps and closes Te
   assert.equal(groups[3].file, undefined);
 });
 
-test('watch counts distinct arrivals and finds the latest failure across interleaved and pruned groups', () => {
-  const { context, socket } = watchPage();
+test('watch counts distinct arrivals and finds the latest failure across interleaved and pruned groups', async () => {
+  const { context, socket } = await watchPage();
   vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
   const first = { flow: 1, step: 1, action: 'tap', status: 'running' };
   socket.emit(first);
@@ -1697,8 +2031,8 @@ test('watch counts distinct arrivals and finds the latest failure across interle
   assert.equal(context.latest.targets.length, 2);
 });
 
-test('watch failure navigation merges verification reports and removes recovered attempts', () => {
-  const { context, socket } = watchPage();
+test('watch failure navigation merges verification reports and removes recovered attempts', async () => {
+  const { context, socket } = await watchPage();
   vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
   const event = { verification, flow: verification.flow, step: 2, action: 'tap', status: 'failed' };
   const other = { flow: verification.flow, step: 2, action: 'visible', status: 'failed' };
@@ -1718,7 +2052,7 @@ test('watch failure navigation merges verification reports and removes recovered
 });
 
 test('watch retains verified files after 100 rows and uses only explicit local copy and download actions', async () => {
-  const { context, socket, timers, get } = watchPage();
+  const { context, socket, timers, get } = await watchPage();
   const copies: string[] = [];
   const downloads: string[] = [];
   const revoked: string[] = [];
@@ -1739,6 +2073,7 @@ test('watch retains verified files after 100 rows and uses only explicit local c
     socket.emit({ flow: 4, step, action: 'scroll', point: [0.5, 0.8], end: [0.5, 0.2], status: 'passed' });
   }
   socket.emit({ state: 'ended' });
+  await settle();
   const [kept, recent] = context.latest.groups;
   assert.equal(kept.result.label, 'Passed');
   assert.equal(kept.rows.length, 0);
@@ -1758,8 +2093,8 @@ test('watch retains verified files after 100 rows and uses only explicit local c
   assert.deepEqual(revoked, ['blob:local']);
 });
 
-test('watch ignores malformed capture metadata and never adds YAML actions to rejected or oversized attempts', () => {
-  const { context, socket } = watchPage();
+test('watch ignores malformed capture metadata and never adds YAML actions to rejected or oversized attempts', async () => {
+  const { context, socket } = await watchPage();
   vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
   const passed = { status: 'passed', yaml: verifiedSource };
   for (const invalid of [{ flow: 0 }, { attempt: 1.5 }, { steps: -1 }, { refined: 'yes' }, { name: 'a\nb' }, { name: 'é'.repeat(65) }]) {
@@ -1837,6 +2172,45 @@ test('selector patch review copies only the selected operation, never an entire 
   page.context.navigator.clipboard = undefined;
   await controls[2].listeners.get('click')!({});
   assert.equal(controls[2].textContent, 'Select the text to copy it');
+  assert.deepEqual(page.posted, []);
+});
+
+test('Runs show switch outcomes without inferring a press from status or echoing unknown evidence', async () => {
+  const id = '00000000-0000-0000-0000-00000000a001';
+  const rows = [
+    { name: 'turn_on', status: 'passed', stateChange: 'already_satisfied' },
+    { name: 'turn_off', status: 'passed', stateChange: 'changed', reach: 'verified', effect: 'confirmed' },
+    { name: 'turn_off', status: 'failed', stateChange: 'refused' },
+    { name: 'turn_on', status: 'failed', stateChange: 'failed', reach: 'verified', effect: 'failed' },
+    { name: 'turn_on', status: 'failed', stateChange: 'uncertain' },
+    { name: 'turn_off', status: 'failed', stateChange: 'uncertain', reach: 'verified' },
+    { name: 'turn_on', status: 'passed' },
+    { name: 'turn_off', status: 'failed', stateChange: 'private value' },
+    { name: 'tap', status: 'passed', stateChange: 'already_satisfied' },
+    { name: 'turn_on', status: 'failed', stateChange: 'already_satisfied' },
+  ];
+  const page = fleetPage(address => address === `/api/v1/runs/${id}` ? { status: 200, body: {
+    id, status: 'failed', createdAt: NOW, flows: rows.map((step, idx) => ({
+      idx, name: 'Setting', status: step.status, steps: [{ durationMs: 1, ...step }],
+    })),
+  } } : { status: 401, body: {} }, `?run=${id}`);
+  await settle();
+  loadLibrary(page);
+  vm.runInContext(runsScript(), page.context);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const content = texts(page.element('run-content')).join(' ');
+  const results = dashboard(page).workspace().runs;
+  assert.ok(results && 'run' in results);
+  const expected = [
+    'Already on · No press needed', 'Target verified · Turned off', 'Press refused · No input sent',
+    'Target verified · Did not turn on', 'Switch state uncertain', 'Target verified · Switch state uncertain',
+    '', '', '', '',
+  ];
+  assert.deepEqual(Array.from(results.run.flows, flow => flow.steps![0].evidence), expected);
+  for (const label of expected.filter(Boolean)) assert.ok(content.includes(label), label);
+  assert.ok(!content.includes('private value'));
   assert.deepEqual(page.posted, []);
 });
 
@@ -4750,8 +5124,22 @@ test('device builds show their actual target and minimum system without opening 
   }
 });
 
-test('Watch identifies commands and network changes without exposing their inputs', () => {
-  const { socket, get } = watchPage();
+test('Watch shows switch intent once per step and ignores noncanonical names', async () => {
+  const { socket, get } = await watchPage();
+  socket.emit({ flow: 1, step: 1, action: 'turn_on', status: 'running' });
+  socket.emit({ flow: 1, step: 1, action: 'turn_on', status: 'passed', point: [0.2, 0.3] });
+  socket.emit({ flow: 1, step: 2, action: 'turn_off', status: 'failed' });
+  socket.emit({ flow: 1, step: 3, action: 'turnOn', status: 'passed' });
+  socket.emit({ flow: 1, step: 4, action: 'turn_on', status: 'passed', characters: 2 });
+  socket.emit({ flow: 1, step: 5, action: 'turn_off', status: 'passed', point: [1.2, 0.3] });
+  const labels = texts(get('watch-activity'));
+  assert.equal(labels.filter(label => label === '1. Turn on').length, 1);
+  assert.ok(labels.includes('2. Turn off'));
+  assert.ok(!labels.some(label => /^[345]\. /.test(label)));
+});
+
+test('Watch identifies commands and network changes without exposing their inputs', async () => {
+  const { socket, get } = await watchPage();
   socket.emit({ flow: 1, step: 1, action: 'run_in_guest', status: 'passed', arguments: ['private'] });
   socket.emit({ flow: 1, step: 2, action: 'network', status: 'running' });
   const labels = texts(get('watch-activity'));

@@ -96,7 +96,7 @@ pub fn baselines(client: &HttpClient) -> Result<Value, Problem> {
 /// The devices that do not exist yet and that Macs of this token's pools could make.
 pub fn catalog(client: &HttpClient, filters: &Map<String, Value>) -> Result<Value, Problem> {
     if client.asks_for_real_devices() {
-        return Err("A catalog has simulators and emulators only. Leave out --physical.".into());
+        return Err("A catalog lists only virtual devices. Use devices list --physical.".into());
     }
     tether_hub_link::device_filter::DeviceFilter::catalog(filters.clone())?;
     page(client, &device_path("/api/v1/catalog", filters)?).map_err(|problem| {
@@ -719,10 +719,14 @@ fn check_phones(client: &HttpClient, page: &Value) -> Result<(), Problem> {
     if phones || !client.asks_for_real_devices() {
         return Ok(());
     }
-    Err(Problem::new(
+    Err(no_lab_phones())
+}
+
+pub(crate) fn no_lab_phones() -> Problem {
+    Problem::new(
         Code::HubTooOld,
-        "This hub does not lend lab phones. Update the hub, or leave out --physical.",
-    ))
+        "This hub does not lend lab phones. Update the hub.",
+    )
 }
 
 /// Fails when the caller asked for builds of one target and the hub is from before it told them

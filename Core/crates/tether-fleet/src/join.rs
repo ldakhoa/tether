@@ -6,6 +6,7 @@
 //! Each link is one entry of the hub and one device at a time. Run with another link, the machine
 //! lends one more; run without one, it changes what it lends.
 
+mod cleanup;
 mod live;
 mod record;
 #[cfg(test)]
@@ -21,13 +22,15 @@ use tether_fleet_client::menu::{Menu, Row};
 use tether_fleet_client::render::print_json;
 use tether_fleet_client::session::exit;
 use tether_fleet_client::switches::{self, Switch};
-use tether_hub_link::baseline::{Baseline, Hardware, Platform, auto};
+use tether_hub_link::baseline::{Baseline, MISSING, Platform, auto};
 use tether_hub_link::lease::Feature;
 use tether_hub_link::mac_join::Link;
 use tether_service::files;
 
 use crate::doctor::{Check, Status};
 use crate::workers::config::MAX_SLOTS;
+use crate::workers::recover::Leaving;
+use crate::workers::store::{self, DirLock};
 use record::{Choice, Device, Folder, Record};
 
 const HELP: &str =
@@ -240,6 +243,8 @@ struct World<'a> {
     check_updates: &'a dyn Fn() -> Result<(), String>,
     /// Runs `tether-fleet worker <words> --json`: whether it succeeded, and what it printed.
     worker: &'a Work<'a>,
+    /// Apply cleanup to the checked joined pool without reopening the workers file.
+    empty: &'a dyn Fn(&Leaving<'_>) -> Result<Value, String>,
     /// Runs the workers here until they are stopped.
     run_here: &'a dyn Fn(&Path) -> Result<i32, String>,
     pause: &'a dyn Fn(Duration),
@@ -247,19 +252,29 @@ struct World<'a> {
 
 impl World<'_> {
     fn run(&self, request: &Request) -> Result<i32, Failure> {
+        // A join must not replace a slot or token during a committed leave.
+        let guard = if request.verb == Verb::Status {
+            None
+        } else {
+            cleanup::lock(&self.folder).map_err(failed)?
+        };
+        let pending = cleanup::Pending::load(&self.folder).map_err(failed)?;
+        if pending.is_some() && request.verb != Verb::Leave {
+            return Err(failed(
+                "This machine is leaving the fleet. Finish with tether-fleet join leave.",
+            ));
+        }
         match request.verb {
-            Verb::Join => self.join(request),
+            Verb::Join => self.join(request, guard),
             Verb::Status => self.status(request.json),
-            Verb::Leave => self.leave(request.yes, request.json),
+            Verb::Leave => self.leave(request.yes, request.json, pending),
         }
     }
 
     /// Runs `tether-fleet worker <verb>` on this machine's file.
-    fn work(&self, verb: &str, more: &[&str]) -> Result<(bool, Value), String> {
+    fn work(&self, verb: &str) -> Result<(bool, Value), String> {
         let file = self.folder.workers();
-        let mut words = vec![verb, files::text(&file)?];
-        words.extend(more);
-        (self.worker)(&words)
+        (self.worker)(&[verb, files::text(&file)?])
     }
 
     /// What the supervisor says; nothing before there is one.
@@ -267,8 +282,7 @@ impl World<'_> {
         if !self.folder.workers().is_file() || !self.folder.pool().is_dir() {
             return Value::Null;
         }
-        self.work("status", &[])
-            .map_or(Value::Null, |(_, said)| said)
+        self.work("status").map_or(Value::Null, |(_, said)| said)
     }
 
     fn is_served(&self) -> bool {
@@ -396,8 +410,21 @@ impl World<'_> {
         Ok(())
     }
 
-    fn join(&self, request: &Request) -> Result<i32, Failure> {
+    /// Validate the joined paths, then keep the complete file for comparison. The
+    /// worker parser expands defaults and moves some targets out of its target list.
+    fn configured(&self, record: Option<&Record>) -> Result<Option<Value>, Failure> {
+        let Some((_, bytes)) = self.folder.workers_for(record).map_err(failed)? else {
+            return Ok(None);
+        };
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| failed("Cannot compare the settings in the joined workers file."))
+    }
+
+    fn join(&self, request: &Request, guard: Option<DirLock>) -> Result<i32, Failure> {
         let record = Record::load(&self.folder).map_err(failed)?;
+        let configured = self.configured(record.as_ref())?;
+        let drain = self.folder.drain().map_err(failed)?;
         let asks = !request.yes;
         if asks && (request.json || !self.person.here()) {
             return Err(usage(
@@ -461,42 +488,93 @@ impl World<'_> {
             }
             (self.check_updates)().map_err(failed)?;
         }
-        // Starting it anew would interrupt whoever uses a device.
+        // An older join could stop after saving a different Android choice or
+        // permission. Compare every target and setting before skipping a restart.
         if let Some(record) = &record
             && link.is_none()
             && record.choice == choice
+            && !record.restart_pending
             && choice.at_login
+            && let Some(saved) = &configured
+            && self
+                .configuration(record, false)
+                .is_ok_and(|expected| expected == *saved)
+            && drain.is_none()
             && self.is_served()
         {
-            self.say(record, &[], request.json);
-            return Ok(exit::OK);
+            let workers = self.workers();
+            if workers["running"] == true && slots(&workers).count() == devices {
+                self.say(record, &[], request.json, &workers);
+                return Ok(exit::OK);
+            }
         }
         if asks && !self.may_interrupt()? {
             println!("Nothing was changed.");
             return Ok(exit::OK);
         }
-        let old = record.as_ref().map(|record| record.choice.clone());
-        let record = self.enroll(link.as_ref(), record, choice)?;
+        // Don't create a folder for a declined or invalid first join. Someone else
+        // may have finished joining while we were checking the machine or asking.
+        self.check_alone()?;
+        let _guard = if let Some(guard) = guard {
+            guard
+        } else {
+            files::private_folder(&self.folder.0).map_err(failed)?;
+            cleanup::lock(&self.folder)
+                .map_err(failed)?
+                .ok_or_else(|| failed("Cannot lock the new join folder."))?
+        };
+        if cleanup::Pending::load(&self.folder)
+            .map_err(failed)?
+            .is_some()
+            || Record::load(&self.folder).map_err(failed)? != record
+            || self.configured(record.as_ref())? != configured
+        {
+            return Err(failed(
+                "The joined files changed during setup. Check tether-fleet join status and try again.",
+            ));
+        }
+        let old = record
+            .as_ref()
+            .map(|r| (r.choice.clone(), r.restart_pending));
+        let mut record = self.enroll(link.as_ref(), record, choice)?;
         let started = self.start(&record, link.is_some(), request.json).map_err(|problem| {
             // What ran before goes on, so `status` has to tell what that allows.
-            let choice = old.unwrap_or_else(|| record.choice.clone());
-            let kept = (Record { choice, ..record.clone() }).save(&self.folder);
+            if let Some((choice, restart_pending)) = old {
+                record.choice = choice;
+                record.restart_pending = restart_pending;
+            }
+            let kept = record.save(&self.folder);
             let kept = kept.err().map(|error| format!("\n{error}")).unwrap_or_default();
             failed(format!(
                 "{problem}{kept}\nThis machine keeps its place in the fleet. Once that is solved, run tether-fleet join again without the link."
             ))
         })?;
+        if record.restart_pending {
+            record.restart_pending = false;
+            record.save(&self.folder).map_err(failed)?;
+        }
+        // A drained service can start without lending. Only reopen after the new
+        // service has come up. A foreground supervisor runs here until it stops.
+        if let Some(drain) = &drain {
+            drain.resume().map_err(failed)?;
+        }
         let Some(notes) = started else {
             eprintln!(
                 "Lending to {}. Control-C ends it; tether-fleet join starts it again.",
                 record.hub
             );
-            return (self.run_here)(&self.folder.workers()).map_err(failed);
+            let result = (self.run_here)(&self.folder.workers());
+            if result != Ok(exit::OK)
+                && let Some(drain) = drain
+            {
+                drain.restore().map_err(failed)?;
+            }
+            return result.map_err(failed);
         };
         if !request.json {
             self.wait_for_a_device();
         }
-        self.say(&record, &notes, request.json);
+        self.say(&record, &notes, request.json, &self.workers());
         Ok(exit::OK)
     }
 
@@ -612,9 +690,14 @@ impl World<'_> {
         record: Option<Record>,
         choice: Choice,
     ) -> Result<Record, Failure> {
+        let restart_pending = choice.at_login && self.is_served();
         let Some(link) = link else {
             let before = record.ok_or_else(|| failed("This machine has not joined a fleet."))?;
-            let record = Record { choice, ..before };
+            let record = Record {
+                choice,
+                restart_pending,
+                ..before
+            };
             record.save(&self.folder).map_err(failed)?;
             return Ok(record);
         };
@@ -622,10 +705,19 @@ impl World<'_> {
         let new = record.is_none();
         let mut record = record.unwrap_or_else(|| Record::new(link.origin.clone()));
         record.choice = choice;
+        record.restart_pending = restart_pending;
         let slot = record.devices.len() + 1;
-        files::private_folder(&self.folder.0).map_err(failed)?;
-        files::private_folder(&self.folder.tokens()).map_err(failed)?;
-        files::write_private(&self.folder.token(slot), "").map_err(failed)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        store::ensure_dir(&self.folder.tokens()).map_err(failed)?;
+        // An interrupted enrollment can leave a token before its record. Never
+        // overwrite it or exchange another single-use link for the same slot.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(self.folder.token(slot))
+            .and_then(|file| file.sync_all())
+            .map_err(|_| failed("Cannot reserve the next token. Inspect the joined tokens before trying again. The link was not used."))?;
         let joined = (self.exchange)(link).map_err(|problem| {
             let _ = files::remove(&self.folder.token(slot));
             if new {
@@ -686,34 +778,31 @@ impl World<'_> {
         result
     }
 
-    /// Makes the pool, the recipes and the workers file, and checks them. Answers with warnings.
-    fn prepare(&self, record: &Record, adds: bool) -> Result<Vec<String>, String> {
-        files::private_folder(&self.folder.pool())?;
-        // `leave` drains the pool, and may have stopped before it could delete it.
-        let drain = self.folder.pool().join(crate::workers::paths::POOL_DRAIN);
-        match std::fs::remove_dir(&drain) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("Could not delete {}: {error}", drain.display()));
-            }
-            _ => {}
-        }
-        // A pool takes recipes once it has slots.
-        for slot in 1..=record.devices.len() {
-            files::private_folder(&self.folder.pool().join(slot.to_string()))?;
-        }
+    /// Keep the order the person chose. Only create recipes after confirmation.
+    fn configuration(&self, record: &Record, create: bool) -> Result<Value, String> {
         let mut pins = Vec::new();
         for package in &record.choice.android {
             let image = (self.images.iter())
                 .find(|image| image.package() == *package)
                 .ok_or_else(|| format!("{package} is not installed."))?;
-            pins.push(recipe(&self.folder.pool(), image)?.pin());
+            pins.push(recipe(&self.folder.pool(), image, create)?.pin());
         }
-        let text = serde_json::to_string_pretty(&workers_file(record, &pins, &self.folder))
+        Ok(workers_file(record, &pins, &self.folder))
+    }
+
+    /// Makes the pool, the recipes and the workers file, and checks them. Answers with warnings.
+    fn prepare(&self, record: &Record, adds: bool) -> Result<Vec<String>, String> {
+        files::private_folder(&self.folder.pool())?;
+        // A pool takes recipes once it has slots.
+        for slot in 1..=record.devices.len() {
+            files::private_folder(&self.folder.pool().join(slot.to_string()))?;
+        }
+        let text = serde_json::to_string_pretty(&self.configuration(record, true)?)
             .map_err(|error| error.to_string())?;
         files::write_private(&self.folder.workers(), &text)?;
         let mut warnings = Vec::new();
         for verb in ["setup", "check"] {
-            let (ok, said) = self.work(verb, &[])?;
+            let (ok, said) = self.work(verb)?;
             if !ok {
                 // The file is this command's own, so what `check` finds is the machine's.
                 if adds || verb == "setup" {
@@ -736,10 +825,9 @@ impl World<'_> {
         }
     }
 
-    fn say(&self, record: &Record, notes: &[String], json: bool) {
-        let workers = self.workers();
+    fn say(&self, record: &Record, notes: &[String], json: bool, workers: &Value) {
         if json {
-            let mut told = self.told(record, &workers);
+            let mut told = self.told(record, workers);
             told["notes"] = json!(notes);
             print_json(&told);
             return;
@@ -750,7 +838,7 @@ impl World<'_> {
             record.names()
         );
         println!("{}", self.offered(record));
-        println!("{}", now(&workers));
+        println!("{}", now(workers));
         if !notes.is_empty() {
             println!("\nStill yours to do:");
             for note in notes {
@@ -841,11 +929,30 @@ impl World<'_> {
         Ok(record)
     }
 
-    fn leave(&self, yes: bool, json: bool) -> Result<i32, Failure> {
-        let Some(record) = self.joined(json, "left")? else {
-            return Ok(exit::OK);
+    fn service_stopped(&self) -> Result<(), String> {
+        if self.service.installed().is_some() {
+            return Err("The workers service is still installed. Stop it before leaving.".into());
+        }
+        Ok(())
+    }
+
+    fn leave(
+        &self,
+        yes: bool,
+        json: bool,
+        pending: Option<cleanup::Pending>,
+    ) -> Result<i32, Failure> {
+        let (record, ready) = if let Some(pending) = &pending {
+            self.service_stopped().map_err(failed)?;
+            (pending.record().clone(), None)
+        } else {
+            let Some(record) = self.joined(json, "left")? else {
+                return Ok(exit::OK);
+            };
+            let checked = self.folder.for_leave(&record).map_err(failed)?;
+            self.check_alone()?;
+            (record, Some(checked))
         };
-        self.check_alone()?;
         if !yes {
             if json || !self.person.here() {
                 return Err(usage(
@@ -864,19 +971,13 @@ impl World<'_> {
         if !json {
             eprintln!("Stopping…");
         }
-        if self.service.installed().is_some() {
-            self.service.remove().map_err(failed)?;
+        if let Some((file, original)) = ready {
+            self.empty_and_leave(&record, &file, &original)?;
+        } else if let Some(pending) = pending {
+            pending
+                .finish(&self.folder, true, || self.service_stopped())
+                .map_err(failed)?;
         }
-        if self.folder.workers().is_file() && self.folder.pool().is_dir() {
-            let (clean, said) = self.work("empty", &["--apply"]).map_err(failed)?;
-            if !clean {
-                return Err(failed(format!(
-                    "Some devices could not be deleted, so their files stay: {}",
-                    sentences(&said)
-                )));
-            }
-        }
-        self.folder.delete().map_err(failed)?;
         if json {
             print_json(&json!({"left": true, "hub": record.hub, "hosts": record.devices}));
         } else {
@@ -890,6 +991,48 @@ impl World<'_> {
             );
         }
         Ok(exit::OK)
+    }
+
+    fn empty_and_leave(
+        &self,
+        record: &Record,
+        file: &crate::workers::config::WorkersFile,
+        original: &record::Layout,
+    ) -> Result<(), Failure> {
+        let unchanged = || {
+            let (_, current) = self.folder.for_leave(record).map_err(failed)?;
+            if &current != original {
+                return Err(failed(
+                    "The joined files changed. Inspect them before leaving.",
+                ));
+            }
+            cleanup::check_events(&self.folder).map_err(failed)
+        };
+        unchanged()?;
+        self.check_alone()?;
+        if self.service.installed().is_some() {
+            self.service.remove().map_err(failed)?;
+        }
+        let stopped = || {
+            unchanged()?;
+            self.service_stopped().map_err(failed)
+        };
+        stopped()?;
+        let joined = Leaving::take(file).map_err(failed)?;
+        stopped()?;
+        let said = (self.empty)(&joined).map_err(failed)?;
+        if said["clean"] != true || said["applied"] != true {
+            return Err(failed(format!(
+                "Some devices could not be deleted, so their files stay: {}",
+                sentences(&said)
+            )));
+        }
+        stopped()?;
+        let _locks = crate::workers::recover::lock_empty_pool(&joined).map_err(failed)?;
+        stopped()?;
+        cleanup::Pending::commit(&self.folder, record, original)
+            .and_then(|pending| pending.finish(&self.folder, false, || self.service_stopped()))
+            .map_err(failed)
     }
 }
 
@@ -931,17 +1074,18 @@ fn kind(image: &SystemImage) -> &str {
     }
 }
 
-/// The recipe that starts a phone from `image`, made when the pool has none.
-fn recipe(pool: &Path, image: &SystemImage) -> Result<Baseline, String> {
+/// The recipe that starts a phone from `image`, made only when requested and absent.
+fn recipe(pool: &Path, image: &SystemImage, create: bool) -> Result<Baseline, String> {
     let id = format!(
         "{}@1",
         auto::slug(&format!("{}-{}", image.platform, image.tag))
     );
     let spec = format!("phone@{}", image.relative_folder());
-    let made = Baseline::load(pool, &id).or_else(|_| {
-        Baseline::create_with(pool, &id, Platform::Android, &spec, Hardware::default())
-    })?;
-    if made.spec() != spec {
+    let made = match Baseline::load(pool, &id) {
+        Err(MISSING) if create => Baseline::create(pool, &id, Platform::Android, &spec)?,
+        found => found?,
+    };
+    if made.platform() != Platform::Android || made.spec() != spec || made.image().is_some() {
         return Err(format!(
             "The recipe {id} in {} starts another image.",
             pool.display()
@@ -950,23 +1094,25 @@ fn recipe(pool: &Path, image: &SystemImage) -> Result<Baseline, String> {
     Ok(made)
 }
 
+fn permissions(choice: &Choice) -> (Vec<&'static str>, Vec<Feature>, bool) {
+    let mut approve = Vec::new();
+    let mut offer = Vec::new();
+    let mut updates = false;
+    for given in switches::given(&ALLOWED, &choice.allowed) {
+        match given {
+            Gives::Tool(name) => approve.push(*name),
+            Gives::Offer(feature) => offer.push(*feature),
+            Gives::Updates => updates = true,
+        }
+    }
+    (approve, offer, updates)
+}
+
 /// The file `tether-fleet worker` reads. Every device is kept started; with several versions of
 /// Android the first ones get the devices that are left over.
 fn workers_file(record: &Record, pins: &[String], folder: &Folder) -> Value {
     let total = record.devices.len();
-    let gives = || switches::given(&ALLOWED, &record.choice.allowed);
-    let approve: Vec<&str> = gives()
-        .filter_map(|given| match given {
-            Gives::Tool(name) => Some(*name),
-            Gives::Offer(_) | Gives::Updates => None,
-        })
-        .collect();
-    let offer: Vec<Feature> = gives()
-        .filter_map(|given| match given {
-            Gives::Offer(feature) => Some(*feature),
-            Gives::Tool(_) | Gives::Updates => None,
-        })
-        .collect();
+    let (approve, offer, hub_updates) = permissions(&record.choice);
     let targets: Vec<Value> = (pins.iter().enumerate())
         .map(|(at, pin)| {
             let count = total / pins.len() + usize::from(at < total % pins.len());
@@ -976,7 +1122,7 @@ fn workers_file(record: &Record, pins: &[String], folder: &Folder) -> Value {
     json!({
         "version": 1,
         "hub": record.hub,
-        "hub_updates": gives().any(|given| matches!(given, Gives::Updates)),
+        "hub_updates": hub_updates,
         "pool": folder.pool(),
         "state": folder.state(),
         "tokens": folder.tokens(),

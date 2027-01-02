@@ -147,12 +147,20 @@ fn sample_and_display_consume_the_same_projection() {
     for word in ["1.1.0", "1.2.0", "Observing", "300 s", "Eligible"] {
         assert!(text.contains(word));
     }
+    let deadline = sim.control.schedule.active().unwrap().deadline;
     sim.pause();
     assert_eq!(sim.control.rows[0].healthy_for, 0);
     let mut resumed = Simulation::restore(sim.save().unwrap().as_bytes()).unwrap();
     resumed.advance().unwrap();
     assert_eq!(sim, resumed);
     resumed.resume().unwrap();
+    let saved = resumed.clone();
+    assert!(resumed.resume().is_err());
+    assert_eq!(resumed, saved);
+    assert_eq!(
+        resumed.control.schedule.active().unwrap().deadline,
+        deadline
+    );
     let end = finish(resumed);
     assert_eq!(end.control.state, State::Complete);
     assert_eq!(installs(&end.services[0]), 1);
@@ -232,6 +240,30 @@ fn recheck_identity_approval_and_staged_bytes_before_switching() {
                     .contains(&Operation::StartWorkers)
             );
         }
+    }
+}
+
+#[test]
+fn resume_never_adopts_an_independent_drain() {
+    for stage in [None, Some(Stage::Checking), Some(Stage::Copying)] {
+        let mut sim = match stage {
+            None => {
+                let mut selected = Simulation::new(Case::Pilot);
+                selected.advance().unwrap();
+                selected
+            }
+            Some(stage) => after(stage),
+        };
+        sim.pause();
+        sim.services[0].drained = true;
+        let before = sim.services[0].clone();
+        let mut resumed = Simulation::restore(sim.save().unwrap().as_bytes()).unwrap();
+        resumed.resume().unwrap();
+        let end = finish(resumed);
+        assert_eq!(end.control.state, State::Stopped);
+        assert_eq!(end.control.rows[0].phase, Phase::Quarantined);
+        assert_eq!(end.control.rows[0].incident, Some(Incident::Changed));
+        assert_eq!(end.services[0], before);
     }
 }
 
@@ -446,7 +478,17 @@ fn a_different_policy_or_an_impossible_phase_cannot_enable_dispatch() {
 #[test]
 fn recheck_a_verified_member_before_expanding_or_finishing() {
     for case in [Case::Pilot, Case::Success] {
-        for change in ["generation", "disconnect", "stop"] {
+        for change in [
+            "generation",
+            "disconnect",
+            "stop",
+            "migration",
+            "rollback",
+            "prior",
+            "permission",
+            "backup",
+            "compatibility",
+        ] {
             let mut sim = Simulation::new(case);
             for _ in 0..30 {
                 sim.advance().unwrap();
@@ -458,13 +500,98 @@ fn recheck_a_verified_member_before_expanding_or_finishing() {
             match change {
                 "generation" => sim.services[0].generation += 1,
                 "disconnect" => sim.services[0].connected = false,
-                _ => sim.services[0].desired = false,
+                "stop" => sim.services[0].desired = false,
+                "migration" => sim.services[0].migration = Migration::Failed,
+                "rollback" => sim.services[0].rollback = Rollback::Failed,
+                "prior" => sim.services[0].saved.as_mut().unwrap().digest[0] ^= 1,
+                "permission" => sim.services[0].approved_return = None,
+                "backup" => sim.services[0].backup_ready = false,
+                "compatibility" => sim.services[0].compatible = false,
+                _ => unreachable!(),
             }
+            let before = sim.services.clone();
             let end = finish(sim);
-            assert_eq!(end.control.state, State::Stopped);
+            assert_eq!(end.control.state, State::Stopped, "{change}");
             assert_eq!(end.control.rows[0].phase, Phase::Quarantined);
+            assert_eq!(end.services, before, "{change}");
             assert!(end.services.iter().skip(1).all(|h| h.operations.is_empty()));
         }
+    }
+}
+
+#[test]
+fn a_stale_updater_receipt_cannot_start_observation_or_expand_a_verified_pilot() {
+    for verified in [false, true] {
+        let mut sim = Simulation::new(Case::Success);
+        for _ in 0..30 {
+            sim.advance().unwrap();
+            if (verified && sim.control.rows[0].phase == Phase::Verified)
+                || (!verified
+                    && sim.services[0]
+                        .operations
+                        .contains(&Operation::StartWorkers))
+            {
+                break;
+            }
+        }
+        sim.pause();
+        let phase = if verified {
+            Phase::Verified
+        } else {
+            Phase::Observing
+        };
+        assert_eq!(sim.control.rows[0].phase, phase);
+        for change in ["missing", "id", "failed", "old", "future"] {
+            let mut changed = sim.clone();
+            let progress = &mut changed.services[0].progress;
+            match change {
+                "missing" => *progress = None,
+                "id" => progress.as_mut().unwrap().id.push('0'),
+                "failed" => {
+                    progress.as_mut().unwrap().outcome = Some(tether_update::Outcome::Failed)
+                }
+                "old" => progress.as_mut().unwrap().started_at = 0,
+                "future" => {
+                    let later = if verified {
+                        changed.control.now as i64 + 1
+                    } else {
+                        i64::MAX
+                    };
+                    progress.as_mut().unwrap().finished_at = Some(later);
+                }
+                _ => unreachable!(),
+            }
+            let before = changed.services.clone();
+            let mut resumed = Simulation::restore(changed.save().unwrap().as_bytes()).unwrap();
+            resumed.resume().unwrap();
+            let end = finish(resumed);
+            assert_eq!(end.control.state, State::Stopped, "{phase:?} {change}");
+            assert_eq!(end.control.rows[0].phase, Phase::Quarantined);
+            assert_eq!(end.control.rows[0].incident, Some(Incident::Changed));
+            assert_eq!(end.services, before);
+        }
+    }
+}
+
+#[test]
+fn health_cannot_precede_the_restart_it_certifies() {
+    for elapsed in [300, 600] {
+        let mut sim = Simulation::new(Case::Success);
+        for _ in 0..30 {
+            sim.advance().unwrap();
+            if sim.control.rows[0].healthy_for == elapsed {
+                break;
+            }
+        }
+        assert_eq!(sim.control.rows[0].healthy_for, elapsed);
+        let first = sim.control.now - elapsed;
+        sim.services[0].progress.as_mut().unwrap().finished_at = Some((first + 1) as i64);
+        let before = sim.services.clone();
+        let end = finish(sim);
+        assert_eq!(end.control.state, State::Stopped);
+        assert_eq!(end.control.rows[0].phase, Phase::Quarantined);
+        assert_eq!(end.control.rows[0].incident, Some(Incident::Changed));
+        assert_eq!(end.services, before);
     }
 }
 
@@ -495,6 +622,60 @@ fn a_sibling_losing_consent_blocks_the_entire_switch() {
                 .operations
                 .contains(&Operation::StartWorkers)
         );
+    }
+}
+
+#[test]
+fn recovery_leaves_a_replacement_host_alone_after_a_sibling_stops() {
+    let mut sim = Simulation::new(Case::Success);
+    for _ in 0..50 {
+        sim.advance().unwrap();
+        if sim.services[1].drained && sim.services[2].drained {
+            break;
+        }
+    }
+    sim.pause();
+    assert_eq!(sim.control.rows[1].phase, Phase::Switching);
+    assert_eq!(sim.control.rows[2].phase, Phase::Switching);
+    sim.services[1].desired = false;
+    sim.services[2].generation += 1;
+    sim.services[2].staged = Some(b"replacement".to_vec());
+    let before = sim.services.clone();
+    sim.resume().unwrap();
+    let end = finish(sim);
+    assert_eq!(end.control.state, State::Stopped);
+    assert_eq!(end.control.rows[1].incident, Some(Incident::OperatorStop));
+    assert_eq!(end.control.rows[2].incident, Some(Incident::Changed));
+    assert_eq!(end.control.rows[2].phase, Phase::Quarantined);
+    assert_eq!(end.services, before);
+}
+
+#[test]
+fn recovery_leaves_a_replacement_host_alone_across_return_confirmation() {
+    for confirmed in [false, true] {
+        let mut sim = Simulation::new(Case::BatchFailure);
+        for _ in 0..70 {
+            sim.advance().unwrap();
+            if sim.services[1].operations.contains(&Operation::Restore) {
+                break;
+            }
+        }
+        assert_eq!(sim.services[1].rollback, Rollback::Returned);
+        if confirmed {
+            sim.confirm();
+            assert_eq!(sim.control.rows[1].phase, Phase::Restored);
+        }
+        sim.services[1].generation += 1;
+        sim.services[1].staged = Some(b"replacement".to_vec());
+        sim.services[1].rollback = Rollback::Eligible;
+        let replacement = sim.services[1].clone();
+        let end = finish(sim);
+        assert_eq!(end.control.state, State::Stopped);
+        assert_eq!(end.control.rows[1].phase, Phase::Quarantined);
+        assert_eq!(end.control.rows[1].incident, Some(Incident::Changed));
+        assert_eq!(end.services[1], replacement, "confirmed {confirmed}");
+        assert_eq!(end.control.rows[2].phase, Phase::Restored);
+        assert!(end.services[3].operations.is_empty());
     }
 }
 

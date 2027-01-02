@@ -7,7 +7,7 @@ use tether_update::schedule::{
 };
 use tether_update::{Request, Stage, Version};
 
-use super::report::{Incident, Phase, Role, State};
+use super::report::{Incident, Migration, Phase, Role, Rollback, State};
 use super::runner;
 use super::services::{Host, Image, Package, version};
 
@@ -253,6 +253,44 @@ impl Simulation {
             .collect()
     }
 
+    // A later controller check cannot give an old or replaced updater result fresh credit.
+    fn current_receipt(&self, i: usize) -> bool {
+        let Some(progress) = &self.services[i].progress else {
+            return false;
+        };
+        let row = &self.control.rows[i];
+        let schedule = &self.control.schedule;
+        let id = i.to_string();
+        let (start, end) = if row.phase == Phase::Verified {
+            let Some(times) = schedule.verification_times(&id) else {
+                return false;
+            };
+            times
+        } else {
+            let Some(batch) = schedule.active() else {
+                return false;
+            };
+            (batch.started_at, self.control.now)
+        };
+        // A receipt dated partway through the observation would invalidate the earlier work.
+        let last = match row.last_sample {
+            Some(last) if last <= end => last,
+            None if row.phase == Phase::Observing && row.healthy_for == 0 => end,
+            _ => return false,
+        };
+        let Some(first) = last.checked_sub(row.healthy_for) else {
+            return false;
+        };
+        let Some(request) = runner::issued(start, &self.package.release, &id, row.prior) else {
+            return false;
+        };
+        runner::returned(&request, row.prior, progress)
+            && u64::try_from(progress.started_at).is_ok_and(|time| time >= start)
+            && progress
+                .finished_at
+                .is_some_and(|time| u64::try_from(time).is_ok_and(|time| time <= first))
+    }
+
     pub(super) fn drift(&self, i: usize) -> Option<Incident> {
         let row = &self.control.rows[i];
         let service = &self.services[i];
@@ -261,8 +299,14 @@ impl Simulation {
                 || service.generation != row.generation)
                 .then_some(Incident::Changed);
         }
+        if matches!(row.phase, Phase::Observing | Phase::Verified) && !self.current_receipt(i) {
+            return Some(Incident::Changed);
+        }
         if row.phase != Phase::Verified {
-            return None;
+            return row
+                .phase
+                .stage()
+                .and_then(|stage| service.check_drain(stage).err());
         }
         let release = &self.package.release;
         if !service.desired {
@@ -271,6 +315,12 @@ impl Simulation {
             Some(Incident::Disconnected)
         } else if !service.allowed {
             Some(Incident::Service)
+        } else if service.migration != Migration::Applied {
+            Some(Incident::Migration)
+        } else if service.rollback == Rollback::Failed {
+            Some(Incident::Rollback)
+        } else if service.rollback != Rollback::Eligible || !service.has_backup(row.prior) {
+            Some(Incident::Compatibility)
         } else if service.drained
             || service.installed.version != release.version
             || service.installed.schema != 2
@@ -392,8 +442,10 @@ impl Simulation {
             if cmd.stage == Stage::Returning {
                 self.control.rows[i].phase = Phase::Quarantined;
                 // Keep the original cause as well as the failed return.
-                if self.services[i].rollback != super::report::Rollback::Unavailable {
-                    self.services[i].rollback = super::report::Rollback::Failed;
+                let service = &mut self.services[i];
+                if service.generation == cmd.generation && service.rollback != Rollback::Unavailable
+                {
+                    service.rollback = Rollback::Failed;
                 }
                 if self.control.rows[i].incident.is_none() {
                     self.control.rows[i].incident = Some(reason);
@@ -419,10 +471,16 @@ impl Simulation {
             let shared = check_shared_hub(&self.services, i);
             let row = &mut self.control.rows[i];
             let service = &mut self.services[i];
-            service.staged = None;
             if row.phase == Phase::Quarantined {
                 continue;
             }
+            // The replacement owns its staged bytes and rollback record.
+            if service.generation != row.generation {
+                row.incident.get_or_insert(Incident::Changed);
+                row.phase = Phase::Quarantined;
+                continue;
+            }
+            service.staged = None;
             if row.phase == Phase::Restored {
                 // A different member may have been returning while this one went away.
                 let result = self
@@ -435,7 +493,7 @@ impl Simulation {
                 if let Err(reason) = result {
                     row.incident.get_or_insert(reason);
                     row.phase = Phase::Quarantined;
-                    service.rollback = super::report::Rollback::Failed;
+                    service.rollback = Rollback::Failed;
                 }
                 continue;
             }

@@ -47,6 +47,11 @@ pub fn run(request: &Request) -> Result<i32, Failure> {
             },
         },
         worker: &|words| worker(&program, words),
+        empty: &|joined| {
+            Ok(serde_json::json!(
+                joined.empty(&fleet_workers::recover::System)?
+            ))
+        },
         run_here: &fleet_workers::run_here,
         pause: &std::thread::sleep,
     };

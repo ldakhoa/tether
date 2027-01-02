@@ -13,8 +13,8 @@ pub(crate) mod video;
 
 pub(crate) use live::watch_url;
 pub use record::import_junit;
-pub use runner::external;
 pub(crate) use runner::while_held;
+pub use runner::{external, external_with_progress};
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -86,6 +86,8 @@ pub const OPTIONS: &[Opt] = &[
     CAPABILITIES,
     TAG,
     POOL,
+    crate::choosing::FORM,
+    crate::choosing::IMAGE_TAG,
     Opt::value(
         "selector-patch",
         "file",
@@ -389,6 +391,8 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
             CAPABILITIES,
             TAG,
             POOL,
+            crate::choosing::FORM,
+            crate::choosing::IMAGE_TAG,
             META,
             crate::caller::AGENT_LABEL,
         ]
@@ -747,7 +751,16 @@ pub fn run(
         Err(_) => return setup_error(None, "cannot listen for an interruption of the run".into()),
     };
     let tier = fleet.as_ref().and_then(|fleet| fleet.service_tier.as_ref());
-    let mut recording = match Recording::begin(parsed, &flows, &cases, reporting, private, tier) {
+    let upload_stop = signals.as_ref().map(|listener| &listener.stop);
+    let mut recording = match Recording::begin(
+        parsed,
+        &flows,
+        &cases,
+        reporting,
+        private,
+        tier,
+        upload_stop,
+    ) {
         Ok(recording) => recording,
         Err(error) => return setup_error(None, error),
     };

@@ -48,9 +48,15 @@ including Viewers. A watch link alone is not a sign-in. The view is silent and c
 claim a device or take over a session. Blue marks show delivered touches and swipes, not proof
 of their effect.
 Expand a flow under **Agent Activity** to see its steps. Each tab keeps the latest 100 steps
-received since opening. It keeps the last screen during a browser reconnect and after sharing
-ends. Close the tab to clear it. The hub does not save this live feed; the usual run report
-and any separately shared screenshots remain.
+received since opening. Once the tab sees step 1 finish or receives an update for a later
+step, a new start at step 1 appears as a separate attempt. This keeps failures you saw after
+joining midway through a flow. Use **Jump to last failure** and the arrow keys to revisit earlier failures,
+even after a successful retry. Attempt numbers count retries seen in this tab while the flow
+remains in the last 100 steps. See the run report for the full result.
+
+The tab keeps the last screen during a browser reconnect and after sharing ends. Close it to
+clear the screen. The hub does not save this live feed. The usual run report and any separately
+shared screenshots remain.
 
 Reverse proxies must allow WebSocket upgrades at `/api/v1/runs/<id>/watch/<slot>` for the
 publishing CLI, `/api/v1/watch` for [one-use replay links](flows.md#watching-one-agent-replay),
@@ -72,6 +78,30 @@ updates from its creator or that person's write tokens. Finishing a run closes t
 updates, with a two-minute grace period for [video uploads](run-videos.md).
 Replacing a result clears its old image. A failed image replacement leaves a good image intact.
 
+When a Fleet flow or an external command handles an interrupt or termination signal,
+the CLI stops sending new screenshots, video chunks and JUnit cases, including retries.
+A flow also stops sharing if the hub adds private launch variables. A request already
+sent can still finish. The CLI can still report the interruption and close an open clip.
+
+If the hub does not acknowledge a flow result, the CLI withholds its recording.
+If it does not acknowledge the command’s JUnit case list or a result, the CLI tries to
+mark the run **Aborted** with an incomplete report. It keeps a nonzero command
+exit code. A reporting error after a successful command returns 2.
+
+If a signal arrives while the CLI waits for the final report acknowledgement or
+remaining uploads, the hub keeps any result it already accepted. The CLI exits
+with 130 for `SIGINT` or 143 for `SIGTERM` and skips saving a verified import.
+
+When the CLI learns that a device stopped or an administrator ended its hold,
+it stops work on that device and withholds unsent screenshots and video chunks.
+Other devices can continue. After the hub acknowledges a result, the CLI checks
+the device connection again before each screenshot upload, including retries
+after a busy response or a token change. An upload already sent can still finish.
+A later disconnect can go unnoticed until the next connection check.
+
+A normal release lets queued video uploads finish. An external command shares
+its staged video only after confirmed release.
+
 Open the CI job or related build from the report when available. Running reports update every
 five seconds. An unfinished report with no update for a day is shown as **Cancelled** after cleanup.
 Reports without a build are kept for seven days after finishing. Others last until build deletion.
@@ -90,6 +120,26 @@ marks replay the gestures even after seeking back.
 Admins can check usage and change retention in **Settings → Defaults → Flow run videos**.
 The [video API and storage guide](run-videos.md) explains who can upload or view clips,
 what the hub removes first and why a recording might end early.
+
+## Switch outcomes
+
+For `turn_on` and `turn_off`, expand the steps to see what the runner observed. The Runs API
+calls this field `stateChange`. In the runner’s JSON it is `state_change`.
+
+- `already_satisfied` means the switch was already in the requested state. No press was needed.
+- `changed` means the runner verified the target and confirmed the new state after one press.
+- `refused` means the runner sent no press.
+- `failed` means the runner verified the press but observed the wrong final state.
+- `uncertain` means the press may have reached the device. Check the switch before continuing.
+
+When reporting a step, send `passed` for `already_satisfied` or `changed` and `failed` for the
+other outcomes. A `changed` or `failed` result requires `reach` of `verified` and an `effect` of
+`confirmed` or `failed`, respectively. An `uncertain` result may have `verified` reach. Otherwise
+omit reach and effect.
+
+Private runs omit switch outcomes, touch receipts and effect details for these steps.
+Older runners do not send `stateChange`, and older hubs discard it.
+When it is absent, a passing step alone cannot tell you whether the runner pressed the switch.
 
 ## Read reports from an agent
 

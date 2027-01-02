@@ -5,8 +5,8 @@ use tether_hub_link::Connector;
 use tether_hub_link::device_traits::DeviceTraits;
 
 use super::super::support::{Answer, SteadyLoad};
-use super::admission::{Setup, booking};
-use super::choices::attach;
+use super::admission::{Setup, booking, one, path};
+use super::choices::{attach, code};
 use super::*;
 
 const KEY: &str = "apple/iphone-17-pro";
@@ -161,6 +161,68 @@ async fn what_a_mac_measured_chooses_a_device_everywhere() {
     ok(lab.book(&row, &all).await);
     mac.stop().await;
     lab.fleet.stop().await;
+}
+
+#[tokio::test]
+async fn explain_and_booking_choose_the_newest_baseline_with_a_measured_model_key() {
+    let key = "google/pixel-9";
+    let measured = TestMac {
+        disposable_android: true,
+        older_baseline: true,
+        traits: Some(DeviceTraits {
+            model_key: Some(key.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut labelled = TestMac {
+        disposable_android: true,
+        ..Default::default()
+    };
+    let mut rack = labelled.devices().await;
+    rack[0].model = Some(key.into());
+    labelled.rack = Some(Arc::new(std::sync::Mutex::new(rack)));
+    let setup = Setup::new("model-baselines", vec![measured, labelled]).await;
+    let get = async |path: &str| ok(setup.call("GET", path, Value::Null).await);
+    eventually("both workers report their baselines", async || {
+        let list = get("/api/v1/devices").await;
+        let rows = list["items"].as_array().unwrap();
+        rows.len() == 2 && rows.iter().all(|row| row["baseline"]["version"].is_u64())
+    })
+    .await;
+
+    // Discovery accepts the exact label. Only the older worker measured this key.
+    let list = get(&format!("/api/v1/devices?model={key}")).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 2, "{list}");
+    for filter in ["model", "require=modelKey"] {
+        let report = get(&format!(
+            "/api/v1/devices/explain?baseline=shop&{filter}={key}"
+        ))
+        .await;
+        let worker = |version: u64| {
+            report["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["baseline"]["version"] == version)
+                .unwrap()
+        };
+        assert_eq!(worker(1)["missing"], json!([]), "{report}");
+        assert_eq!(worker(1)["unknown"], json!([]), "{report}");
+        if filter == "model" {
+            assert_eq!(worker(2)["missing"], json!(["model"]), "{report}");
+            assert_eq!(worker(2)["status"], "incompatible", "{report}");
+        } else {
+            assert_eq!(worker(2)["missing"], json!([]), "{report}");
+            assert_eq!(worker(2)["unknown"], json!(["modelKey"]), "{report}");
+            assert_eq!(worker(2)["reason"], "unreported", "{report}");
+        }
+    }
+    let id = booking();
+    let terms = json!({"match":{"baseline":"shop","model":key}});
+    ok(setup.ask(&id, terms).await);
+    assert_eq!(setup.reserved(&id).await["device"]["baselineId"], "shop@1");
+    setup.stop().await;
 }
 
 #[tokio::test]
@@ -424,4 +486,169 @@ async fn a_mac_that_reports_no_traits_is_refused_where_one_is_asked_for() {
         mac.stop().await;
     }
     lab.fleet.stop().await;
+}
+
+fn named(row: &Value) -> Value {
+    json!({"sessionId":row["sessionId"],"revision":row["revision"]})
+}
+
+#[tokio::test]
+async fn a_named_booking_checks_its_filters_and_keeps_them_with_the_id() {
+    let mac = TestMac {
+        tags: vec!["ci".into(), "fast".into()],
+        ..Default::default()
+    };
+    let setup = Setup::new("named-filters", vec![mac]).await;
+    let row = setup.devices(1).await.remove(0);
+    let request = |filters: Value| {
+        let mut body = named(&row);
+        body["filters"] = filters;
+        body
+    };
+    for bad in [
+        Value::Null,
+        json!([]),
+        json!({"tag":["ci"]}),
+        json!({"tag":"ci,ci"}),
+        json!({"form":""}),
+        json!({"platform":"ios"}),
+        json!({"tag":"ci","unexpected":"other"}),
+    ] {
+        let answer = setup.ask(&booking(), request(bad.clone())).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // The last value alone would match. Both keys decode to "tag".
+    let duplicate = format!(
+        r#"{{"sessionId":{},"revision":{},"leaseSeconds":60,"filters":{{"tag":"missing","\u0074ag":"ci"}}}}"#,
+        row["sessionId"], row["revision"]
+    );
+    let bearer = format!("Bearer {}", setup.key);
+    let answer = setup
+        .fleet
+        .send(
+            "POST",
+            &path(&booking()),
+            &[("authorization", &bearer)],
+            duplicate,
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    let mixed = json!({"match":{"platform":"ios"},"filters":{"tag":"ci"}});
+    assert_eq!(
+        setup.ask(&booking(), mixed).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    for filters in [json!({"form":"phone"}), json!({"tag":"ci,missing"})] {
+        let id = booking();
+        let answer = setup.ask(&id, request(filters)).await;
+        assert_eq!(code(&answer), (409, json!("requirements")));
+        assert_eq!(
+            setup.call("GET", &path(&id), Value::Null).await.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    let id = booking();
+    let asked = request(json!({"tag":"ci,fast"}));
+    ok(setup.ask(&id, asked.clone()).await);
+    assert_eq!(setup.reserved(&id).await["sessionId"], row["sessionId"]);
+    ok(setup.ask(&id, asked).await);
+    // Even a different filter that the same device satisfies is a different request.
+    for other in [request(json!({"tag":"ci"})), named(&row)] {
+        assert_eq!(code(&setup.ask(&id, other).await), (409, json!("changed")));
+    }
+    setup.cancel(&id).await;
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_candidate_booking_takes_only_a_named_device_with_the_requested_image() {
+    let worker = TestMac {
+        disposable_android: true,
+        ..Default::default()
+    };
+    let setup = Setup::new("candidate-filters", vec![TestMac::default(), worker]).await;
+    let mut rows = Vec::new();
+    eventually("both emulators", async || {
+        let list = ok(setup
+            .call("GET", "/api/v1/devices?platform=android", Value::Null)
+            .await);
+        rows = list["items"].as_array().unwrap().clone();
+        rows.len() == 2
+    })
+    .await;
+    rows.sort_by_key(|row| row["workerImage"].is_string());
+    assert!(rows[0]["workerImage"].is_null());
+    assert_eq!(rows[1]["workerImage"], "android-35.google_apis.arm64-v8a");
+    let mut body = json!({"candidates":[named(&rows[0])],"filters":{"imageTag":"google_apis"}});
+    let refused = setup.ask(&booking(), body.clone()).await;
+    assert_eq!(code(&refused), (409, json!("requirements")));
+    body["candidates"] = json!([named(&rows[0]), named(&rows[1])]);
+    let id = booking();
+    ok(setup.ask(&id, body).await);
+    let granted = setup.reserved(&id).await;
+    assert_eq!(granted["sessionId"], rows[1]["sessionId"]);
+    assert_eq!(granted["revision"], rows[1]["revision"]);
+    setup.cancel(&id).await;
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn losing_a_pool_name_ends_the_wait_without_changing_the_revision() {
+    const POOLS: &str = "/api/v1/admin/device-pools";
+    let mac = TestMac {
+        traits: Some(measured()),
+        ..Default::default()
+    };
+    let setup = Setup::new("pool-filters", vec![mac]).await;
+    let row = setup.devices(1).await.remove(0);
+    let account = ok(setup.fleet.get("/api/account", &setup.cookie).await);
+    let tokens = account["tokens"].as_array().unwrap();
+    let token =
+        |name: &str| tokens.iter().find(|entry| entry["name"] == name).unwrap()["id"].clone();
+    let host = token("Studio 0");
+    let update = async |names: Value, traits: &str| {
+        let current = ok(setup.fleet.get(POOLS, &setup.cookie).await);
+        let body = json!({"version":current["version"],"yes":true,"names":names,
+            "pools":[{"mac":host,"mode":"shared","tokens":[token("Device")],
+            "profiles":[{"session_id":row["sessionId"],"model":row["model"],
+                "os_version":row["osVersion"],"traits":traits}]}]});
+        ok(send(&setup.fleet, &setup.cookie, "PUT", POOLS, body).await);
+    };
+    let names = json!({"mobile":[host]});
+    update(names.clone(), "form=phone").await;
+    let held = setup.connect(&one(&row), &setup.key).await.unwrap();
+    let mut body = named(&row);
+    body["filters"] = json!({"pool":"mobile","form":"phone"});
+    body["waitSeconds"] = json!(120);
+    let id = booking();
+    ok(setup.ask(&id, body.clone()).await);
+    setup
+        .seen(&id, "in line", |receipt| receipt["queuePosition"] == 1)
+        .await;
+
+    // This token still has access to the very same simulator, just outside the named group.
+    update(json!({}), "form=phone").await;
+    let stopped = setup
+        .seen(&id, "no longer eligible", |receipt| {
+            receipt["status"] == "unavailable"
+        })
+        .await;
+    assert_eq!(stopped["code"], "requirements");
+    drop(held);
+    assert_eq!(setup.devices(1).await[0]["revision"], row["revision"]);
+
+    // Restoring the group cannot make contradictory form metadata match either word.
+    update(names, "form=tablet").await;
+    let current = setup.devices(1).await.remove(0);
+    assert_eq!(current["revision"], row["revision"]);
+    assert_eq!(current["conflicts"], json!(["form"]));
+    for form in ["phone", "tablet"] {
+        body["filters"]["form"] = json!(form);
+        assert_eq!(
+            code(&setup.ask(&booking(), body.clone()).await),
+            (409, json!("requirements"))
+        );
+    }
+    setup.stop().await;
 }

@@ -172,7 +172,7 @@ export class Connection {
 
   config: HostConfig | null = null;
   protocolVersion = 0;
-  sessionAccess?: Pick<PageSessions, 'view' | 'controlKey' | 'isTakingOver' | 'ending' | 'maySendInput'>;
+  sessionAccess?: Pick<PageSessions, 'view' | 'controlKey' | 'followControl' | 'isTakingOver' | 'ending' | 'maySendInput'>;
   state: ConnectionState = { name: 'connecting', message: 'Connecting to Tether…' };
 
   constructor(protocol: Protocol, credentials: Credentials, booking?: string | null) {
@@ -795,6 +795,10 @@ export class Connection {
     this.#nextRequestId = this.#nextRequestId >= 0xFFFF_FFFF ? 1 : this.#nextRequestId + 1;
     const message = build(id);
     const { type, deviceId, tool } = message as { type?: string; deviceId?: string; tool?: string };
+    const textTool = type === 'callTool'
+      && ['type_text', 'paste_text', 'get_pasteboard', 'copy_selection', 'open_url'].includes(tool ?? '');
+    const control = textTool && deviceId ? this.sessionAccess?.controlKey(deviceId) : undefined;
+    if (control === null) return Promise.reject(new Error('Open this device again to use this tool.'));
     if (deviceId && this.sessionAccess && type === 'callTool'
         && (this.sessionAccess.ending.getSnapshot().has(deviceId)
           || (['describe_simulator', 'list_reviews', 'describe_ui'].includes(tool ?? '')
@@ -802,7 +806,13 @@ export class Connection {
       return Promise.reject(new Error('Open this device again to inspect it.'));
     }
     return new Promise((resolve, reject) => {
-      this.#requests.set(id, { resolve, reject, acceptStream });
+      // A late tool reply belongs to the requesting hold, even when the
+      // replacement uses the same device and start time.
+      const finish = control && deviceId ? (result: RemoteResult) => {
+        if (this.sessionAccess?.controlKey(deviceId) === control) resolve(result);
+        else reject(new Error('Open this device again to use this tool.'));
+      } : resolve;
+      this.#requests.set(id, { resolve: finish, reject, acceptStream });
       try {
         this.send(message);
       } catch (error) {

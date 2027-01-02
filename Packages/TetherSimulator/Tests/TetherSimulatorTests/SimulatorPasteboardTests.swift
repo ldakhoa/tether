@@ -42,6 +42,55 @@ struct SimulatorPasteboardTests {
         #expect(reads.withLock { $0 } == 3)
     }
 
+    @Test(arguments: [0, 1, 2])
+    func missingSnapshotDoesNotHideARefusedEdit(missing: Int) async {
+        let reads = Mutex([TimeInterval]())
+        let sends = Mutex(0)
+        await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
+            try await PasteField.checkTyping("0000", focusedField: {
+                await PasteField.read { timeout in
+                    let index = reads.withLock { times in
+                        times.append(timeout)
+                        return times.count - 1
+                    }
+                    if index == missing { return nil }
+                    var scan = PasteField.Scan()
+                    scan.focused(display: 1, pid: 42, identifier: "code", frame: Self.frame, verified: true, value: nil, placeholder: nil)
+                    return scan
+                }
+            }, delays: [.zero, .zero]) { sends.withLock { $0 += 1 } }
+        }
+        var expected = [0.25, 0.25, 0.25]
+        expected.insert(1, at: missing + 1)
+        #expect(reads.withLock { $0 } == expected)
+        #expect(sends.withLock { $0 } == 1)
+    }
+
+    @Test func completeScansAndCancellationStopFurtherReads() async {
+        let reads = Mutex(0)
+        let unfocused = await PasteField.read { _ in
+            reads.withLock { $0 += 1 }
+            return PasteField.Scan()
+        }
+        #expect(unfocused == nil)
+        #expect(reads.withLock { $0 } == 1)
+        let cancelled = Task {
+            await PasteField.read { _ in
+                reads.withLock { $0 += 1 }
+                withUnsafeCurrentTask { $0?.cancel() }
+                return nil
+            }
+        }
+        #expect(await cancelled.value == nil)
+        #expect(reads.withLock { $0 } == 2)
+        let missing = await PasteField.read { _ in
+            reads.withLock { $0 += 1 }
+            return nil
+        }
+        #expect(missing == nil)
+        #expect(reads.withLock { $0 } == 4)
+    }
+
     @Test func typingChecksSkipSingleKeysSubmitNavigationAndLargeInput() async throws {
         for text in ["", "a", "x\ny", "ok\r", "name\tcode", String(repeating: "a", count: 4097)] {
             let sends = Mutex(0)

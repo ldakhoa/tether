@@ -216,7 +216,7 @@ those other places. "Again" is `retryable`.
 | `nothing_kept` | 409 | no | The device was booked with retention `none`: the hub and the Mac store and share nothing of it. |
 | `too_many_builds` | none | yes | The Mac installs as many builds as it takes at once. Nothing was sent to the device. |
 | `baseline_save_refused` | none | no | The held device was not saved, for the reason the message gives. Nothing changed, and the hold goes on. |
-| `baseline_save_failed` | none | no | The save of the held device began and did not finish. There is no version of that name from it, and the device is deleted. |
+| `baseline_save_failed` | none | no | The hold ended and the save failed. Check the booking receipt for the reason. Ask the operator to check the requested version in the pool and confirm cleanup of the worker slot. |
 | `preload_refused` | none | no | The build was refused before anything was installed. The hold has ended. |
 | `preload_failed` | none | no | Installing the build did not succeed, and `installed` is `unknown`: look before you use the device. The hold has ended. |
 | `wrong_target` | none | no | The build is made for another kind of device: another platform, a simulator instead of a real device, or the reverse. |
@@ -1064,10 +1064,11 @@ The step reports of one run are limited to 8 MiB together (`413`).
 | steps[].reach | string? | How the target was found. |
 | steps[].reachNote | string? | A note on it. |
 | steps[].effect | string? | What the step changed on screen. |
-| steps[].selectorPath | string? | Where the selector is in the flow file; used to offer a repair. |
-| steps[].sourceSha256 | string? | Lowercase SHA-256 of the original UTF-8 file bytes, before variable expansion. Send only with a shared selector path. An invalid digest prevents a repair patch. |
+| steps[].stateChange | string? | For `turn_on` and `turn_off`, one of `already_satisfied`, `changed`, `refused`, `failed` or `uncertain`. See [switch outcomes](fleet-runs.md#switch-outcomes) for the required status, reach and effect. The hub drops unknown or conflicting values and those on the wrong step. |
+| steps[].selectorPath | string? | JSON Pointer to the selector as written, including aliases such as `tapOn` or `on`. The step name stays canonical. |
+| steps[].sourceSha256 | string? | Lowercase SHA-256 of the original UTF-8 file bytes, before variable expansion. Send only with a shared selector path. A repair that uses an action or target alias, `timeout` or `at` requires this digest. An invalid digest prevents a repair patch. |
 | steps[].suggestions | [object]? | Up to three repairs. |
-| steps[].suggestions[].yaml | string | A replacement selector. |
+| steps[].suggestions[].yaml | string | Replacement selector as JSON. Keep its `within` or `timeout` and any `at` inside the target. |
 | steps[].suggestions[].element | object? | The element it picks. Of this and `expected`, the hub keeps names of up to 128 bytes without control characters and `${`, and drops the rest. |
 | steps[].suggestions[].element.id | string? | Its identifier. |
 | steps[].suggestions[].element.label | string? | Its label on the screen. |
@@ -3317,7 +3318,12 @@ systems come first and `cut` (boolean) is `true`.
 ### `GET /api/v1/devices/explain`
 
 Says whether a claim would work now, and why not. It claims nothing. It also takes every filter
-of the list, which then count as requirements. `require` names labels as `key=value`, separated by
+of the list, which then count as requirements. For a model key such as `google/pixel-9`,
+the explanation and booking both require a measured match. A device with that display
+label alone may appear in the list. For an unversioned baseline, the newest version
+is chosen among devices that meet the requirements.
+
+`require` names labels as `key=value`, separated by
 commas: `form`, `abi`, `image`, `gpu`, `modelKey`, `network` (any text), `retention` (`discarded`
 or `kept`), `metro`, `adb`, `play_services` (`yes` or `no`) and `isolation` (`single_use`, `host` or
 `vm`, which no device meets). `tag=<name>` asks for a tag and may be
@@ -3613,6 +3619,19 @@ device at once, unless the operator set [`queue-wait`](fleet-configuration.md#ho
 then the claim queues for that long. A client that means not to wait on such a hub sends the header
 `tether-no-wait: 1`.
 
+When claiming a device from a filtered list, pin its session and revision. To have the hub recheck
+the group, tags, capabilities, form, model key, Android image tag or baseline version,
+append `&filters=1` and at least one of the fields below after the revision and wait,
+or after the last candidate. A queue
+request for one candidate can be `?wait=20&candidate=SESSION.REVISION&filters=1&tag=ci,fast&pool=mobile`.
+Use the IDs from the listing. Each filter can appear once. Use the same values as in the list,
+with literal commas between tags or capabilities.
+
+Only a device that still matches every field can receive the claim. This includes candidates added
+while a worker waits and an alternative considered before a connection request goes to the Mac.
+A hub that predates this suffix rejects the query. Update that hub before using filtered claims.
+A change to the group or tags after the grant leaves an existing hold in place.
+
 **Callers:** device token.
 
 **Status**
@@ -3630,6 +3649,14 @@ then the claim queues for that long. A client that means not to wait on such a h
 | --- | --- | --- |
 | revision | string | The device's revision. |
 | wait | integer? | Seconds to queue, 1 to the hub's `queue-wait-max` (300 unless the operator changed it). |
+| filters | "1"? | Start the optional grant filters after the selection. Give at least one filter. |
+| tag | string? | All required tags, separated by commas. |
+| pool | string? | A group of Macs the operator named. |
+| form | string? | The form factor, such as `phone` or `tablet`. |
+| imageTag | string? | The Android system image tag, such as `google_apis`. |
+| capabilities | string? | Required features, separated by commas. The current pool rules apply. |
+| model | string? | A measured model key such as `apple/iphone-17-pro`. |
+| baseline | string? | The exact baseline version, such as `shop@3`. |
 
 ### `GET /api/v1/devices/any`
 
@@ -3661,6 +3688,14 @@ used.
 | --- | --- | --- |
 | wait | integer | Seconds to queue, 1 to the hub's `queue-wait-max`. It comes first. |
 | candidate | string | `sessionId.revision`, repeated. |
+| filters | "1"? | Start the optional grant filters after the selection. Give at least one filter. |
+| tag | string? | All required tags, separated by commas. |
+| pool | string? | A group of Macs the operator named. |
+| form | string? | The form factor, such as `phone` or `tablet`. |
+| imageTag | string? | The Android system image tag, such as `google_apis`. |
+| capabilities | string? | Required features, separated by commas. The current pool rules apply. |
+| model | string? | A measured model key such as `apple/iphone-17-pro`. |
+| baseline | string? | The exact baseline version, such as `shop@3`. |
 
 ### `GET /api/v1/devices/pool`
 
@@ -3684,6 +3719,14 @@ candidates) the hub tries booted and lightly loaded Macs first.
 | wait | integer | Seconds to queue, 1 to the hub's `queue-wait-max`. It comes first. |
 | routing | "warm"? | Prefer the quickest candidates. |
 | candidate | string | `sessionId.revision`, repeated. |
+| filters | "1"? | Start the optional grant filters after the selection. Give at least one filter. |
+| tag | string? | All required tags, separated by commas. |
+| pool | string? | A group of Macs the operator named. |
+| form | string? | The form factor, such as `phone` or `tablet`. |
+| imageTag | string? | The Android system image tag, such as `google_apis`. |
+| capabilities | string? | Required features, separated by commas. The current pool rules apply. |
+| model | string? | A measured model key such as `apple/iphone-17-pro`. |
+| baseline | string? | The exact baseline version, such as `shop@3`. |
 
 ### `GET /api/v1/lease/channel`
 
@@ -3836,10 +3879,11 @@ a hub from before this ignores the header.
 A booking claims a device in two steps, so a client that loses a reply can ask again. You choose its
 id: the time now in seconds, ten digits, a hyphen and a lower-case UUID, as in
 `1790000000-9b2f6a4e-1c3d-4e5f-8a9b-0c1d2e3f4a5b`. It must be no more than 300 seconds old.
-Repeating a call with the same id never books twice. A receipt is kept for an hour. The hub
-remembers bookings for the token that made them, and no other token can see them. After a restart
-a booking from before answers only `status` and `code`, both `interrupted` (or `409` to attach, to
-renew, to its events, to its screen and to a handover).
+Repeating a call with the same id never books twice. The hub keeps a receipt for an hour by
+default, subject to [the booking record limits](fleet-configuration.md). Only the token that
+made a booking can see it. After a restart, an earlier booking answers with `status` and
+`code`, both `interrupted` (or `409` to attach, renew, follow events, open the screen or hand
+it over). A [save result](#shape-booking) can outlast the booking record.
 
 A booking names one device, up to 15 candidates, or what the device must be (`match`). For the last
 two the hub picks: a warm device before a cold one and a calm Mac before a busy one. A booking that
@@ -3866,10 +3910,11 @@ cancelled does not stop the installation. If nobody lets a booking install the s
 `installs_off`, and its sentence says who has to act.
 
 `match.device` and `match.os` say it as a person does: `iPhone 17 Pro` and `27.1`. The hub compares the
-name with the models the token may use and those a Mac can make. The exact name or model key wins;
-otherwise every word has to occur in it, and one word without a digit, such as `iPad`, is a family. The
-booking is then for that one model. What nobody can give is refused at once, with a sentence that names
-what there is: `unknown_model`, `ambiguous_model` or `system_not_installed`.
+name with the models the token may use and those a Mac can make. A model key such as
+`apple/iphone-17` must match a reported or catalog key exactly. For a friendly name, the exact name
+wins. Otherwise every word must match. One word without a digit, such as `iPad`, names a family.
+The hub explains an unavailable or ambiguous choice with `unknown_model`, `ambiguous_model` or
+`system_not_installed`.
 
 A booking with `untilMyTurn` has no longest wait. It keeps its place for as long as its owner reads the
 receipt: after 15 seconds without that it is passed over and keeps its place, and after a minute it is
@@ -3886,6 +3931,10 @@ since an older hub refuses the body.
 Books a device, or returns the receipt when the same body is sent again. The answer comes before
 the device is reserved: read the booking until `status` is `reserved`. `pending` and `preparing` both
 mean that it is not over.
+
+When the hub grants the booking, it checks the current pool rules even for a
+specific device without filters. The lease limit and channel permissions come
+from the same rules. Later pool changes cannot move a booking to another device.
 
 **Callers:** device token.
 
@@ -3910,12 +3959,20 @@ mean that it is not over.
 | candidates | [object]? | 1 to 15 different devices, any of which will do. |
 | candidates[].sessionId | string | The device. |
 | candidates[].revision | string | Its revision. |
+| filters | object? | Extra filters on a named device or a list of candidates. The hub rechecks them before granting the booking. With `match`, put the constraints in `match` itself. |
+| filters.tag | string? | Tags the device must carry, separated by commas. |
+| filters.pool | string? | A group of Macs the operator named. |
+| filters.form | string? | The required form factor. |
+| filters.imageTag | string? | The required Android system image tag. |
+| filters.capabilities | string? | Required features, separated by commas. |
+| filters.model | string? | A measured model key such as `apple/iphone-17-pro`. |
+| filters.baseline | string? | The same exact baseline version for all candidates, such as `shop@3`. |
 | match | object? | What the device must be. Every field given has to hold, and a device whose Mac says nothing about a field does not match it. |
 | match.platform | string? | `ios` or `android`. |
 | match.kind | string? | `simulator`, `emulator` or `device`. Only `device` books a [lab's real phone](fleet-lab-phones.md), and only from a pool that lends them. |
 | match.device | string? | The device by its name, of at most 100 characters: `iPhone 17 Pro`, `Pixel 9` or `iPad`. Not with `model`. |
 | match.os | string? | The system by its version: `27.1`, `27` for any 27, `26.2+` for that or newer, `26-27` for a range, `api35` for an Android API level, or `newest` for the newest installed. Not with `osVersion`, `minOs` or `maxOs`. |
-| match.model | string? | The device model. |
+| match.model | string? | The exact model label or a model key. A key such as `apple/iphone-17-pro` must match the reported `traits.modelKey` at selection and grant. A label or operator declaration alone cannot satisfy a key. |
 | match.osVersion | string? | Exactly this system version. |
 | match.minOs | string? | The oldest system version, instead of `osVersion`. |
 | match.maxOs | string? | The newest one. |
@@ -7175,17 +7232,18 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | flows[].steps[].reach | string\|null | How the target was found. |
 | flows[].steps[].reachNote | string\|null | A note on it. |
 | flows[].steps[].effect | string\|null | What the step changed. |
+| flows[].steps[].stateChange | string? | The [reported switch outcome](fleet-runs.md#switch-outcomes), when available. An absent field says nothing about whether a press occurred. |
 | flows[].steps[].suggestions | [object] | Repairs offered, up to three. |
 | flows[].steps[].suggestions[].yaml | string | A replacement selector. |
 | flows[].steps[].suggestions[].element | object? | The element it picks, when the runner shared it. |
 | flows[].steps[].suggestions[].element.id | string? | Its identifier. |
 | flows[].steps[].suggestions[].element.label | string? | Its label on the screen. |
 | flows[].steps[].suggestions[].element.role | string? | Its role. |
-| flows[].steps[].suggestions[].patch | [object]? | A JSON Patch that applies it, on the last failed step of a product failure. |
+| flows[].steps[].suggestions[].patch | [object]? | A JSON Patch for the last failed step of a product failure. A suggestion with repeated fields stays available as text only, including in older reports. |
 | flows[].steps[].suggestions[].patch[].op | string | The operation, `replace`. |
 | flows[].steps[].suggestions[].patch[].path | string | A JSON Pointer into the flow. |
-| flows[].steps[].suggestions[].patch[].value | map | The new selector. |
-| flows[].steps[].suggestions[].patch[].sourceSha256 | string? | The file digest from the failed step. Compare it with the original bytes before editing. Older patches omit it and need manual revision review. |
+| flows[].steps[].suggestions[].patch[].value | map | The new selector. Check the original wait and `at` position before replacing. An offset outside the selector stays outside the patch. |
+| flows[].steps[].suggestions[].patch[].sourceSha256 | string? | Verify the original file bytes against this digest before editing. Required for action or target aliases and for replacements with `timeout` or `at`. Older patches can omit it and need manual revision review. |
 | flows[].steps[].expectations | [object]? | The checks that failed, for the last step of a product failure. |
 | flows[].steps[].expectations[].group | "appear"\|"gone" | Which list. |
 | flows[].steps[].expectations[].entry | integer | The check's number. |
@@ -7521,16 +7579,40 @@ A booking that has a Mac install its system has `download`, an object with the s
 `version`, for Android its `tag`, and a `state`: `installing`, `installed` or `failed`. It never names
 the Mac.
 
-A booking whose device was given to be
-[saved as a baseline](fleet-disposable-workers.md#save-the-device-you-hold) has `baseline`, an object,
-for a day, also after a restart of the hub. `asked` is the version, `state` is `saving`, `saved` or
-`failed`, `digest` what the saved version is, once it is saved, and `reason` why it failed:
+If the owner requested a baseline through `match.baseline` or `filters.baseline`,
+the owner’s receipt and active booking list include `device.baselineId` after
+grant. This string is the exact starting version, such as `shop@2`, even if
+the request gave only a name. It stays the same when the worker reports a
+different version later. Read the receipt with the original device token.
+Guests, booking events and the response to revoking a handover omit this
+field. On older hubs, ask for an exact version from the start.
+
+When the holder asks to [save the device as a baseline](fleet-disposable-workers.md#save-the-device-you-hold),
+the hub keeps the `baseline` object for a day from the save request, even across a restart.
+Once the booking record expires, read the status with the original device token or give
+its `tokenId` to `GET /api/account/bookings/:id` when signed in as its owner. The reply
+then contains only `status` and `code` (both `interrupted`) and the `baseline` result.
+The device cannot be attached again.
+If the hub cannot identify the save, it returns `404` after the booking record expires.
+
+`asked` names the requested version. The result can take several minutes after the hold ends.
+Check the booking again while `state` is `saving`. Booking events omit the result.
+
+Check that `asked` is the exact version you requested. A `saved` result includes the version's
+`digest`, 64 hexadecimal digits. A report missing that digest leaves the request in
+`saving` until a complete report arrives or the receipt expires. If the result cannot be
+confirmed, check the pool with the operator before taking any other action. Do not repeat
+the request.
+
+A `failed` result can give a `reason`, one of
 `name_taken`, `not_allowed` (the workers file no longer allows the name), `not_quiet` (the device was
 still busy after the longest wait), `not_shut_down`, `no_room` (on the disk), `pasteboard_sync` (the
 Simulator app shared the Mac's clipboard with it), `runtime_gone`, `interrupted` (the worker, its
 supervisor or the Mac stopped first), `mismatch` (the request did not fit the device) or `not_sealed`.
-After `failed` there is no version and no device. The end reaches the hub some minutes after the hold,
-so ask for the status again while it is `saving`; the booking's events do not tell it.
+
+Check cleanup separately after either result. On the worker host, run
+`tether-fleet worker status ~/FleetWorkers/workers.json` with your workers file's absolute path.
+If the slot shows `save_needs_inspection`, [inspect it before recovery](fleet-operations.md#a-parked-worker-slot).
 
 **Fields**
 

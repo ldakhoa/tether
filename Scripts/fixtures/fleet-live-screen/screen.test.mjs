@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkDisplay, describeChanges, intervals, motion, scrollReport } from './timing.mjs'
-import { compare, jpegSize, picture, rawAndroid, readAndroid, Screen, units } from './screen.mjs'
+import { checkCodec, checkDisplay, decodeMotion, describeChanges, intervals, motion, scrollReport } from './timing.mjs'
+import { androidIssue, compare, jpegSize, picture, rawAndroid, readAndroid, Screen, units } from './screen.mjs'
 
 test('a raw Android capture has its own size and one complete array of pixels', () => {
     const pixels = Buffer.from(Array.from({ length: 24 }, (_, i) => i))
@@ -56,6 +56,31 @@ test('Android readback keeps binary output separate and requires one complete su
     assert.equal(calls, 6)
 })
 
+test('only an exact error for the selected Android transport identifies a missing emulator', async () => {
+    const missing = "adb: device 'emulator-5600' not found\n"
+    const guest = 'Failed to take screenshot. Status: -1\nCapturing failed.\n'
+    const cases = [
+        [missing, 'transport missing'], [missing.replace('adb:', 'error:'), 'transport missing'],
+        ['adb: device offline\n', 'transport offline'], [guest, 'screencap'],
+        [missing.replace('5600', '5602'), 'adb'], ['x'.repeat(missing.length), 'adb'],
+        [missing + 'private', 'adb'], [guest + 'private', 'adb'],
+        [missing, 'adb', 7], [missing, 'adb', 1, 'partial'],
+    ]
+    for (const [message, stage, status = 1, partial = ''] of cases) {
+        const command = (...args) => [process.execPath, '-e',
+            'process.stderr.write(process.env.NOTE); process.stdout.write(process.env.DATA);' +
+            'process.exitCode = Number(process.env.STATUS)', '--', '-s', 'emulator-5600', ...args]
+        const env = { NOTE: message, DATA: partial, STATUS: String(status) }
+        await assert.rejects(readAndroid(command, env, () => 5000), error => {
+            assert.equal(androidIssue(error).stage, stage)
+            assert.ok(error.message.includes(message.length + ' bytes of diagnostics'))
+            assert.doesNotMatch(error.message, /560[02]|private|partial|Status:|emulator|NOTE/)
+            assert.equal(error.cause, undefined)
+            return true
+        })
+    }
+})
+
 test('stopped Android capture discards partial stdout and preserves the deadline signal', async () => {
     const command = () => [process.execPath, '-e', 'process.stdout.write("partial sample"); setInterval(() => {}, 1000)']
     await assert.rejects(readAndroid(command, {}, () => 200), error => {
@@ -101,18 +126,44 @@ test('tells a black picture and another one from the same', () => {
 test('counts changes since the preceding still, without counting repeated frames or slight noise', () => {
     const grey = Buffer.from([15, 15, 15, 16, 18, 18, 18, 18, 0, 0])
     const pictures = [2, 4, 12.4, 21, 32].map((at, i) => ({ at, micros: 1_000_000 + 7000 * i }))
-    const swipes = [{ started: 3, ended: 15 }, { started: 15, ended: 32 }, { started: 32, ended: 35 }]
+    const swipes = [
+        { started: 3, moveSent: 8, ended: 15 },
+        { started: 15, moveSent: 22, ended: 32 },
+        { started: 32, moveSent: 33, ended: 35 },
+    ]
     assert.deepEqual(motion(grey, 2, pictures, 1, swipes), {
         changed: 2, nextChangeMs: [9, null, 0], nextPictureMs: [1, 6, 0], workerPictureToChangeMs: [7, null, 0],
+        changeBeforeMove: [false, null, true], moveToChangeMs: [4, null, null],
     })
     assert.throws(() => motion(grey.subarray(2), 2, pictures, 1, swipes))
     assert.throws(() => motion(grey, 2, pictures, 0, swipes))
 })
 
+test('orders changes around the first move before rounding and stops at the end of each swipe', () => {
+    const swipes = [0, 10, 20, 30, 40, 50].map(started => ({
+        started, moveSent: started + 2.25, ended: started + 10,
+    }))
+    // In each of the first three swipes the first change and move round to 2 ms.
+    // One change is early, one is simultaneous, and one is late.
+    const pictures = [-1, 2.125, 2.375, 6.75, 7, 12.25, 22.375, 31, 35, 40, 45, 55]
+        .map((at, number) => ({ at, number, key: true, micros: number * 1000 }))
+    const grey = Buffer.from([1, 2, 2, 3, 4, 5, 6, 7, 7, 8, 8, 8])
+    const result = motion(grey, 1, pictures, 1, swipes)
+    assert.deepEqual(result.nextChangeMs, [2, 2, 2, 1, 0, null])
+    assert.deepEqual(result.changeBeforeMove, [true, false, false, true, true, null])
+    // Ignore the repeat at 2.375 and keep the change at 6.75. The change at 40
+    // belongs only to the fifth swipe, even though the fourth has no later change.
+    assert.deepEqual(result.moveToChangeMs, [5, 0, 0, null, null, null])
+    for (const moveSent of [undefined, 9, 20]) {
+        assert.throws(() => motion(grey, 1, pictures, 1, [{ ...swipes[1], moveSent }]), /first move/)
+    }
+    assert.throws(() => motion(grey, 1, pictures, 1, [swipes[0], { ...swipes[1], started: 7 }]), /overlap/)
+})
+
 test('reports the cold first change apart from repeated key pictures, input acceptance and later swipes', () => {
     const swipes = Array.from({ length: 6 }, (_, i) => {
         const started = i * 100
-        return { started, ended: started + 100, begin: started + i + 1, move: started + 20 }
+        return { started, ended: started + 100, begin: started + i + 1, moveSent: started + 15, move: started + 20 }
     })
     const pictures = [-1, 3, 60, 104, 150, 204, 308, 390, 401, 405, 502, 543]
         .map((at, number) => ({ at, number, key: true, micros: 1_000_000 + number * 7000 }))
@@ -124,9 +175,12 @@ test('reports the cold first change apart from repeated key pictures, input acce
     const stats = 'Total frames rendered: 13\n50th percentile: 16ms\n90th percentile: 41ms'
     const cold = scrollReport({ ...sample, sample: 'cold', codec: 'h264', stats })
     assert.deepEqual(cold.beginAcceptedMs, [1, 2, 3, 4, 5, 6])
+    assert.deepEqual(cold.firstMoveSentMs, [15, 15, 15, 15, 15, 15])
     assert.deepEqual(cold.firstMoveAcceptedMs, [20, 20, 20, 20, 20, 20])
     assert.deepEqual(cold.nextPictureMs, [3, 4, 4, 8, 1, 2])
     assert.deepEqual(cold.nextChangeMs, [60, 50, null, 90, 5, 43])
+    assert.deepEqual(cold.changeBeforeMove, [false, false, null, false, true, false])
+    assert.deepEqual(cold.moveToChangeMs, [45, 35, null, 75, null, 28])
     assert.deepEqual(cold.workerPictureToChangeMs, [7, 7, null, 7, 7, 7])
     assert.deepEqual([cold.appFrames, cold.appP50Ms, cold.appP90Ms], [13, 16, 41])
     assert.deepEqual([cold.changedFps, cold.fps, cold.emulatorCpu, cold.offlineDecodeMs], [8.3, 18.3, 2.14, 724])
@@ -136,6 +190,8 @@ test('reports the cold first change apart from repeated key pictures, input acce
     const visible = motion(Buffer.alloc(grey.length), 1, pictures, 1, swipes)
     const warm = scrollReport({ ...sample, sample: 'warm-2', codec: 'jpeg', stats: '', visible })
     assert.deepEqual(warm.nextChangeMs, Array(6).fill(null))
+    assert.deepEqual(warm.changeBeforeMove, Array(6).fill(null))
+    assert.deepEqual(warm.moveToChangeMs, Array(6).fill(null))
     assert.deepEqual([warm.codec, warm.appFrames, warm.appP50Ms, warm.changedFps], ['jpeg', null, null, 0])
     assert.match(describeChanges(warm), /warm-2.*no change/)
 })
@@ -159,6 +215,24 @@ test('the first reply is timed as it arrives, even if the sender polls later', a
     const screen = await Screen.open('http://127.0.0.1', 'example', 'sample')
     const answer = await screen.touch('begin', [0.5, 0.75])
     assert.deepEqual([answer.sentAt, answer.at, answer.ms, now], [100, 103, 3, 112])
+})
+
+test('a fallback stream cannot stand in for either codec in the comparison', () => {
+    for (const [query, codec, other] of [['', 'h264', 'jpeg'], ['?codec=jpeg&fps=15', 'jpeg', 'h264']]) {
+        const hello = { codec }
+        checkCodec(query, { hello, pictures: [{ codec }] })
+        assert.throws(() => checkCodec(query, { hello: { codec: other }, pictures: [{ codec: other }] }), /codec/)
+        assert.throws(() => checkCodec(query, { hello, pictures: [{ codec }, { codec: other }] }), /codec/)
+        assert.throws(() => checkCodec(query, { hello, pictures: [] }), /codec/)
+    }
+})
+
+test('cold and repeated scrolls reject a late codec mismatch before decoding any bytes', () => {
+    for (const [query, codec, other] of [['', 'h264', 'jpeg'], ['?codec=jpeg&fps=15', 'jpeg', 'h264']]) {
+        const pictures = [{ key: true, codec }, { codec }, { codec: other }]
+        const batch = { query, hello: { codec }, pictures }
+        assert.throws(() => decodeMotion(batch, 1, [], 16, 16), /requested codec/)
+    }
 })
 
 test('the timed profiles require the expected display and lavapipe', () => {

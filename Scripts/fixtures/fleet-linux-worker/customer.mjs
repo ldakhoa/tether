@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { APP } from './fleet.mjs'
+import { APP, checkPackages } from './fleet.mjs'
 import { shownWords, until } from './steps.mjs'
 
 const REPOSITORY = new URL('../../../', import.meta.url).pathname
@@ -152,10 +152,9 @@ function emailValue(field) {
 
 // Keep the whole diagnosis on the summary's first line. The photo can fill a
 // screen dump before the field appears, and a dump can expose private text.
-function typingSummary(elements, waits) {
+function typingSummary(elements, email, waits) {
     const has = id => elements.some(e => e.identifier === `${APP}:id/${id}`)
     const fields = elements.filter(e => e.role === 'TextField')
-    const email = elements.filter(e => e.identifier === `${APP}:id/email`)
     const summary = `alert=${hasAlert(elements)} wait=${asking(elements)} waits=${waits} ` +
         `title=${has('sign_in_title')} button=${has('sign_in')} fields=${fields.length} email=${email.length}`
     if (email.length !== 1) return summary
@@ -171,8 +170,9 @@ export async function verifyTyped(fleet, name, notes) {
         elements = await waitForAndroid(fleet, name, notes)
         waits++
     }
-    assert.ok(!hasAlert(elements) && elements.some(e => e.role === 'TextField' && e.value === TYPED),
-        `the text is not on the screen: ${typingSummary(elements, waits)}`)
+    const email = elements.filter(e => e.identifier === `${APP}:id/email`)
+    assert.ok(!hasAlert(elements) && email.length === 1 && emailValue(email[0]) === 'exact',
+        `the text is not on the screen: ${typingSummary(elements, email, waits)}`)
 }
 
 // Only the fixed sign-in flow runs here. If its report is missing, incomplete
@@ -211,16 +211,44 @@ export async function runFlow(fleet, name, file) {
     }
 }
 
+// The holder knows the booking. The supervisor knows which guest is running
+// in that host's slot. Check both around the read before attempting a launch.
+async function cleanGuest(fleet, name, receipt, released) {
+    const current = async () => {
+        const guest = await fleet.slotOf(name)
+        assert.ok(receipt.state === 'held' && guest.hold.state === 'held' &&
+            ['host', 'sessionId', 'revision', 'bookingId'].every(key =>
+                typeof receipt[key] === 'string' && receipt[key] && guest.hold[key] === receipt[key]),
+            'the hold differs from the booking')
+        assert.ok(guest.device && guest.generation, 'the slot has no guest or generation')
+        return guest
+    }
+    const guest = await current()
+    if (released) {
+        // Every other device is still held. Only the freed slot may serve the queue.
+        assert.equal(guest.slot, released.slot, 'it got the device of another hold')
+        assert.ok(guest.device !== released.device && guest.generation !== released.generation &&
+            guest.hold.sessionId !== released.hold.sessionId && guest.hold.bookingId !== released.hold.bookingId,
+            'it reused the released device, generation, session or booking')
+    }
+    await checkPackages(fleet, guest, false)
+    const after = await current()
+    assert.ok(after.slot === guest.slot && after.device === guest.device &&
+        after.generation === guest.generation, 'the guest changed during the package check')
+    const { status, stderr } = await fleet.device(name, ['launch', APP], { status: null, logOutput: false })
+    const missing = 'tether-fleet: This app is not installed on the device, so nothing was launched. ' +
+        'Install it first, or check the app ID.'
+    assert.ok(status === 1 && stderr?.trim() === missing, 'expected the launch to report a missing app')
+}
+
 /// A lease by hand: what the device holds, what it takes, and what it refuses.
 export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one', needs = ['ready', 'login'] }) {
     await steps.run('clean', 'a new lease finds a device without the app of the jobs before it', { needs }, async () => {
         // A slot that is starting its next device is not listed yet, and a connect does not wait for it.
         await fleet.ready(1)
-        await fleet.connect(name)
-        const held = await fleet.slotOf(name)
-        const { status } = await fleet.device(name, ['launch', APP], { status: null })
-        assert.notEqual(status, 0, 'the app of an earlier job is still there')
-        return held.device
+        const receipt = await fleet.json(fleet.connect(name, { more: ['--json'] }))
+        await cleanGuest(fleet, name, receipt)
+        return 'the package list excludes the sample app and its launch failed'
     })
     if (process.env.CHECK_EARLIER_CLIENT === '1') {
         const { compareClients } = await import('./clients.mjs')
@@ -268,24 +296,21 @@ export async function queue(fleet, steps, { more }) {
             await fleet.ready(1)
             await fleet.connect(name)
         }
-        fleet.waiting = fleet.connect('three', { wait: 1200, status: null })
+        fleet.waiting = fleet.connect('three', { wait: 1200, status: null, more: ['--json'] })
         await until('the request in the queue', 60, async () =>
             (await fleet.holds()).some(hold => hold.state === 'waiting'))
         return (await fleet.holds()).map(hold => `${hold.state} ${hold.kind}`).join(', ')
     })
     await steps.run('queue-served', 'one device is released: the request gets the next one, without the app', { needs: ['queue'] }, async () => {
         const released = await fleet.slotOf('one')
+        assert.ok(released.device && released.generation && released.hold.state === 'held' &&
+            released.hold.sessionId && released.hold.bookingId, 'the hold to release needs a guest, generation and booking')
         const began = Date.now()
         await fleet.client(['device', 'disconnect', 'one'])
         const done = await fleet.waiting
-        assert.equal(done.status, 0, done.text)
+        assert.equal(done.status, 0, 'the queued booking failed')
         const seconds = Math.round((Date.now() - began) / 1000)
-        const next = await fleet.slotOf('three')
-        // The other devices are still held, so only the slot that was freed can serve it.
-        assert.equal(next.slot, released.slot, 'it got the device of another hold')
-        assert.notEqual(next.device, released.device, 'it got the released device')
-        const { status } = await fleet.device('three', ['launch', APP], { status: null })
-        assert.notEqual(status, 0, 'the app of an earlier lease is still there')
+        await cleanGuest(fleet, 'three', await fleet.json(done), released)
         for (const name of more) await fleet.client(['device', 'disconnect', name])
         fleet.held = 'three'
         return `held again ${seconds} s after the release`

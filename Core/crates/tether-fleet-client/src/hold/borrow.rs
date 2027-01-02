@@ -401,6 +401,8 @@ fn take(
         revision: String::new(),
         booking_id: Some(crate::library::booking_id()),
         criteria: Some(json!(wanted)),
+        pinned_filters: Map::new(),
+        pinned_require: None,
         service_tier: None,
         label: label.map(str::to_owned),
         keeps_nothing: unkept,

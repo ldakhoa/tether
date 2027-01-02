@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   clipboardChord, DeviceCopier, hasCommandKey, MAX_PASTE_BYTES, pasteTooLarge,
   canGetClipboard, canSendClipboard, clipboardNotice, pasteboardTextFrom, readClipboard,
-  sendClipboardArguments, writeClipboard, type CopierOptions, type CopyAnswer, type TextClipboard,
+  sendClipboardArguments, toolbarClipboard, writeClipboard, type CopierOptions, type CopyAnswer, type TextClipboard,
 } from '../../Web/src/lib/clipboard.ts';
 import type { RemoteResult } from '../../Web/src/types.ts';
 
@@ -358,4 +358,35 @@ test('the browser clipboard is read and written, and a refusal is reported, not 
 test('the notices name the device', () => {
   assert.equal(clipboardNotice.sent('Test iPhone'), 'Sent the clipboard to Test iPhone.');
   assert.equal(clipboardNotice.nothingToGet('Test iPhone'), 'Test iPhone’s pasteboard holds no text.');
+});
+
+test('a late clipboard write or refusal cannot reopen a sheet or report success after switching', async () => {
+  for (const permitted of [true, false]) {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let current = true;
+    const events: unknown[] = [];
+    const controls = toolbarClipboard({
+      current: () => current,
+      name: 'Phone',
+      call: async () => ({ type: 'tool', text: '{"text":"from phone"}', images: [], isError: false, truncated: false }),
+      clipboard: () => ({
+        readText: async () => '',
+        writeText: async text => {
+          events.push(text);
+          started.resolve();
+          await finish.promise;
+          if (!permitted) throw new Error('Permission denied');
+        },
+      }),
+      show: sheet => events.push(sheet),
+      say: message => events.push(message),
+    });
+    const pending = controls.get();
+    await started.promise;
+    current = false;
+    finish.resolve();
+    await pending;
+    assert.deepEqual(events, ['from phone'], 'the original write was already dispatched');
+  }
 });

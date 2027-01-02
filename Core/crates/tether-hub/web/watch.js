@@ -14,6 +14,7 @@ const connectWatchDashboard = (() => {
   const id = location.hash.slice(1);
   const actions = {
     run_in_guest: 'Run device command', network: 'Change network',
+    turn_on: 'Turn on', turn_off: 'Turn off',
     boot: 'Start device', shutdown: 'Shut down device', install: 'Install build',
     screenshot: 'Take screenshot', query: 'Read UI tree',
     tap: 'Tap', double_tap: 'Double tap', long_press: 'Long press', pinch: 'Pinch', swipe: 'Swipe',
@@ -42,6 +43,9 @@ const connectWatchDashboard = (() => {
   let missed = false;
   let paused = false;
   let finished = false;
+  let accessVersion = 0;
+  let member;
+  let visible = false;
   let received = 0;
   let failures = 0;
 
@@ -53,6 +57,7 @@ const connectWatchDashboard = (() => {
       // A signed-out browser must not keep the previous member's screen or exports.
       clearTimeout(fade);
       finished = false;
+      member = null;
       image?.close();
       image = gesture = currentTest = null;
       canvas.width = canvas.height = 1;
@@ -67,7 +72,10 @@ const connectWatchDashboard = (() => {
       report.removeAttribute('href');
     }
     retry.hidden = !['full', 'access', 'retrying'].includes(name);
-    if (canvas.hidden) placeholder.textContent = name === 'live' ? 'Waiting for the device screen…' : messages[name];
+    // A live update can arrive before the tab's sign-in check has finished.
+    if (canvas.hidden && (visible || name === 'access' || name === 'invalid')) {
+      placeholder.textContent = name === 'live' ? 'Waiting for the device screen…' : messages[name];
+    }
   }
 
   function node(tag, className, text) {
@@ -158,6 +166,7 @@ const connectWatchDashboard = (() => {
   function exportFile(group, yaml, flow) {
     return {
       async copy() {
+        if (!visible || sections.get(group.id) !== group) return;
         try {
           await navigator.clipboard.writeText(yaml);
           group.notice = 'Copied';
@@ -167,6 +176,7 @@ const connectWatchDashboard = (() => {
         render();
       },
       download() {
+        if (!visible || sections.get(group.id) !== group) return;
         const link = document.createElement('a');
         link.download = `verified-flow-${flow}.yaml`;
         try {
@@ -224,7 +234,7 @@ const connectWatchDashboard = (() => {
   }
 
   function paint() {
-    if (!image) return;
+    if (!visible || !image) return;
     const { width, height } = image;
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
@@ -279,7 +289,7 @@ const connectWatchDashboard = (() => {
         image = next;
         paint();
       } catch {
-        if (version === pictureVersion && !image) placeholder.textContent = 'Could not display this frame.';
+        if (visible && version === pictureVersion && !image) placeholder.textContent = 'Could not display this frame.';
       }
     }
     decoding = false;
@@ -288,6 +298,25 @@ const connectWatchDashboard = (() => {
   function validPoint(point) {
     return Array.isArray(point) && point.length === 2
       && point.every(value => Number.isFinite(value) && value >= 0 && value <= 1);
+  }
+
+  // Retries reuse the flow number. A viewer joining at a later step already
+  // knows the flow got past step 1. Repeated points on step 1 are still one step.
+  function flowGroup(source, event) {
+    let group;
+    // The last retained row identifies the latest attempt, even if its
+    // first step has already left the 100-step history.
+    for (const section of steps.values()) {
+      if (section.source === source) group = section;
+    }
+    if (!group || (event.step === 1 && event.status === 'running' && group.firstFinished)) {
+      const attempt = (group?.attempt ?? 0) + 1;
+      const id = attempt === 1 ? source : `${source}:attempt:${attempt}`;
+      const title = `Flow ${event.flow}` + (attempt === 1 ? '' : ` · Attempt ${attempt}`);
+      group = { id, title, source, attempt, rows: new Map() };
+    }
+    if (event.step > 1 || event.status !== 'running') group.firstFinished = true;
+    return group;
   }
 
   function activity(event) {
@@ -299,20 +328,23 @@ const connectWatchDashboard = (() => {
         || !positive(event.flow) || !positive(event.step) || event.result !== undefined
         || (event.test !== undefined && !positive(event.test))
         || (event.characters !== undefined && (!Number.isSafeInteger(event.characters) || event.characters < 0))
+        || ((event.action === 'turn_on' || event.action === 'turn_off') && event.characters !== undefined)
         || (event.point !== undefined && !validPoint(event.point))
         || (event.action === 'scroll' && !!event.point !== !!event.end)
         || (event.end !== undefined && (!event.point || !['swipe', 'scroll'].includes(event.action) || !validPoint(event.end)))) return;
     const direct = event.direct === true;
     const source = `${direct ? 'device' : 'flow'}:${event.flow}`;
-    const id = event.test ? `test:${event.test}` : source;
     let group;
     if (event.verification !== undefined) {
       group = verification(event);
       if (!group) return;
     } else {
-      const title = event.test ? 'Test' : direct ? 'Device actions' : `Flow ${event.flow}`;
-      group = sections.get(id) ?? { id, title, rows: new Map(), count: 0 };
-      sections.set(id, group);
+      if (event.test || direct) {
+        const id = event.test ? `test:${event.test}` : source;
+        const title = event.test ? 'Test' : 'Device actions';
+        group = sections.get(id) ?? { id, title, rows: new Map(), count: 0 };
+      } else group = flowGroup(source, event);
+      sections.set(group.id, group);
       currentTest = event.test ? group : null;
     }
     const key = `${group.id}:${source}:${event.step}`;
@@ -350,7 +382,7 @@ const connectWatchDashboard = (() => {
     if (!event || typeof event !== 'object' || Array.isArray(event)) return;
     if ((event.state === 'live' || event.state === 'lagged') && typeof event.runId === 'string' && uuid.test(event.runId)) {
       report.setAttribute('href', `/?run=${event.runId}#runs`);
-      report.hidden = false;
+      report.hidden = !visible;
     }
     if (event.state === 'live') {
       backoff = 1000;
@@ -365,12 +397,13 @@ const connectWatchDashboard = (() => {
       state(event.state);
       if (finished) render();
       closeSocket();
-      // Sign-out and an ordinary end both arrive as an end notice.
-      if (finished) void checkAccess(null);
+      // An end can mean sign-out. A full feed can also interrupt a returning tab's check.
+      if (finished || !visible) void checkAccess();
     } else if (!event.state) activity(event);
   }
 
   function closeSocket() {
+    accessVersion++;
     clearTimeout(retryTimer);
     discardPending();
     if (socket) {
@@ -380,49 +413,94 @@ const connectWatchDashboard = (() => {
     }
   }
 
-  async function checkAccess(previous) {
-    try {
-      const reply = await fetch('/api/account', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-      const account = reply.ok && await reply.json();
-      if (previous !== socket) return false;
-      if (reply.status === 401 || reply.status === 403 || (account && !account.profile)) {
-        state('access');
-        return false;
-      }
-    } catch {}
-    return previous === socket;
+  // Keep the last authorized view in memory during a check, but don't expose
+  // it to a returning tab until we know it still belongs to the same member.
+  function showView(allowed) {
+    visible = allowed && !document.hidden && !paused;
+    inspector.hidden = !visible;
+    report.hidden = !visible || !report.getAttribute('href');
+    canvas.hidden = !visible || !image;
+    placeholder.hidden = !canvas.hidden;
+    if (visible && image) paint();
+    else if (visible) state(status.dataset.state);
   }
 
-  async function reconnect(previous) {
-    if (previous !== socket) return;
-    discardPending();
-    previous.onmessage = null;
-    if (sections.size) interrupt();
-    state('retrying');
-    if (!await checkAccess(previous) || previous !== socket) return;
-    retryTimer = setTimeout(openSocket, backoff);
+  function retryLater(version, task) {
+    retryTimer = setTimeout(() => {
+      if (version === accessVersion) task();
+    }, backoff);
     backoff = Math.min(10000, backoff * 2);
   }
 
-  function openSocket() {
+  async function checkAccess(ready) {
+    // Pin the viewer before the first socket, not at the first end notice.
+    // A superseded check must neither clear a new view nor open a socket.
+    const version = ++accessVersion;
+    clearTimeout(retryTimer);
+    showView(false);
+    placeholder.textContent = 'Checking sign-in…';
+    let account;
+    try {
+      const reply = await fetch('/api/account', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      if (reply.ok) account = await reply.json();
+      else if (reply.status !== 401 && reply.status !== 403) throw new Error();
+    } catch {
+      if (version === accessVersion) {
+        placeholder.textContent = 'Could not check sign-in. Retrying…';
+        retryLater(version, () => checkAccess(ready));
+      }
+      return;
+    }
+    if (version !== accessVersion) return;
+    // Setup and signed-out pages also get HTTP 200, without a profile.
+    const id = account?.profile?.id;
+    if (typeof id !== 'string' || !id || (member && member !== id)) {
+      closeSocket();
+      state('access');
+      return;
+    }
+    member = id;
+    showView(true);
+    ready?.(version);
+  }
+
+  function reconnect(previous) {
+    if (previous !== socket) return;
     closeSocket();
+    if (sections.size) interrupt();
+    state('retrying');
+    void checkAccess(version => retryLater(version, openSocket));
+  }
+
+  function openSocket() {
     if (finished || paused) return;
+    closeSocket();
     if (!uuid.test(id)) return state('invalid');
     state('connecting');
-    const url = new URL(`/api/watch/${id}`, location.href);
-    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    socket = new WebSocket(url);
-    socket.binaryType = 'arraybuffer';
-    socket.onmessage = event => receive(event.data);
-    socket.onclose = event => reconnect(event.target);
+    void checkAccess(() => {
+      const url = new URL(`/api/watch/${id}`, location.href);
+      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const opened = new WebSocket(url);
+      socket = opened;
+      opened.binaryType = 'arraybuffer';
+      opened.onmessage = event => { if (opened === socket) receive(event.data); };
+      opened.onclose = () => reconnect(opened);
+    });
   }
 
   retry.onclick = openSocket;
-  addEventListener('pagehide', () => { paused = true; closeSocket(); });
+  document.addEventListener('visibilitychange', () => {
+    if (paused || ['access', 'invalid'].includes(status.dataset.state)) return;
+    if (document.hidden) showView(false);
+    else if (socket || finished || status.dataset.state === 'full') void checkAccess();
+    else openSocket();
+  });
+  addEventListener('pagehide', () => { paused = true; showView(false); closeSocket(); });
   addEventListener('pageshow', () => {
     if (!paused) return;
     paused = false;
-    if (finished) return void checkAccess(null);
+    if (status.dataset.state === 'access') return;
+    if (finished) return void checkAccess();
     if (sections.size) interrupt();
     openSocket();
   });

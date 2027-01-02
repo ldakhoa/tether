@@ -2,6 +2,9 @@
 use super::*;
 use crate::support::{Listener, PageServer, StandIn};
 
+#[path = "operations/save_receipts.rs"]
+mod save_receipts;
+
 const ROUTES: [&str; 5] = [
     "/api/operations/events",
     "/api/operations/events?format=csv",
@@ -576,6 +579,63 @@ async fn a_mac_reports_events_that_are_limited_and_stamped_with_its_own_name() {
             .all(|row| row["event"] != "device.ready"),
         "{page}"
     );
+}
+
+#[tokio::test]
+async fn save_events_ignore_incomplete_success_before_recording_the_id() {
+    let mut fleet = Fleet::start("operations-save-events").await;
+    let admin = admin(&fleet).await;
+    let token = fleet.add_mac("Studio Mac");
+    let (mut control, _) = hand_mac(&fleet, &token, &["events_v1"]).await;
+    let at = chrono::Utc::now().timestamp();
+    let end = |id: &str, version: &str, reason: &str, digest: Option<&str>| {
+        json!({"event": "baseline_save_ended", "at": at, "reason": reason,
+               "more": {"id": id, "baseline": version, "save": format!("save-{id}"), "digest": digest}})
+    };
+    let digest = "AB".repeat(32);
+    let mut no_save = end("third", "shop@3", "saved", Some(&digest));
+    no_save["more"]["save"] = Value::Null;
+    let first = json!({"type": "events", "events": [
+        end("first", "shop@1", "saved", None),
+        end("second", "shop@2", "saved", Some(&"g".repeat(64))),
+        no_save,
+        end("fourth", "shop", "saved", Some(&digest)),
+        end("fifth", "shop@5", "saved", Some("ab")),
+        {"event": "warmed", "at": at, "device": device(1)}
+    ]});
+    control
+        .send(Message::text(first.to_string()))
+        .await
+        .unwrap();
+    // The next event is already on disk, so every earlier row would be there too.
+    let ready = saved(&fleet, &admin, "device.ready", "Studio Mac", 1).await;
+    assert_eq!(ready[0]["device"], device(1));
+    let event = "baseline.save_ended";
+    let rows = saved(&fleet, &admin, event, "Studio Mac", 0).await;
+    assert!(rows.is_empty(), "{rows:?}");
+
+    let success = end("first", "shop@1", "saved", Some(&digest));
+    let failure = end("second", "shop@2", "not_quiet", None);
+    let retry = json!({"type": "events", "events": [success, failure, success, failure]});
+    control
+        .send(Message::text(retry.to_string()))
+        .await
+        .unwrap();
+    drop(control);
+    saved(&fleet, &admin, "worker.disconnected", "Studio Mac", 1).await;
+    let rows = saved(&fleet, &admin, event, "Studio Mac", 2).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (version, reason) in [("shop@1", "saved"), ("shop@2", "not_quiet")] {
+        assert!(
+            rows.iter()
+                .any(|row| row["baseline"] == version && row["reason"] == reason)
+        );
+    }
+    assert!(
+        rows.iter()
+            .all(|row| row.get("digest").is_none() && row.get("save").is_none())
+    );
+    fleet.stop().await;
 }
 
 #[tokio::test]

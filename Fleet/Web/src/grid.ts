@@ -2,6 +2,7 @@ import type { Timeline } from './WatchActivity.tsx';
 
 const labels = {
   run_in_guest: 'Run device command', network: 'Change network',
+  turn_on: 'Turn on', turn_off: 'Turn off',
   boot: 'Start device', shutdown: 'Shut down device', install: 'Install build', screenshot: 'Take screenshot',
   query: 'Read UI tree', tap: 'Tap', double_tap: 'Double tap', long_press: 'Long press', pinch: 'Pinch',
   swipe: 'Swipe', scroll: 'Scroll', key: 'Press key', button: 'Press button', launch: 'Launch app',
@@ -35,6 +36,7 @@ export function activity(value: unknown): Step | null {
   if (!number(flow) || !flow || !number(step) || !step
     || typeof action !== 'string' || !Object.hasOwn(labels, action)
     || typeof status !== 'string' || !Object.hasOwn(outcomes, status)
+    || ((action === 'turn_on' || action === 'turn_off') && value.characters !== undefined)
     || (start !== undefined && !point(start))
     || (end !== undefined && (!point(end) || !start || !['swipe', 'scroll'].includes(action)))) return null;
   return { flow, step, label: labels[action as keyof typeof labels], status: status as keyof typeof outcomes,
@@ -67,13 +69,33 @@ export function visibleFeeds(ids: string[], visible: Set<string>, inspected: str
   return ids.filter(id => visible.has(id) && (!inspected || id === inspected)).slice(0, 4);
 }
 
+type Attempt = { number: number; firstFinished: boolean };
+type TimelineStep = Step & { attempt?: Attempt };
+
+// Keep attempt identity on the retained rows so it survives eviction of
+// step 1 but disappears when the last row leaves the grid.
+function flowAttempt(items: Map<string, TimelineStep>, event: Step) {
+  let attempt: Attempt | undefined;
+  for (const row of items.values()) {
+    if (!row.direct && row.flow === event.flow) attempt = row.attempt;
+  }
+  if (!attempt || (event.step === 1 && event.status === 'running' && attempt.firstFinished)) {
+    attempt = { number: (attempt?.number ?? 0) + 1, firstFinished: false };
+  }
+  // A viewer can join after step 1 finished and see only a later step.
+  if (event.step > 1 || event.status !== 'running') attempt.firstFinished = true;
+  return attempt;
+}
+
 // Keep at most Watch's 100 most recent steps. A result updates a running
 // step in place. The private link's capture details stay outside this model.
-export function timeline(items: Map<string, Step>, event: Step, received = 0): Timeline {
-  const groupId = (row: Step) => (row.direct ? 'device-' : 'flow-') + row.flow;
-  const key = groupId(event) + '-' + event.step;
+export function timeline(items: Map<string, TimelineStep>, event: Step, received = 0): Timeline {
+  const groupId = (row: TimelineStep) => (row.direct ? 'device-' : 'flow-') + row.flow
+    + (row.attempt && row.attempt.number > 1 ? '-attempt-' + row.attempt.number : '');
+  const current = event.direct ? event : { ...event, attempt: flowAttempt(items, event) };
+  const key = groupId(current) + '-' + event.step;
   if (!items.has(key)) received++;
-  items.set(key, event);
+  items.set(key, current);
   if (items.size > 100) items.delete(items.keys().next().value!);
   const groups: Timeline['groups'] = [];
   const targets: NonNullable<Timeline['targets']> = [];
@@ -81,7 +103,8 @@ export function timeline(items: Map<string, Step>, event: Step, received = 0): T
     const id = groupId(row);
     let group = groups.find(item => item.id === id);
     if (!group) {
-      group = { id, title: row.direct ? 'Device actions' : 'Flow ' + row.flow, rows: [] };
+      const suffix = row.attempt && row.attempt.number > 1 ? ' · Attempt ' + row.attempt.number : '';
+      group = { id, title: row.direct ? 'Device actions' : 'Flow ' + row.flow + suffix, rows: [] };
       groups.push(group);
     }
     if (row.status === 'failed') targets.push({ id, step: row.step });

@@ -116,7 +116,7 @@ impl std::fmt::Display for Refusal {
                 "Not enrolled: the last four characters did not match. Run the command again, or give the full ID with --yes."
             }
             Self::StateUnknown => {
-                "Tether cannot tell whether the phone is unlocked and ready. Unlock it and try again."
+                "Tether could not confirm one unlocked phone with this ID. Connect only the intended phone, unlock it and try again."
             }
             Self::Full => "This Mac has the most lab phones it can keep. Unenroll one first.",
             Self::NotEnrolled => "No enrolled phone has that ID. `tether lab list` shows them.",
@@ -124,7 +124,7 @@ impl std::fmt::Display for Refusal {
                 "Tether could not list the phones plugged into this Mac. Check that Xcode's devicectl or Android's adb works here."
             }
             Self::AppsUnreadable => {
-                "Tether could not read every app on the phone, so it could not clean the phone after a hold. Remove apps with an unusual ID, such as one without a dot, and try again."
+                "Tether could not read every app on the phone, so it could not clean the phone after a hold. Check the device tools and app IDs, then try again."
             }
             Self::SharedSerial => {
                 "The phone's serial number is a placeholder that other phones have too, so Tether could not tell it from them. It cannot be a lab phone."
@@ -137,6 +137,9 @@ impl std::fmt::Display for Refusal {
             }
             Self::TooManyApps => {
                 "The phone has more than 2000 apps Tether could remove, more than a lab phone keeps. Remove some and try again."
+            }
+            Self::NewApps(apps) if apps.is_empty() => {
+                "The list of new apps changed while you were deciding. Check the phone and enroll it again."
             }
             Self::NewApps(_) => {
                 "The phone has apps that were not on it when it was enrolled before, or that were installed anew since. Enroll it again with --keep-new-apps to keep them between holds, or --remove-new-apps to have the next cleanup remove them."
@@ -233,12 +236,14 @@ pub async fn check(
         .attached(super::Scope::Id(request.id))
         .await
         .map_err(|_| Refusal::ProbeFailed)?;
-    let phone = sighting
+    let mut matching = sighting
         .phones
-        .iter()
-        .find(|phone| phone.id == request.id)
-        .cloned()
-        .ok_or(Refusal::NotFound)?;
+        .into_iter()
+        .filter(|phone| phone.id == request.id);
+    let phone = matching.next().ok_or(Refusal::NotFound)?;
+    if matching.next().is_some() {
+        return Err(Refusal::StateUnknown);
+    }
     if phone.virtual_device {
         return Err(Refusal::Virtual);
     }
@@ -305,6 +310,33 @@ pub async fn enroll(
     phone: &Attached,
     now: i64,
 ) -> Result<Enrolled, Refusal> {
+    enroll_with_review(store, claims, probe, request, phone, None, now).await
+}
+
+/// An interactive keep or remove decision covers only the new app IDs shown to the
+/// operator. An explicit command-line flag applies to the current list.
+pub async fn enroll_with_review(
+    store: &LabStore,
+    claims: Option<&Claims>,
+    probe: &dyn PhoneProbe,
+    request: &Request<'_>,
+    phone: &Attached,
+    reviewed: Option<&[String]>,
+    now: i64,
+) -> Result<Enrolled, Refusal> {
+    // The operator can spend time confirming a phone or deciding about new apps.
+    // Recheck before reading its apps, and after the inventory on either path.
+    let recheck = async || {
+        let seen = check(store, claims, probe, request).await?;
+        if seen.id != phone.id || seen.platform != phone.platform || seen.hardware != phone.hardware
+        {
+            return Err(Refusal::StateUnknown);
+        }
+        Ok(seen)
+    };
+    if !request.automatic {
+        recheck().await?;
+    }
     let unreadable = |_| Refusal::AppsUnreadable;
     let mut apps = probe.apps(phone).await.map_err(unreadable)?;
     let runner = super::runner_id(store.dir());
@@ -323,6 +355,7 @@ pub async fn enroll(
     {
         return Err(Refusal::AppsUnreadable);
     }
+    let phone = recheck().await?;
     let hardware = phone.hardware.clone().ok_or(Refusal::NoHardwareId)?;
     let enrolled = store.update(|file: &mut LabFile| {
         if file
@@ -361,14 +394,20 @@ pub async fn enroll(
             .as_ref()
             .is_some_and(|known| file.holds.remove(&known.alias).is_some());
         let new_apps: Vec<String> = earlier.as_ref().map_or_else(Vec::new, |known| {
+            let previous_apps = phone.platform.app_keys(&known.apps);
             apps.iter()
                 .filter(|app| {
-                    !known.apps.contains(app)
+                    !previous_apps.contains(phone.platform.app_key(app).as_ref())
                         || known.installed_at.get(*app) != marks.installed_at.get(*app)
                 })
                 .cloned()
                 .collect()
         });
+        if let Some(shown) = reviewed
+            && phone.platform.app_keys(shown) != phone.platform.app_keys(&new_apps)
+        {
+            return Err(Refusal::NewApps(new_apps));
+        }
         let kept: Vec<String> = match (new_apps.is_empty(), request.keep_new_apps) {
             (true, _) | (false, Some(true)) => apps.clone(),
             (false, None) => return Err(Refusal::NewApps(new_apps)),

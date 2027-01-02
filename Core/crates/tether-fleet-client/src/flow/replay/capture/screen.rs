@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 use tether_core::flow::selector::{Element, Selector, Snapshot};
+use tether_core::model::Rect;
+use tether_core::tools::{args::Args, defaults, reach};
 use tether_core::ui::{fold, role_key};
 use tether_hub_link::agent::Request;
 
@@ -147,35 +149,37 @@ fn fraction(tree: &Snapshot, point: [f64; 2]) -> Option<Value> {
         .then(|| json!(normalized))
 }
 
-fn relative(item: &Element, point: [f64; 2]) -> Option<[f64; 2]> {
+fn visible_place(tree: &Snapshot, item: &Element, place: [f64; 2]) -> Option<[f64; 2]> {
+    let frame = item.frame?;
+    let clip = item.visible_frame.unwrap_or(frame);
+    let point = reach::visible_touch_point(
+        Rect::new(frame.x, frame.y, frame.width, frame.height),
+        Rect::new(clip.x, clip.y, clip.width, clip.height),
+        place,
+    )?;
+    let screen = Rect::new(0.0, 0.0, tree.screen.width, tree.screen.height);
+    (item.enabled && screen.contains(point)).then_some([point.x, point.y])
+}
+
+fn relative(tree: &Snapshot, item: &Element, point: [f64; 2]) -> Option<[f64; 2]> {
     let frame = item.frame?;
     let place = [
         (point[0] - frame.x) / frame.width,
         (point[1] - frame.y) / frame.height,
     ];
-    place
-        .iter()
-        .all(|part| (0.0..=1.0).contains(part))
-        .then(|| place.map(|part| (part * 10000.0).round() / 10000.0))
-}
-
-fn visible_place(tree: &Snapshot, item: &Element, place: [f64; 2]) -> bool {
-    let Some(frame) = item.frame else {
-        return false;
-    };
-    let clip = item.visible_frame.unwrap_or(frame);
-    let x = frame.x + frame.width * place[0];
-    let y = frame.y + frame.height * place[1];
-    item.enabled
-        && frame.width > 0.0
-        && frame.height > 0.0
-        && clip.width > 0.0
-        && clip.height > 0.0
-        && place.iter().all(|part| (0.0..=1.0).contains(part))
-        && (0.0..=tree.screen.width).contains(&x)
-        && (0.0..=tree.screen.height).contains(&y)
-        && (clip.x..=clip.x + clip.width).contains(&x)
-        && (clip.y..=clip.y + clip.height).contains(&y)
+    if !place.iter().all(|part| (0.0..=1.0).contains(part)) {
+        return None;
+    }
+    let rounded = place.map(|part| (part * 10000.0).round() / 10000.0);
+    // Losing an offset could promote a switch to a state command. Moving
+    // across a clip or onto a neighbour also needs the original point.
+    let projected = visible_place(tree, item, rounded)?;
+    if (rounded == [0.5, 0.5] && projected != point)
+        || !std::ptr::eq(at_point(tree, projected)?, item)
+    {
+        return None;
+    }
+    Some(rounded)
 }
 
 pub(super) fn gesture(
@@ -183,8 +187,8 @@ pub(super) fn gesture(
     tree: &Snapshot,
     private: &Private,
 ) -> Option<CapturedStep> {
-    let args = &request.arguments;
-    if request.tool == "swipe" {
+    let (tool, args) = request.operation()?;
+    if tool == "swipe" {
         let from = fraction(
             tree,
             [args.get("from_x")?.as_f64()?, args.get("from_y")?.as_f64()?],
@@ -193,10 +197,15 @@ pub(super) fn gesture(
             tree,
             [args.get("to_x")?.as_f64()?, args.get("to_y")?.as_f64()?],
         )?;
-        let duration = args
-            .get("duration_ms")
-            .and_then(Value::as_u64)
-            .unwrap_or(300);
+        // Direct swipes accept whole values such as 875.0 or "875".
+        // Record the milliseconds the host uses, including the omission default.
+        let duration = if args.contains_key("duration_ms") {
+            Args::new(tool, &args)
+                .int("duration_ms", 1, 60_000)
+                .ok()?? as u64
+        } else {
+            defaults::SWIPE_MS
+        };
         return Some(CapturedStep::new(
             "swipe",
             json!({"swipe":{"from":from,"to":to,"duration_ms":duration},"viewport":viewport(tree)}),
@@ -231,7 +240,7 @@ pub(super) fn gesture(
         .as_ref()
         .is_some_and(|value| super::contains_private(value, private))
         || item.is_some_and(|element| hidden(element, private));
-    let derived = point.and_then(|point| relative(item?, point));
+    let derived = point.and_then(|point| relative(tree, item?, point));
     let selector = if withheld || (point.is_some() && derived.is_none()) {
         None
     } else {
@@ -241,7 +250,7 @@ pub(super) fn gesture(
     // rejected offset into a centre press or a point on a different widget.
     let at = if let Some(value) = args.get("at") {
         let place = serde_json::from_value::<[f64; 2]>(value.clone()).ok()?;
-        if selector.is_none() || point.is_some() || !visible_place(tree, item?, place) {
+        if selector.is_none() || point.is_some() || visible_place(tree, item?, place).is_none() {
             return None;
         }
         Some(value.clone())
@@ -255,12 +264,13 @@ pub(super) fn gesture(
         fraction(tree, position)
     })?;
     let fragile = target.is_array();
-    let (name, mut value) = match args.get("holdMs") {
-        Some(duration) => (
+    let (name, mut value) = match tool {
+        "long_press" => (
             "long_press",
-            json!({"long_press":{"target":target,"duration_ms":duration}}),
+            json!({"long_press":{"target":target,"duration_ms":args["duration_ms"]}}),
         ),
-        None => ("tap", json!({"tap":target})),
+        "tap" => ("tap", json!({"tap":target})),
+        _ => return None,
     };
     if fragile {
         value["viewport"] = json!(viewport(tree));
@@ -320,6 +330,7 @@ fn control<'a>(step: &CapturedStep, tree: &'a Snapshot) -> Option<&'a Element> {
     }
     let item = unique(tree, target.clone())?;
     let frame = item.frame?;
+    let clip = item.visible_frame.unwrap_or(frame);
     let reference = item.reference.strip_prefix("@e")?;
     if !is_switch(item)
         || item.checked.is_none()
@@ -327,8 +338,10 @@ fn control<'a>(step: &CapturedStep, tree: &'a Snapshot) -> Option<&'a Element> {
         || reference.starts_with('0')
         || reference.parse::<u64>().is_err()
         || !tether_core::ax_refs::is_element_ref(&item.reference)
-        || !visible_place(tree, item, [0.0, 0.0])
-        || !visible_place(tree, item, [1.0, 1.0])
+        // A reachable last point does not imply an entirely visible switch.
+        || visible_place(tree, item, [0.0, 0.0]).is_none()
+        || frame.x + frame.width > (clip.x + clip.width).min(tree.screen.width)
+        || frame.y + frame.height > (clip.y + clip.height).min(tree.screen.height)
     {
         return None;
     }

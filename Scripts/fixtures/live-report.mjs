@@ -35,7 +35,7 @@ export function liveTitle(env) {
     }
     if (mode === 'import-suite') {
         assert.equal(platform, 'ios')
-        return 'live device sends a passing result for a reviewed Swift import on a private iPhone'
+        return 'live device sends passing results for two reviewed Swift methods on separate private iPhones'
     }
     if (mode === 'private-suite') {
         assert.equal(platform, 'ios')

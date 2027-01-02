@@ -1,5 +1,6 @@
 //! What the `queue-wait`, `queue-wait-max` and `min-free-disk` settings make of a request over
 //! the real routes.
+use super::admission::{Setup, one};
 use super::*;
 use crate::{multipart, upload};
 
@@ -139,6 +140,288 @@ async fn a_request_that_names_no_wait_queues_for_the_hubs_and_a_longer_one_is_re
     drop(waiter);
     mac.stop().await;
     fleet.stop().await;
+}
+
+#[tokio::test]
+async fn a_filtered_claim_needs_a_revision_and_tells_admission_what_must_still_match() {
+    let probe = Arc::new(Inspection::default());
+    let mac = TestMac {
+        tags: vec!["ci".into()],
+        traits: Some(tether_hub_link::device_traits::DeviceTraits {
+            form: Some("phone".into()),
+            ..Default::default()
+        }),
+        inspection: Some(probe.clone()),
+        ..Default::default()
+    };
+    let setup = Setup::new("direct-filter", vec![mac]).await;
+    setup.with_program().await;
+    let device = setup.devices(1).await.remove(0);
+    let pin = one(&device);
+    let bare = pin.split_once('?').unwrap().0;
+    for wrong in [
+        format!("{bare}?filters=1&tag=ci"),
+        format!("{pin}&filters=1&tag=ci&tag=ci"),
+        format!("{pin}&filters=1&platform=ios"),
+        format!("{pin}&filters=1&tag=ci&form=tablet"),
+        format!("{pin}&filters=1&pool=mobile"),
+        format!("{pin}&filters=1&imageTag=google_apis"),
+    ] {
+        assert!(
+            setup.dialer().open(&wrong, &setup.key).await.is_err(),
+            "{wrong}"
+        );
+    }
+    assert!(setup.inputs().is_empty());
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
+
+    let filtered = format!("{pin}&filters=1&tag=ci&form=phone");
+    let held = setup.connect(&filtered, &setup.key).await.unwrap();
+    assert_eq!(
+        setup.inputs()[0]["requirements"]["filters"],
+        json!({"tag":"ci", "form":"phone"})
+    );
+    drop(held);
+    setup.devices(1).await;
+    // A caller without filters can still claim a device without naming its revision.
+    drop(setup.connect(bare, &setup.key).await.unwrap());
+    assert!(setup.inputs()[1]["requirements"].get("filters").is_none());
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 2);
+    setup.stop().await;
+}
+
+async fn queue_reply(stream: &mut super::choices::Hold) -> std::io::Result<Reply> {
+    timeout(Duration::from_secs(15), agent::receive(stream, MAX_REPLY))
+        .await
+        .expect("a queue reply or a closed connection")
+}
+
+#[tokio::test]
+async fn a_filtered_queue_loses_the_device_when_the_hub_or_the_mac_removes_a_tag() {
+    let probe = Arc::new(Inspection::default());
+    let mac = TestMac {
+        tags: vec!["ci".into()],
+        inspection: Some(probe.clone()),
+        ..Default::default()
+    };
+    let setup = Setup::new("direct-retag", vec![mac.clone()]).await;
+    let device = setup.devices(1).await.remove(0);
+    let id = device["sessionId"].as_str().unwrap();
+    let revision = device["revision"].as_str().unwrap();
+    let row = async || {
+        ok(setup
+            .call("GET", "/api/v1/devices?platform=ios", Value::Null)
+            .await)["items"][0]
+            .clone()
+    };
+    let give = async |tags: &[&str]| {
+        let path = format!("/api/v1/admin/devices/{id}/tags");
+        ok(send(
+            &setup.fleet,
+            &setup.cookie,
+            "PUT",
+            &path,
+            json!({"tags":tags}),
+        )
+        .await);
+    };
+    let holder = setup.connect(&one(&device), &setup.key).await.unwrap();
+    let dial = setup.dialer();
+    give(&["nightly"]).await;
+    let any =
+        format!("/api/v1/devices/any?wait=60&candidate={id}.{revision}&filters=1&tag=nightly");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut automatic = WsByteStream::new(
+        dial.open_automatic_queue(&any, &setup.key, deadline)
+            .await
+            .unwrap(),
+    );
+    eventually("the automatic claim waits", async || {
+        row().await["queue"]["waiting"] == 1
+    })
+    .await;
+    give(&[]).await;
+    // The hub knows this change immediately, while the first hold is still active.
+    assert!(matches!(
+        queue_reply(&mut automatic).await.unwrap(),
+        Reply::QueueInvalidated
+    ));
+    assert!(mac.held.load(Ordering::SeqCst));
+
+    let pin = format!("{}&wait=60&filters=1&tag=ci", one(&device));
+    let mut waiting = WsByteStream::new(dial.open(&pin, &setup.key).await.unwrap());
+    eventually("the pinned claim waits", async || {
+        row().await["queue"]["waiting"] == 1
+    })
+    .await;
+    mac.untagged.store(true, Ordering::SeqCst);
+    eventually("the Mac withdrew its tag", async || {
+        let now = row().await;
+        now["revision"] == revision && now.get("tags").is_none()
+    })
+    .await;
+    drop(holder);
+    // A Mac's own change need not notify the hub's tag watcher. Check at dispatch too.
+    assert!(queue_reply(&mut waiting).await.is_err());
+    setup.devices(1).await;
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    drop(setup.connect(&one(&device), &setup.key).await.unwrap());
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 2);
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_withdrawn_ready_device_does_not_cost_the_queue_its_other_place() {
+    let probe = Arc::new(Inspection::default());
+    let first = TestMac {
+        inspection: Some(probe.clone()),
+        ..Default::default()
+    };
+    let other = TestMac {
+        tags: vec!["ci".into()],
+        ..Default::default()
+    };
+    let setup = Setup::new("withdraw-ready", vec![first, other]).await;
+    let mut rows = setup.devices(2).await;
+    rows.sort_by_key(|row| row["host"].as_str().unwrap().to_owned());
+    let id = rows[0]["sessionId"].as_str().unwrap();
+    let revision = rows[0]["revision"].as_str().unwrap();
+    let other_id = rows[1]["sessionId"].as_str().unwrap();
+    let other_revision = rows[1]["revision"].as_str().unwrap();
+    let give = async |tags: &[&str]| {
+        ok(send(
+            &setup.fleet,
+            &setup.cookie,
+            "PUT",
+            &format!("/api/v1/admin/devices/{id}/tags"),
+            json!({"tags":tags}),
+        )
+        .await);
+    };
+    give(&["ci"]).await;
+    let first_hold = setup.connect(&one(&rows[0]), &setup.key).await.unwrap();
+    let second_hold = setup.connect(&one(&rows[1]), &setup.key).await.unwrap();
+    let dial = setup.dialer();
+    let queue = format!(
+        "/api/v1/devices/any?wait=60&candidate={id}.{revision}&candidate={other_id}.{other_revision}&filters=1&tag=ci"
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut both = WsByteStream::new(
+        dial.open_refreshable_queue(&queue, &setup.key, deadline)
+            .await
+            .unwrap(),
+    );
+    let waiting = async |count: u64| {
+        let list = ok(setup
+            .call("GET", "/api/v1/devices?platform=ios", Value::Null)
+            .await);
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["sessionId"] == other_id && row["queue"]["waiting"] == count)
+    };
+    eventually("the first request waits on B", async || waiting(1).await).await;
+    let pin = format!("{}&wait=60", one(&rows[1]));
+    let mut follower = WsByteStream::new(dial.open(&pin, &setup.key).await.unwrap());
+    eventually("another request follows it on B", async || waiting(2).await).await;
+
+    // During this exchange the hub cannot poll either the queue or the tag watcher. Make both
+    // ready before replying. An ordinary listing still says busy while A has a queue ticket.
+    assert!(matches!(
+        queue_reply(&mut both).await.unwrap(),
+        Reply::QueueRefresh
+    ));
+    drop(first_hold);
+    give(&[]).await;
+    eventually("A has no hold", async || {
+        let list = ok(setup.fleet.get("/api/v1/admin/hosts", &setup.cookie).await);
+        list["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|host| host["name"] == rows[0]["host"] && host["agent_slots"] == 0)
+    })
+    .await;
+    agent::send(&mut both, &None::<(String, String)>, 256)
+        .await
+        .unwrap();
+    drop(second_hold);
+
+    // Dropping and rejoining B's queue would put the follower first.
+    match queue_reply(&mut both).await.unwrap() {
+        Reply::Selected {
+            session, revision, ..
+        } => {
+            assert_eq!(session, other_id);
+            assert_eq!(revision, other_revision);
+        }
+        Reply::QueueInvalidated => panic!("withdrawing A also invalidated B's ticket"),
+        _ => panic!("the first request should hold B"),
+    }
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    drop(both);
+    assert!(matches!(
+        queue_reply(&mut follower).await.unwrap(),
+        Reply::Ready
+    ));
+    drop(follower);
+    setup.devices(2).await;
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_filtered_queue_checks_each_addition_and_keeps_the_surviving_positions() {
+    let rejected = Arc::new(Inspection::default());
+    let fits = || TestMac {
+        tags: vec!["ci".into()],
+        ..Default::default()
+    };
+    let other = TestMac {
+        inspection: Some(rejected.clone()),
+        ..Default::default()
+    };
+    let setup = Setup::new("refresh-filter", vec![fits(), other, fits()]).await;
+    let mut devices = setup.devices(3).await;
+    devices.sort_by_key(|row| row["host"].as_str().unwrap().to_owned());
+    let holder = setup.connect(&one(&devices[0]), &setup.key).await.unwrap();
+    let pair = |index: usize| {
+        let row = &devices[index];
+        (
+            row["sessionId"].as_str().unwrap(),
+            row["revision"].as_str().unwrap(),
+        )
+    };
+    let (id, revision) = pair(0);
+    let absent = "x".repeat(43);
+    let queue = format!(
+        "/api/v1/devices/any?wait=60&candidate={absent}.{revision}&candidate={id}.{revision}&filters=1&tag=ci"
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut stream = WsByteStream::new(
+        setup
+            .dialer()
+            .open_refreshable_queue(&queue, &setup.key, deadline)
+            .await
+            .unwrap(),
+    );
+    // The first addition is free but lacks the tag. Only the second may receive a claim.
+    for index in [1, 2] {
+        assert!(matches!(
+            queue_reply(&mut stream).await.unwrap(),
+            Reply::QueueRefresh
+        ));
+        agent::send(&mut stream, &pair(index), 256).await.unwrap();
+    }
+    let reply = queue_reply(&mut stream).await.unwrap();
+    assert!(
+        matches!(reply, Reply::Selected { session, revision, .. } if (session.as_str(), revision.as_str()) == pair(2))
+    );
+    assert_eq!(rejected.claims.load(Ordering::SeqCst), 0);
+    drop(stream);
+    drop(holder);
+    setup.devices(3).await;
+    setup.stop().await;
 }
 
 #[tokio::test]

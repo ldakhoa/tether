@@ -12,7 +12,8 @@
 //! A phone nobody enrolled is never listed to agents, never held and never changed: everything
 //! here starts from the enrollment file, and nothing an agent or a hub sends can write to it.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -41,6 +42,18 @@ impl LabPlatform {
             Self::Ios => "ios",
             Self::Android => "android",
         }
+    }
+
+    /// Compare iOS bundle IDs without case. Keep the spelling the phone gave for actual commands.
+    fn app_key(self, id: &str) -> Cow<'_, str> {
+        match self {
+            Self::Ios => Cow::Owned(id.to_ascii_lowercase()),
+            Self::Android => Cow::Borrowed(id),
+        }
+    }
+
+    fn app_keys(self, apps: &[String]) -> HashSet<Cow<'_, str>> {
+        apps.iter().map(|app| self.app_key(app)).collect()
     }
 
     /// The platform as the hub and the device lists name it.
@@ -140,6 +153,17 @@ impl Scope<'_> {
         }
     }
 
+    /// A CoreDevice ID and an adb serial can be the same string. The host
+    /// may ask for details only on the platform the operator enrolled.
+    fn includes_phone(&self, platform: LabPlatform, id: &str) -> bool {
+        match self {
+            Self::Only(phones) => phones
+                .iter()
+                .any(|(kind, known)| *kind == platform && known == id),
+            _ => self.includes(id),
+        }
+    }
+
     /// Whether the look needs the tool of `platform`.
     pub fn asks(&self, platform: LabPlatform) -> bool {
         match self {
@@ -193,6 +217,10 @@ pub trait PhoneProbe: Send + Sync {
     async fn apps(&self, phone: &Attached) -> Result<Vec<String>, String>;
     /// See [`Marks`].
     async fn marks(&self, phone: &Attached) -> Result<Marks, String>;
+    /// Recheck profiles immediately before removing an app on Android.
+    async fn other_users(&self, phone: &Attached) -> Result<bool, String> {
+        Ok(self.marks(phone).await?.other_users)
+    }
     async fn uninstall(&self, phone: &Attached, app: &str) -> Result<(), String>;
 }
 
@@ -248,7 +276,7 @@ fn runner_name(
 
 /// Whether `app` is that runner. Android phones have none.
 pub fn is_tether_runner(platform: LabPlatform, app: &str, runner: &str) -> bool {
-    platform == LabPlatform::Ios && app == runner
+    platform == LabPlatform::Ios && app.eq_ignore_ascii_case(runner)
 }
 
 /// The lowest OS versions a lab phone may run: `devicectl` needs iOS 17, and Android 10 is the

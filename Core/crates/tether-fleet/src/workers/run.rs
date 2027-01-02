@@ -263,12 +263,19 @@ pub fn load_slot(file: &WorkersFile, slot: u8) -> SlotRecord {
     record
 }
 
-/// Slots above `limits.total` whose record says something is there. Nobody follows, counts or
-/// fills them until the total is raised again or `worker recover` frees them.
+/// Slots above `limits.total` that still hold something, even if their record was lost.
 pub fn slots_beyond_total(file: &WorkersFile) -> Vec<u8> {
     (file.limits.total + 1..=16)
-        .filter(|&slot| paths::slot_record(file, slot).exists())
-        .filter(|&slot| load_slot(file, slot).state.busy())
+        .filter(
+            |&slot| match std::fs::symlink_metadata(file.slot_dir(slot)) {
+                Ok(info) => {
+                    !info.is_dir()
+                        || load_slot(file, slot).state.busy()
+                        || !recover::left_nothing(file, slot, &recover::System)
+                }
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            },
+        )
         .collect()
 }
 
@@ -280,7 +287,7 @@ pub fn beyond_total_sentence(slots: &[u8]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Slot(s) {list} are above limits.total but their records say something is there; the \
+        "Slot(s) {list} are above limits.total but may still hold something. The \
          supervisor does not follow or count them. Raise limits.total again, or free each one \
          with tether-fleet worker recover."
     )
@@ -458,12 +465,12 @@ impl Supervisor {
         }
         for slot in 1..=total {
             store::ensure_dir(&supervisor.file.slot_dir(slot))?;
+            // A recovery can finish while we start. Only a record read after acquiring
+            // the slot can authorize adoption. Reclaim reads again if the lock is busy.
+            let lock = DirLock::try_take(&supervisor.file.slot_dir(slot))?;
             let record = load_slot(&supervisor.file, slot);
             // A parked slot stays with whoever recovers it; a slot someone else locks is away.
-            let lock = match DirLock::try_take(&supervisor.file.slot_dir(slot))? {
-                Some(_) if record.state == State::Parked => None,
-                lock => lock,
-            };
+            let lock = lock.filter(|_| record.state != State::Parked);
             supervisor
                 .saved
                 .push(serde_json::to_vec_pretty(&record).unwrap_or_default());
@@ -584,9 +591,8 @@ impl Supervisor {
         let slot = index as u8 + 1;
         let record = &self.slots[index];
         if !record.state.busy() || record.state == State::Parked {
-            if record.state == State::Free && worker_running(&self.file, slot, None) {
-                // Something else runs on this slot's state. Never start a second worker there.
-                self.slots[index].set(State::Unknown, now, Some("state_in_use"));
+            if record.state == State::Free {
+                self.can_use(index, now);
             }
             return;
         }
@@ -737,7 +743,7 @@ impl Supervisor {
             self.watch_updates();
             self.reclaim(now);
             for index in 0..self.slots.len() {
-                self.read(index, now);
+                self.read(index, now, false);
                 self.reap(index, now);
                 self.finish_save(index, now);
             }
@@ -1117,7 +1123,7 @@ impl Supervisor {
         }
     }
 
-    fn read(&mut self, index: usize, now: u64) {
+    fn read(&mut self, index: usize, now: u64, stopped: bool) {
         if matches!(self.processes[index], Process::None) {
             return;
         }
@@ -1126,10 +1132,13 @@ impl Supervisor {
         let path = child::current_log(&self.file, slot);
         let mut lines = Vec::new();
         let reader = &mut self.readers[index];
-        if reader
-            .read(&path, |line| lines.push(line.map(<[u8]>::to_vec)))
-            .is_err()
-        {
+        let collect = |line: Option<&[u8]>| lines.push(line.map(<[u8]>::to_vec));
+        let result = if stopped {
+            reader.scan(&path, collect).map(drop)
+        } else {
+            reader.read(&path, collect)
+        };
+        if result.is_err() {
             return;
         }
         self.slots[index].offset = self.readers[index].offset;
@@ -1244,14 +1253,14 @@ impl Supervisor {
             Process::Followed => {
                 if child::worker(&self.slots[index]).is_none() {
                     // Read what the worker wrote last before deciding.
-                    self.read(index, now);
+                    self.read(index, now, true);
                     self.settle(index, now);
                 }
                 return;
             }
         };
         // Read what the worker wrote last before deciding.
-        self.read(index, now);
+        self.read(index, now, true);
         self.end(index, exit, now);
     }
 
@@ -1262,7 +1271,9 @@ impl Supervisor {
         // Catch up on a log the worker kept writing while nobody read it.
         let path = child::current_log(&self.file, slot);
         let mut lines = Vec::new();
-        let _ = self.readers[index].read(&path, |line| lines.push(line.map(<[u8]>::to_vec)));
+        let inspected = self.readers[index]
+            .scan(&path, |line| lines.push(line.map(<[u8]>::to_vec)))
+            .unwrap_or(false);
         for line in lines.into_iter().flatten() {
             if let Some(Note::SandboxChecked(at)) = self.slots[index].apply(&line, now) {
                 self.report_sandbox(index, now, at);
@@ -1278,6 +1289,12 @@ impl Supervisor {
             return;
         }
         let record = &mut self.slots[index];
+        // A clean exit or a stopped event alone can only free a slot if we
+        // could check that no reservation was logged. Preserve a retirement
+        // already read from a trusted log, subject to the normal marker check.
+        if !inspected && !record.seen.retired && !marker_left {
+            record.seen.unconfirmed = true;
+        }
         let stop_requested = record.release_at.is_some() || record.term_at.is_some();
         let warm = record.warm;
         let was_ready = record.seen.started;
@@ -1504,7 +1521,12 @@ impl Supervisor {
             if self.begin_save(index, marker_left, now) {
                 continue;
             }
-            if !marker_left && recover::left_nothing(&self.file, slot, &recover::System) {
+            let empty = !marker_left
+                && match recover::check_empty(&self.file, slot, &recover::System) {
+                    Some(empty) => empty,
+                    None => continue,
+                };
+            if empty {
                 let record = &mut self.slots[index];
                 record.pid = None;
                 record.set(State::Free, now, Some("nothing_left"));
@@ -1601,11 +1623,29 @@ impl Supervisor {
         }
     }
 
+    /// A free or missing record alone cannot authorize starting over an earlier guest.
+    fn can_use(&mut self, index: usize, now: u64) -> bool {
+        let slot = index as u8 + 1;
+        let empty = if worker_running(&self.file, slot, None) {
+            None
+        } else {
+            recover::check_empty(&self.file, slot, &recover::System)
+        };
+        match empty {
+            Some(true) => return true,
+            None => self.slots[index].set(State::Unknown, now, Some("state_in_use")),
+            Some(false) => {
+                recover::park_unexplained(&mut self.slots[index], now);
+                self.park(index);
+            }
+        }
+        false
+    }
+
     fn spawn(&mut self, slot: u8, target: usize, warm: bool, now: u64) {
         let index = slot as usize - 1;
         self.last_spawn = Some(now);
-        if worker_running(&self.file, slot, None) {
-            self.slots[index].set(State::Unknown, now, Some("state_in_use"));
+        if !self.can_use(index, now) {
             return;
         }
         let platform = self.platforms[target];
@@ -1847,5 +1887,168 @@ pub fn phase_of(record: &SlotRecord) -> Option<(Phase, u64)> {
         State::Retiring if record.reason.as_deref() == Some(SAVING) => None,
         State::Retiring => Some((Phase::Retiring, record.retiring_at?)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // No process, signal handlers or host discovery. Exercise the supervisor's
+    // normal final read and slot decision against a private, empty test pool.
+    fn worker(root: &Path) -> Supervisor {
+        let file: WorkersFile = serde_json::from_value(json!({
+            "version":1, "hub":"http://127.0.0.1:9", "pool":root.join("pool"),
+            "state":root.join("state"), "tokens":root.join("tokens"),
+            "limits":{"total":1}, "targets":[]
+        }))
+        .unwrap();
+        for dir in [
+            &file.pool,
+            &file.state,
+            &file.state.join("slots"),
+            &file.slot_dir(1),
+            &file.daemon_state(1),
+        ] {
+            store::ensure_dir(dir).unwrap();
+        }
+        let locks = take_locks(&file).unwrap().unwrap();
+        let mut record = SlotRecord::default();
+        record.set(State::Provisioning, 1, None);
+        Supervisor {
+            path: root.join("workers.json"),
+            stamp: None,
+            file_problem: None,
+            file_read: 0,
+            timing: file.timing().unwrap(),
+            platforms: Vec::new(),
+            baselines: Vec::new(),
+            stale: BTreeMap::new(),
+            stale_read: 0,
+            asking: None,
+            slots: vec![record],
+            saved: vec![Vec::new()],
+            slot_locks: vec![DirLock::try_take(&file.slot_dir(1)).unwrap()],
+            processes: vec![Process::None],
+            readers: vec![Reader::top()],
+            abandoned: vec![false],
+            saves: vec![None],
+            removing: Removing::default(),
+            updating: Updating::new(&file),
+            learning: Learning::load(paths::kinds(&file), &file),
+            targets: BTreeMap::new(),
+            learned: Learned::load(&paths::learned(&file)),
+            learned_dirty: false,
+            last_spawn: None,
+            normal_since: Some(0),
+            readings: Readings::default(),
+            draining_since: None,
+            at_once: false,
+            emptying: None,
+            signals_seen: 0,
+            last_decision: ("starting", None),
+            boot: None,
+            status_written: (Vec::new(), 0),
+            teller: tell::Teller::new(&file),
+            told: Told::load(&paths::told(&file)),
+            shortfalls: Shortfalls::default(),
+            watch: foreign::Watch::default(),
+            looking: None,
+            looked: 0,
+            settled: Settled::default(),
+            json: false,
+            file,
+            _locks: locks,
+        }
+    }
+
+    #[test]
+    fn an_unreadable_final_log_does_not_prove_the_worker_exited_before_reserving() {
+        for (case, expected) in [
+            ("empty", State::Free),
+            ("retired", State::Free),
+            ("known", State::Free),
+            ("linked", State::Parked),
+            ("stopped", State::Parked),
+            ("missing", State::Parked),
+            ("oversized", State::Parked),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut supervisor = worker(root.path());
+            let path = child::current_log(&supervisor.file, 1);
+            let events = b"{\"event\":\"pool_reserved\"}\n{\"event\":\"retired\"}\n";
+            if case != "missing" {
+                store::write_private(&path, if case == "empty" { b"" } else { events }).unwrap();
+            }
+            match case {
+                "linked" | "known" | "stopped" => {
+                    if case == "known" {
+                        let record = &mut supervisor.slots[0];
+                        record.apply(br#"{"event":"pool_reserved"}"#, 2);
+                        record.apply(br#"{"event":"retired"}"#, 3);
+                        record.offset = events.len() as u64;
+                        supervisor.readers[0].offset = record.offset;
+                    }
+                    supervisor.slots[0].seen.stopped = case == "stopped";
+                    std::fs::hard_link(&path, root.path().join("other")).unwrap();
+                }
+                "oversized" => {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_len(child::LOG_LIMIT + 1)
+                        .unwrap();
+                }
+                _ => {}
+            }
+            let exit = (case != "stopped").then_some(0);
+            supervisor.end(0, exit, 4);
+            assert_eq!(supervisor.slots[0].state, expected, "{case}");
+            if expected == State::Parked {
+                assert_eq!(
+                    load_slot(&supervisor.file, 1).state,
+                    State::Parked,
+                    "{case}"
+                );
+                assert!(supervisor.slot_locks[0].is_none(), "{case}");
+            }
+            if case == "oversized" {
+                assert_eq!(std::fs::metadata(path).unwrap().len(), child::LOG_LIMIT + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_busy_simulator_set_defers_reuse_until_the_slot_can_be_checked() {
+        for leftover in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut supervisor = worker(root.path());
+            supervisor.slots[0].set(State::Free, 1, None);
+            let set = supervisor.file.daemon_state(1).join(recover::SIMULATORS);
+            store::ensure_dir(&set).unwrap();
+            let lock = DirLock::try_take(&set).unwrap().unwrap();
+            // A preview can be checking the set even after the worker state probe.
+            assert!(!worker_running(&supervisor.file, 1, None));
+            supervisor.adopt(0, 2);
+            assert_eq!(supervisor.slots[0].state, State::Unknown);
+            supervisor.recheck_unknown(70_000);
+            assert_eq!(supervisor.slots[0].state, State::Unknown);
+            assert!(supervisor.slot_locks[0].is_some());
+
+            if leftover {
+                store::ensure_dir(&set.join(".tether-pending")).unwrap();
+            }
+            drop(lock);
+            supervisor.recheck_unknown(70_001);
+            if leftover {
+                assert_eq!(supervisor.slots[0].state, State::Parked);
+                assert!(supervisor.slot_locks[0].is_none());
+                assert!(set.join(".tether-pending").is_dir());
+            } else {
+                assert_eq!(supervisor.slots[0].state, State::Free);
+                assert!(supervisor.can_use(0, 70_002));
+            }
+        }
     }
 }

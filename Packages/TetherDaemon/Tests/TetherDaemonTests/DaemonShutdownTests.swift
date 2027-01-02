@@ -116,6 +116,19 @@ struct DaemonShutdownTests {
         #expect(await iterator.next() != nil)
     }
 
+    @Test func stoppedBeforeBootNeverStartsAProvider() async {
+        let shutdown = DaemonShutdown()
+        shutdown.request()
+        // A retry on the same generation must not clear the stop request.
+        for _ in 0..<2 {
+            await #expect(throws: CancellationError.self) {
+                try await shutdown.prepare { Issue.record("Started a provider after shutdown") }
+            }
+        }
+        #expect(shutdown.requested)
+        #expect(!Task.isCancelled)
+    }
+
     @Test func stoppingJoinsACancelledProviderEvenWhenItSwallowsCancellation() async throws {
         let shutdown = DaemonShutdown()
         let completed = Mutex(false)

@@ -20,7 +20,8 @@ rustls = { version = "=0.23.47", default-features = false, features = ["ring", "
 rustls-pki-types = "=1.16.0"
 rustls-platform-verifier = "=0.7.1"
 serde.workspace = true
-serde_json.workspace = true
+# A selector patch must preserve the exact wait and touch coordinates from the flow.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 tar = { version = "=0.4.46", default-features = false }
 tempfile = "=3.27.0"
 tether-components = { path = "../tether-components" }

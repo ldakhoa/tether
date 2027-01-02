@@ -2,6 +2,7 @@ use http::StatusCode;
 use rusqlite::{Connection, Row, params};
 use serde_json::{Value, json};
 use tether_hub_link::agent::services::ServiceTier;
+use tether_hub_link::selector_patch::{plain, valid};
 
 use crate::library::{Actor, Error, Result, denied, id, invalid, missing, require_build};
 
@@ -224,46 +225,32 @@ fn outcome(fields: &Value) -> Result<&str> {
     }
 }
 
+fn selector_value(yaml: &str) -> Option<Value> {
+    let mut reader = serde_json::Deserializer::from_str(yaml);
+    let value = tether_hub_link::selector_patch::deserialize_value(&mut reader).ok()?;
+    reader.end().ok()?;
+    Some(value)
+}
+
 fn selector_patch(step: &Value, index: usize, yaml: &str) -> Option<Value> {
     let action = step["name"].as_str()?;
     if step["status"] != "failed"
         || step
             .get("index")
             .is_some_and(|sent| sent.as_u64() != Some(index as u64))
-        || !matches!(action, "tap" | "double_tap" | "long_press" | "pinch")
     {
         return None;
     }
     let path = step["selectorPath"].as_str()?;
-    let direct = format!("/steps/{index}/{action}");
-    if path != format!("{direct}/target") && (action == "pinch" || path != direct) {
-        return None;
-    }
-    let value = serde_json::from_str::<Value>(yaml).ok()?;
-    let fields = value.as_object()?;
-    let by_id = fields.contains_key("id");
-    if !matches!(
-        (
-            by_id,
-            fields.contains_key("label"),
-            fields.contains_key("exact")
-        ),
-        (true, false, false) | (false, true, true)
+    let value = selector_value(yaml)?;
+    if !valid(
+        action,
+        index,
+        path,
+        &value,
+        step.get("sourceSha256").is_some(),
     ) {
         return None;
-    }
-    for (key, field) in fields {
-        let valid = match key.as_str() {
-            "id" | "label" | "role" => field.as_str().is_some_and(plain),
-            "exact" => field == true,
-            "within" => field
-                .as_f64()
-                .is_some_and(|seconds| (1.0..=600_000.0).contains(&(seconds * 1000.0).round())),
-            _ => false,
-        };
-        if !valid {
-            return None;
-        }
     }
     let mut patch = json!([{"op":"replace","path":path,"value":value}]);
     if let Some(source) = step.get("sourceSha256") {
@@ -279,15 +266,6 @@ fn selector_patch(step: &Value, index: usize, yaml: &str) -> Option<Value> {
         patch[0]["sourceSha256"] = source.clone();
     }
     Some(patch)
-}
-
-/// A name as a flow can hold it: short, visible and without a variable.
-fn plain(text: &str) -> bool {
-    !text.trim().is_empty()
-        && text.len() <= 128
-        && !text.chars().any(char::is_control)
-        && !text.contains("${")
-        && !text.contains(['\u{2028}', '\u{2029}', '\u{fffe}', '\u{ffff}'])
 }
 
 /// The plain names among `names` that `value` has, or None without any. The rest is dropped.
@@ -364,6 +342,31 @@ fn remove_lines(step: &Value) -> Option<Value> {
     Some(Value::Array(result))
 }
 
+/// Keep the runner's explicit switch result only with the matching step and
+/// receipt. Never infer a press from success or a missing acknowledgement.
+fn switch_outcome(step: &Value, index: usize) -> Option<&str> {
+    let change = step["stateChange"].as_str()?;
+    if !matches!(step["name"].as_str()?, "turn_on" | "turn_off")
+        || step
+            .get("index")
+            .is_some_and(|sent| sent.as_u64() != Some(index as u64))
+    {
+        return None;
+    }
+    let reach = &step["reach"];
+    let effect = &step["effect"];
+    let consistent = match (step["status"].as_str()?, change) {
+        ("passed", "already_satisfied") | ("failed", "refused") => {
+            reach.is_null() && effect.is_null()
+        }
+        ("passed", "changed") => reach == "verified" && effect == "confirmed",
+        ("failed", "failed") => reach == "verified" && effect == "failed",
+        ("failed", "uncertain") => (reach.is_null() || reach == "verified") && effect.is_null(),
+        _ => false,
+    };
+    consistent.then_some(change)
+}
+
 fn steps(fields: &Value) -> Result<Vec<Value>> {
     let rows = fields["steps"]
         .as_array()
@@ -396,6 +399,12 @@ fn steps(fields: &Value) -> Result<Vec<Value>> {
         let mut row = json!({"index":step["index"].as_u64().unwrap_or(index as u64),"name":required(step,"name",500)?,"status":outcome(step)?,
             "durationMs":duration(step)?,"message":text(step,"message",4000),"reach":text(step,"reach",50),"reachNote":text(step,"reachNote",500),
             "effect":text(step,"effect",50),"suggestions":suggestions});
+        if (fields["status"] == "failed"
+            || (fields["status"] == "passed" && step["status"] == "passed"))
+            && let Some(change) = switch_outcome(step, index)
+        {
+            row["stateChange"] = json!(change);
+        }
         if index + 1 == rows.len()
             && fields["status"] == "failed"
             && fields["failureKind"] == "product"
@@ -747,6 +756,9 @@ fn summary(row: &Row) -> rusqlite::Result<Value> {
 fn list_sql(by_build: bool, by_status: bool, after: bool) -> String {
     // Only the hub can add a patch, on the last failed step. Inspect the stored
     // suggestions so older reports work without indexing selector text or returning it.
+    // Older hubs could accept repeated keys or round a wait. Each decoded field
+    // must occur once on each side before pagination. A selector is flat except
+    // for its single 'at' pair, whose indices are integers rather than field names.
     // Two positive filters must match one flow. A negative excludes any match in scope.
     let order = if after { "ASC" } else { "DESC" };
     // SQLite uses an index for a plain comparison only. With both filters the unary plus leaves
@@ -768,8 +780,20 @@ fn list_sql(by_build: bool, by_status: bool, after: bool) -> String {
             AND status='failed' AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
             AND (?11 IS NULL OR json_extract(result,'$.failureKind')=?11)
             AND (?12=0 OR ?8 IS NOT 1 OR json_extract(result,'$.flaky')=1)
-            AND EXISTS(SELECT 1 FROM json_each(result,'$.steps[#-1].suggestions')
-                WHERE json_extract(value,'$.patch[0].op')='replace')
+            AND EXISTS(SELECT 1 FROM json_each(result,'$.steps[#-1].suggestions') AS suggestion
+                WHERE json_extract(suggestion.value,'$.patch[0].op')='replace'
+                AND CASE WHEN json_valid(json_extract(suggestion.value,'$.yaml')) THEN
+                    NOT EXISTS(
+                        SELECT 1 FROM (
+                            SELECT key,type,atom,0 AS side
+                            FROM json_tree(json_extract(suggestion.value,'$.yaml'))
+                            WHERE parent IS NOT NULL
+                            UNION ALL
+                            SELECT key,type,atom,1
+                            FROM json_tree(suggestion.value,'$.patch[0].value')
+                            WHERE parent IS NOT NULL
+                        ) GROUP BY key,type,atom HAVING count(*)<>2 OR sum(side)<>1)
+                ELSE 0 END)
             ORDER BY idx LIMIT 1) END AS patch_target
         {FROM} WHERE (?1 IS NULL OR r.seq<?1) AND (?2 IS NULL OR r.seq>?2) AND (?3 IS NULL OR (r.ci IS NOT NULL)=?3)
         AND {build} AND {status}
@@ -879,6 +903,33 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
     )
 }
 
+/// Old hubs could drop a duplicate field or round a wait in a replacement.
+/// Keep its original text for review, without changing the recorded result.
+fn check_stored_selectors(result: &mut Value) {
+    // Only the final step could have received a patch.
+    let Some(suggestions) = result
+        .get_mut("steps")
+        .and_then(Value::as_array_mut)
+        .and_then(|steps| steps.last_mut())
+        .and_then(|step| step.get_mut("suggestions"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for suggestion in suggestions {
+        if suggestion.get("patch").is_some()
+            && suggestion["yaml"]
+                .as_str()
+                .and_then(selector_value)
+                .as_ref()
+                != Some(&suggestion["patch"][0]["value"])
+            && let Some(fields) = suggestion.as_object_mut()
+        {
+            fields.remove("patch");
+        }
+    }
+}
+
 pub fn detail(database: &Connection, run: &str) -> Result<Value> {
     let mut data = database.query_row(&format!("{SELECT} {FROM} WHERE r.id=?1"), [run], summary)?;
     let running = data["status"] == "running";
@@ -892,6 +943,7 @@ pub fn detail(database: &Connection, run: &str) -> Result<Value> {
             FROM flow_cases c LEFT JOIN flow_videos v USING(run_id,idx) WHERE c.run_id=?1 ORDER BY c.idx")?
         .query_map([run], |row| {
             let mut result = json_column(row, "result")?;
+            check_stored_selectors(&mut result);
             let mut status = row.get::<_, String>("status")?;
             if !running && matches!(status.as_str(), "pending" | "running") {
                 status = "not-run".into();
@@ -921,6 +973,261 @@ pub fn detail(database: &Connection, run: &str) -> Result<Value> {
 mod reporting_tests {
     use super::*;
     use crate::{accounts::Role, history::History};
+
+    #[test]
+    fn ambiguous_selector_suggestions_stay_copy_only() {
+        let report = |yaml: &str| {
+            let row = json!({
+                "index":0, "name":"tap", "status":"failed", "durationMs":1,
+                "selectorPath":"/steps/0/tap", "sourceSha256":"ab".repeat(32),
+                "suggestions":[{"yaml":yaml}]
+            });
+            steps(&json!({"status":"failed", "failureKind":"product", "steps":[row]}))
+                .unwrap()[0]["suggestions"][0].clone()
+        };
+        let valid = report(r#"{"\u0069d":"save","at":[0,1]}"#);
+        assert_eq!(valid["patch"][0]["value"], json!({"id":"save","at":[0,1]}));
+        for yaml in [
+            r#"{"id":"first","id":"save"}"#,
+            r#"{"id":"first","\u0069d":"save"}"#,
+            r#"{"id":"save","at":[1,0],"a\u0074":[0,1]}"#,
+            r#"{"id":"save"} {"id":"other"}"#,
+        ] {
+            assert_eq!(report(yaml), json!({"yaml":yaml}));
+        }
+    }
+
+    #[test]
+    fn historical_duplicate_selector_fields_stay_copy_only_in_details_and_filters() {
+        let scratch = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        let history = History::open(scratch.path(), now).unwrap();
+        let db = history.database();
+        let owner = Actor {
+            id: "qa".into(),
+            token_id: None,
+            name: "QA".into(),
+            role: Role::Qa,
+        };
+        let body = json!({"client":"test","flows":[{"name":"Login"},{"name":"Buy"}]});
+        let run = create(&db, &owner, &body, now).unwrap()["id"].clone();
+        let run = run.as_str().unwrap();
+        let report = |index: i64, yaml: &str, value: Value| {
+            let result = json!({"failureKind":"product","status":"failed","steps":[{
+                "name":"tap","status":"failed","index":0,"suggestions":[{
+                    "yaml":yaml,"patch":[{"op":"replace","path":"/steps/0/tap","value":value}]
+                }]
+            }]});
+            db.execute(
+                "UPDATE flow_cases SET status='failed', result=?1 WHERE run_id=?2 AND idx=?3",
+                params![result.to_string(), run, index],
+            )
+            .unwrap();
+        };
+        let duplicate = r#"{"id":"other","\u0069d":"save"}"#;
+        // Old hubs took the last copy of a repeated field when creating a patch.
+        report(0, duplicate, json!({"id":"save"}));
+        let stored = detail(&db, run).unwrap();
+        let first = &stored["flows"][0]["steps"][0]["suggestions"][0];
+        assert_eq!(first, &json!({"yaml":duplicate}));
+        let matching =
+            |flag: &str| list(&db, &json!({"hasSelectorPatch":flag})).unwrap()["items"].clone();
+        assert_eq!(matching("1"), json!([]));
+        assert_eq!(matching("0")[0]["id"], run);
+
+        // An older parser could round a wait while making a patch and keep the
+        // original suggestion beside it. The detail then has no patch to offer.
+        let original = r#"{"within":0.9259259259259259,"id":"save"}"#;
+        report(1, original, json!({"id":"save","within":0.925925925925926}));
+        let stored = detail(&db, run).unwrap();
+        let copy = &stored["flows"][1]["steps"][0]["suggestions"][0];
+        assert_eq!(copy, &json!({"yaml":original}));
+        assert_eq!(matching("1"), json!([]));
+        assert_eq!(matching("0")[0]["id"], run);
+
+        report(1, original, json!({"id":"save","within":25.0 / 27.0}));
+        assert_eq!(matching("1")[0]["selectorPatchTarget"]["flow"], 1);
+        report(1, r#"{"\u0069d":"save"}"#, json!({"id":"save"}));
+        assert_eq!(
+            matching("1")[0]["selectorPatchTarget"],
+            json!({"flow":1,"step":0})
+        );
+        assert_eq!(matching("0"), json!([]));
+        let stored = detail(&db, run).unwrap();
+        let second = &stored["flows"][1]["steps"][0]["suggestions"][0];
+        assert_eq!(second["patch"][0]["value"], json!({"id":"save"}));
+        // Reading a historical run must not rewrite its evidence.
+        let unchanged: String = db
+            .query_row(
+                "SELECT result FROM flow_cases WHERE run_id=?1 AND idx=0",
+                [run],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(serde_json::from_str::<Value>(&unchanged).unwrap()["steps"][0]["suggestions"][0]["patch"].is_array());
+    }
+
+    #[test]
+    fn selector_patch_round_trips_the_suggested_fractions_in_run_details() {
+        let fraction = 25.0 / 27.0;
+        let value = json!({"id":"save","at":[fraction,1],"timeout":fraction});
+        let row = json!({
+            "index":0, "name":"tap", "status":"failed", "durationMs":1,
+            "selectorPath":"/steps/0/tapOn", "sourceSha256":"ab".repeat(32),
+            "suggestions":[{"yaml":value.to_string()}]
+        });
+        let report =
+            steps(&json!({"status":"failed","failureKind":"product","steps":[row]})).unwrap();
+        let stored = json!({"steps":report}).to_string();
+        let mut result: Value = serde_json::from_str(&stored).unwrap();
+        check_stored_selectors(&mut result);
+        let suggestion = &result["steps"][0]["suggestions"][0];
+        assert_eq!(suggestion["yaml"], value.to_string());
+        assert_eq!(suggestion["patch"][0]["value"], value);
+    }
+
+    #[test]
+    fn selector_repairs_match_the_reported_action_and_keep_touch_options_bounded() {
+        let digest = "ab".repeat(32);
+        let step = json!({
+            "index":0,"name":"long_press","status":"failed","durationMs":1,
+            "selectorPath":"/steps/0/longPressOn/on","sourceSha256":digest
+        });
+        let value = json!({"id":"save","at":[0,1],"timeout":3});
+        let yaml = value.to_string();
+        let patch = selector_patch(&step, 0, &yaml).unwrap();
+        assert_eq!(
+            patch,
+            json!([{"op":"replace","path":step["selectorPath"],"sourceSha256":digest,"value":value}])
+        );
+        for path in [
+            "/steps/0/tapOn/on",
+            "/steps/0/longPressOn/on/at",
+            "/steps/0/longPressOn/on/target",
+            "/steps/00/longPressOn/on",
+        ] {
+            let mut bad = step.clone();
+            bad["selectorPath"] = json!(path);
+            assert!(selector_patch(&bad, 0, &yaml).is_none());
+        }
+        for bad in [
+            json!({"id":"save","at":[0,1,0]}),
+            json!({"id":"save","at":[0,1.1]}),
+            json!({"id":"save","at":[0,"1"]}),
+            json!({"id":"save","timeout":601}),
+            json!({"id":"save","timeout":1,"within":1}),
+            json!({"id":"save","checked":true}),
+            json!({"id":"save","at":[0,1],"expect":{}}),
+        ] {
+            assert!(selector_patch(&step, 0, &bad.to_string()).is_none());
+        }
+        let mut pinch = step.clone();
+        pinch["name"] = json!("pinch");
+        pinch["selectorPath"] = json!("/steps/0/pinch/target");
+        assert!(selector_patch(&pinch, 0, &yaml).is_none());
+    }
+
+    #[test]
+    fn switch_outcomes_survive_reporting_and_a_late_result_cannot_replace_them() {
+        let scratch = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        let history = History::open(scratch.path(), now).unwrap();
+        let db = history.database();
+        let owner = Actor {
+            id: "qa".into(),
+            token_id: None,
+            name: "QA".into(),
+            role: Role::Qa,
+        };
+        let cases = [
+            ("already_satisfied", "passed", None, None),
+            ("changed", "passed", Some("verified"), Some("confirmed")),
+            ("refused", "failed", None, None),
+            ("failed", "failed", Some("verified"), Some("failed")),
+            ("uncertain", "failed", None, None),
+            ("uncertain", "failed", Some("verified"), None),
+        ];
+        let flows = vec![json!({"name":"Setting"}); cases.len()];
+        let run = create(&db, &owner, &json!({"client":"test","flows":flows}), now).unwrap();
+        let id = run["id"].as_str().unwrap();
+        for (index, (change, status, reach, effect)) in cases.iter().enumerate() {
+            let name = if index % 2 == 0 {
+                "turn_off"
+            } else {
+                "turn_on"
+            };
+            let report = json!({"status":status,"durationMs":1,"steps":[
+                {"name":name,"status":status,"durationMs":1,"stateChange":change,"reach":reach,"effect":effect}
+            ]});
+            update(
+                &db,
+                &owner,
+                id,
+                &["flows", &index.to_string()],
+                &report,
+                now,
+            )
+            .unwrap();
+        }
+        update(
+            &db,
+            &owner,
+            id,
+            &["finish"],
+            &json!({"status":"aborted","exitCode":130}),
+            now,
+        )
+        .unwrap();
+        let late = json!({"status":"passed","durationMs":1,"steps":[]});
+        assert!(matches!(
+            update(&db, &owner, id, &["flows", "0"], &late, now),
+            Err(Error(StatusCode::CONFLICT, _))
+        ));
+        let run = detail(&db, id).unwrap();
+        assert_eq!(run["exitCode"], 130);
+        for (index, (change, status, _, _)) in cases.into_iter().enumerate() {
+            let step = &run["flows"][index]["steps"][0];
+            assert_eq!(step["stateChange"], change);
+            assert_eq!(step["status"], status);
+        }
+    }
+
+    #[test]
+    fn switch_outcomes_never_infer_or_coerce_missing_unrelated_or_conflicting_evidence() {
+        let old = json!({"name":"turn_off","status":"passed","durationMs":1,"reach":"verified","effect":"confirmed"});
+        let report = |step: &Value| {
+            steps(&json!({"status":"passed","steps":[step]}))
+                .unwrap()
+                .remove(0)
+        };
+        let legacy = report(&old);
+        assert!(legacy.get("stateChange").is_none());
+        for change in [
+            json!("private text"),
+            json!(" changed "),
+            json!({"changed":true}),
+            json!(true),
+            Value::Null,
+        ] {
+            let mut bad = old.clone();
+            bad["stateChange"] = change;
+            assert_eq!(report(&bad), legacy);
+        }
+        for (field, value) in [
+            ("name", json!("tap")),
+            ("index", json!(1)),
+            ("status", json!("failed")),
+            ("effect", json!("failed")),
+            ("reach", json!("unchecked")),
+            ("stateChange", json!("already_satisfied")),
+            ("stateChange", json!("uncertain")),
+        ] {
+            let mut bad = old.clone();
+            bad["stateChange"] = json!("changed");
+            bad[field] = value;
+            assert!(report(&bad).get("stateChange").is_none(), "{field}");
+        }
+    }
 
     #[test]
     fn a_failed_check_keeps_its_file_lines_within_limits_and_an_older_report_needs_none() {

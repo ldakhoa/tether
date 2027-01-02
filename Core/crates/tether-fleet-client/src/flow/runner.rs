@@ -24,7 +24,7 @@ mod fleet;
 pub(super) use fleet::run_fleet;
 pub(super) use fleet::supervise_at_interval;
 pub(super) use fleet::{Held, Waited, refused_as, with_device};
-pub use fleet::{external, while_held};
+pub use fleet::{external, external_with_progress, while_held};
 
 #[cfg(test)]
 mod motion_tests;
@@ -439,12 +439,16 @@ impl<Control: Driver> Runner<'_, Control> {
                     self.share_frame(true);
                 }
             }
-            if let Err(problem) = outcome.and(reported) {
+            if let Err(mut problem) = outcome.and(reported) {
                 if !problem.suggestions.is_empty()
-                    && let super::format::Action::Touch { nested, .. } = &step.action
+                    && let super::format::Action::Touch { args, .. } = &step.action
+                    && flow.selector_sources.len() == flow.steps.len()
+                    && let Some(source) = &flow.selector_sources[number]
                 {
-                    let target = if *nested { "/target" } else { "" };
-                    case.selector_path = Some(format!("/steps/{number}/{}{target}", step.name));
+                    case.selector_path = Some(source.path(number));
+                    for replacement in &mut problem.suggestions {
+                        source.keep_options(replacement, args);
+                    }
                 }
                 case.fail(problem);
                 break;

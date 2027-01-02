@@ -9,8 +9,8 @@ const pair = { TETHER_LIVE_FRAME: 'ios', TETHER_FRAME_MODE: 'private-suite' }
 const loss = { ...pair, TETHER_TEST_PRIVATE_COMMAND_LOSS: '1' }
 const imported = { ...pair, TETHER_FRAME_MODE: 'import-suite' }
 
-test('a Swift import needs a dedicated iPhone and its own report', () => {
-    assert.match(liveTitle(imported), /reviewed Swift import/)
+test('a Swift import needs separate iPhones and its own report', () => {
+    assert.match(liveTitle(imported), /two reviewed Swift methods on separate private iPhones/)
     assert.throws(() => liveTitle({ ...imported, TETHER_LIVE_FRAME: 'android' }))
     assert.throws(() => liveTitle({ ...imported, TETHER_TEST_PRIVATE_COMMAND_LOSS: '1' }))
 })
@@ -50,6 +50,9 @@ test('private JUnit reports require exactly one success for the requested drill'
     const root = mkdtempSync(join(tmpdir(), 'live-report-'))
     t.after(() => rmSync(root, { recursive: true, force: true }))
     const file = join(root, 'report.xml')
+    const single = 'live device sends a passing result for a reviewed Swift import on a private iPhone'
+    writeFileSync(file, `<testsuite><testcase name="${single}"/></testsuite>`)
+    assert.throws(() => verifyLiveReport(imported, file), /Expected one completed/)
     for (const [env, other] of [[pair, loss], [loss, pair], [imported, pair], [pair, imported]]) {
         const result = child => `<testcase name="${liveTitle(env)}">${child}</testcase>`
         const write = cases => writeFileSync(file, `<testsuite>${cases}</testsuite>`)

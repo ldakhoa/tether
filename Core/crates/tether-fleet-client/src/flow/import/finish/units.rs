@@ -112,6 +112,7 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
     let mut converted = Vec::new();
     let mut starts_clean = false;
     let yaml = outcome.report["source"]["format"] == FORMAT;
+    let swift = outcome.report["source"]["format"] == "xcuitest";
     for item in items {
         let step = &item["step"];
         let checks = ["visible", "absent", "field_value"]
@@ -129,7 +130,8 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
         if matches!(
             item["reason"].as_str(),
             Some("conditional" | "loop" | "unreadable")
-        ) {
+        ) || (swift && item["command"] == "block")
+        {
             manual.push(line);
         }
         if yaml && item["kind"] == "step" {
@@ -150,9 +152,29 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
             }
         }
     }
-    let incomplete = outcome.report["assertions"]["source"]
-        .as_u64()
-        .is_some_and(|n| n > assertions.len() as u64);
+    let original = &outcome.report["source"];
+    let tests = (!yaml && !original["test"].is_string())
+        .then(|| tests(&outcome.report, &source, &outcome.paths.source))
+        .flatten();
+    // A shared setup check cannot certify a method with no check of its own.
+    // For a single test the importer keeps the original, unsuffixed output path.
+    let unchecked = if !swift {
+        false
+    } else if original["test"].is_string() {
+        let first = original["line"].as_u64()? as usize;
+        let last = original["endLine"].as_u64()? as usize;
+        assertions.range(first..=last).next().is_none()
+    } else {
+        match tests.as_deref() {
+            Some([(_, first, last)]) => assertions.range(*first..=*last).next().is_none(),
+            Some([]) => assertions.is_empty(),
+            _ => true,
+        }
+    };
+    let incomplete = unchecked
+        || outcome.report["assertions"]["source"]
+            .as_u64()
+            .is_some_and(|n| n > assertions.len() as u64);
     let unit =
         |test: String, lines: Option<(usize, usize)>, flow: PathBuf, candidate, assertions| Unit {
             test,
@@ -182,7 +204,6 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
                 .with_file_name(format!("{stem}{suffix}.candidate.yaml")),
         )
     };
-    let original = &outcome.report["source"];
     if let Some(test) = original["test"].as_str() {
         return Some(vec![unit(
             test.to_owned(),
@@ -195,8 +216,8 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
             assertions,
         )]);
     }
-    let tests = (!yaml).then(|| tests(&outcome.report, &source, &outcome.paths.source));
-    if let Some(tests) = tests.flatten()
+    if let Some(tests) = tests
+        && !swift
         && tests.len() > 1
         // A check in a helper belongs to no single test. The file is then one unit, so that
         // somebody answers for it.

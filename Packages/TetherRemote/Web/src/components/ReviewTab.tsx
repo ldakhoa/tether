@@ -627,7 +627,7 @@ export function ReviewTab({
 
           {submitError && (
             <div className="space-y-1.5">
-              <div className="text-[11px] text-error">{submitError}</div>
+              <div role="alert" className="text-[11px] text-error">{submitError}</div>
               {canInspectHistory && (
                 <button
                   type="button"
@@ -745,7 +745,7 @@ export function ReviewTab({
           </div>
         </div>
 
-        {loadError && <div className="text-[11px] text-error mb-2">{loadError}</div>}
+        {loadError && <div role="alert" className="text-[11px] text-error mb-2">{loadError}</div>}
 
         <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pb-3">
           {/* Summary card with clickable screen preview + unmistakable Copy Prompt button */}
@@ -993,7 +993,7 @@ export function ReviewTab({
         </div>
       )}
 
-      {(loadError || submitError) && <div className="text-[11px] text-error mb-2">{loadError || submitError}</div>}
+      {(loadError || submitError) && <div role="alert" className="text-[11px] text-error mb-2">{loadError || submitError}</div>}
 
       <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pb-3">
         {summaries.length === 0 ? (

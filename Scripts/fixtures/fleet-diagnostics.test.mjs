@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
+import { admissionSample, inventorySample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics, suiteExit } from './fleet-diagnostics.mjs'
+
+test('the live suite distinguishes command admission from losing a running hold', () => {
+    const cli = new URL('../../Core/crates/tether-fleet-client/src/session.rs', import.meta.url)
+    const names = /pub const (NO_DEVICE|HOLD_LOST): i32 = (\d+);/g
+    const values = Array.from(readFileSync(cli, 'utf8').matchAll(names), ([, name, code]) => [name, Number(code)])
+    assert.deepEqual(suiteExit, Object.fromEntries(values))
+})
 
 test('distinguishes slow ownership proof, transport failure and release uncertainty', () => {
     assert.deepEqual(suiteDiagnostics([
@@ -23,6 +31,15 @@ test('private command, watch and driver output never enters diagnostics', () => 
         'driver: tether-fleet: Run cancelled.',
         'tether-fleet: External command exceeded its time limit.',
     ].join('\n')), ['command timeout'])
+})
+
+test('a missing cold read preserves the exact pending seed diagnostic only', () => {
+    const pending = 'worker check: ios network-cache-pending seed'
+    const stderr = pending + '\nError: worker check: ios network-cache resume'
+    assert.deepEqual(suiteDiagnostics(stderr), ['private cache disk count pending at seed'])
+    assert.equal(lastWorkerCheck(stderr), 'worker check: ios network-cache resume')
+    assert.deepEqual(suiteDiagnostics(pending + ' secret'), [])
+    assert.deepEqual(suiteDiagnostics(pending.replace('seed', 'resume')), [])
 })
 
 test('boot progress accepts complete daemon records with fixed stages only', () => {
@@ -49,11 +66,19 @@ test('only exact CLI milestones and driver stages reach job logs', () => {
     assert.equal(lastWorkerCheck('Error: worker check: ios launch seed timeout'), 'worker check: ios launch seed timeout')
     assert.equal(lastWorkerCheck('worker check: background modes secret'), 'worker check: background modes')
     assert.equal(lastWorkerCheck('worker check: runtime grant'), 'worker check: runtime grant')
-    for (const stage of ['network-inherited', 'network-http', 'network-cache', 'network-route']) {
+    for (const stage of ['network-inherited', 'network-http', 'network-cache', 'network-route',
+        'network-listener', 'network-cache-port', 'network-cache-flush', 'network-cache-lookup', 'network-cache-task',
+        'network-cache-directory', 'network-cache-open', 'network-cache-content', 'network-cache-disk',
+        'network-cache-policy', 'network-cache-capacity']) {
         const line = 'worker check: ios ' + stage + ' seed'
         assert.equal(lastWorkerCheck('Error: ' + line), line)
         assert.equal(lastWorkerCheck(line + ' private value'), undefined)
     }
+    const pending = 'worker check: ios network-cache-pending '
+    assert.equal(lastWorkerCheck(pending + 'seed'), pending + 'seed')
+    assert.equal(lastWorkerCheck(pending + 'seed private'), undefined)
+    assert.equal(lastWorkerCheck(pending + 'resume'), undefined)
+    assert.equal(lastWorkerCheck(pending + 'reinstall'), undefined)
     assert.equal(lastWorkerCheck('worker check: ios cookie resume'), 'worker check: ios cookie resume')
     assert.equal(lastWorkerCheck('worker check: ios cookie resume secret'), undefined)
     assert.equal(lastWorkerCheck('worker check: ios microphone denial'), 'worker check: ios microphone denial')
@@ -87,6 +112,24 @@ test('suite timings exclude unrelated output and reject ambiguous or unsafe samp
     for (const patch of [{ grants: 0 }, { requestToGrantUs: -1 }, { token: 'private' },
         { bootRequestUs: 'secret' }, { bootRequestUs: undefined }, { bootRequestUs: 1e19 }]) {
         assert.equal(admissionSample(prefix + JSON.stringify({ ...sample, ...patch })), undefined)
+    }
+})
+
+test('simulator inventory accepts one complete numeric sample even if admission never finished', () => {
+    const prefix = 'tether-fleet: Inventory '
+    const sample = { elapsedUs: 60_000_003, proofAttempts: 5 }
+    const line = prefix + JSON.stringify(sample)
+    assert.deepEqual(inventorySample('private\r\n' + line +
+        '\r\ntether-fleet: Simulator inventory deadline exceeded.\r\n'), sample)
+    const fast = { elapsedUs: 42, proofAttempts: 0 }
+    assert.deepEqual(inventorySample(prefix + JSON.stringify(fast) + '\n'), fast)
+    for (const bad of [line, 'driver ' + line + '\n', line + '\n' + line + '\n', line + '\n' + prefix,
+        prefix + '{\n', line + ' private\n', line.replace('{', '{"elapsedUs":1,') + '\n']) {
+        assert.equal(inventorySample(bad), undefined)
+    }
+    for (const patch of [{ elapsedUs: -1 }, { elapsedUs: 'private' }, { elapsedUs: 1e19 },
+        { proofAttempts: -1 }, { proofAttempts: 1.5 }, { proofAttempts: undefined }, { tag: 'private' }]) {
+        assert.equal(inventorySample(prefix + JSON.stringify({ ...sample, ...patch }) + '\n'), undefined)
     }
 })
 

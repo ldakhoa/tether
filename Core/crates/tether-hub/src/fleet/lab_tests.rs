@@ -244,6 +244,30 @@ async fn without_a_pool_file_no_real_device_is_claimable() {
 }
 
 #[tokio::test]
+async fn a_linux_host_cannot_claim_the_lab_features_of_an_older_mac() {
+    use tether_hub_link::system::HostSystem;
+
+    let all = grant(&[PHONE, OTHER_PHONE]);
+    // Older Macs omit the system feature.
+    let mac = HostSystem::from_features(|_| false);
+    for system in [mac, HostSystem::LinuxX86, HostSystem::LinuxArm] {
+        let hub = lab_hub(Some(&all));
+        let features = HostFeatures {
+            system,
+            ..lab_features()
+        };
+        let _host = connect(&hub, features, inventory());
+        let rows = claimable(&hub);
+        if system == mac {
+            assert!(rows.contains(&(PHONE.into(), true)));
+            assert!(rows.contains(&(OTHER_PHONE.into(), true)));
+        } else {
+            assert!(rows.iter().all(|(id, _)| !id.starts_with("lab-")));
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_mac_that_did_not_declare_lab_phones_cannot_report_them() {
     let all = grant(&[PHONE, OTHER_PHONE]);
     for features in [

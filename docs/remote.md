@@ -292,8 +292,11 @@ focused field still shows its previous value. On iPhone and iPad simulators the 
 to 2–4,096 printable ASCII characters sent together as keystrokes, such as a code pasted from
 the browser. Single keys, Tab and Return bypass the typing check.
 
-If the field stays unchanged, Tether warns you to check it before retrying. It never repeats
-the input automatically. The check needs a readable, named, nonsecure field. It skips uncertain
+If an accessibility read times out or returns an incomplete tree, Tether tries that read
+once more. It never repeats the input automatically. If the field stays unchanged, Tether
+warns you to check it before retrying.
+
+The check needs a readable, named, nonsecure field. It skips uncertain
 cases such as a focus change or replacing identical text. A change alone cannot confirm that
 every character arrived.
 

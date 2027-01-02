@@ -7,6 +7,15 @@ fn pin(row: &Value, build: i64) -> Value {
     json!({"sessionId":row["sessionId"],"revision":row["revision"],"preloadBuildId":build})
 }
 
+async fn install(hold: &mut super::choices::Hold, build: i64) -> Reply {
+    let request = Request {
+        tool: "install_app".into(),
+        arguments: Map::from_iter([("buildId".into(), build.into())]),
+    };
+    agent::send(hold, &request, MAX_REQUEST).await.unwrap();
+    agent::receive(hold, MAX_REPLY).await.unwrap()
+}
+
 #[tokio::test]
 async fn a_preload_is_checked_before_booking_and_again_after_waiting() {
     let actions = TestMac::default();
@@ -77,14 +86,7 @@ async fn a_preload_is_checked_before_booking_and_again_after_waiting() {
         .unwrap();
     assert_eq!(actions.install_calls.load(Ordering::SeqCst), 0);
     // Only this explicit request asks the Mac to install the checked build.
-    let install = Request {
-        tool: "install_app".into(),
-        arguments: json!({"buildId":1}).as_object().unwrap().clone(),
-    };
-    agent::send(&mut hold, &install, MAX_REQUEST).await.unwrap();
-    assert!(
-        matches!(agent::receive(&mut hold, MAX_REPLY).await.unwrap(), Reply::Done { text } if text == "Installed")
-    );
+    assert!(matches!(install(&mut hold, 1).await, Reply::Done { text } if text == "Installed"));
     assert_eq!(actions.install_calls.load(Ordering::SeqCst), 1);
 
     let waiting = booking();
@@ -259,10 +261,12 @@ async fn queued_preload(limit: &str, field: &str) {
     let rack = TestMac::default().devices().await;
     let probe = Arc::new(Inspection::default());
     let installs = Arc::new(AtomicUsize::new(0));
+    let deny = Arc::new(AtomicBool::new(true));
     let mac = || TestMac {
         rack: Some(Arc::new(std::sync::Mutex::new(rack.clone()))),
         inspection: Some(probe.clone()),
         install_calls: installs.clone(),
+        deny_install: deny.clone(),
         ..TestMac::default()
     };
     let setup = Setup::new(limit, vec![mac(), mac()]).await;
@@ -275,7 +279,8 @@ async fn queued_preload(limit: &str, field: &str) {
         ok(setup.call("GET", "/api/v1/token", Value::Null).await)["limits"][field] == 1
     })
     .await;
-    for id in 1..=2 {
+    // TestMac declines build 2 and accepts build 1. Close build 3 in the queue.
+    for id in 1..=3 {
         assert_eq!(add(&setup.fleet, &setup.cookie).await["id"], id);
     }
     setup.devices(2).await;
@@ -305,13 +310,13 @@ async fn queued_preload(limit: &str, field: &str) {
     };
     let stale = booking();
     let next = booking();
-    queue(&stale, target, 1).await;
+    queue(&stale, target, 3).await;
     queue(&next, target, 2).await;
     ok(send(
         &setup.fleet,
         &setup.cookie,
         "PATCH",
-        "/api/v1/builds/1",
+        "/api/v1/builds/3",
         json!({"status_label":"Done"}),
     )
     .await);
@@ -320,7 +325,7 @@ async fn queued_preload(limit: &str, field: &str) {
         .seen(&stale, "closed build", |r| r["status"] == "unavailable")
         .await;
     assert_eq!(refused["code"], "requirements");
-    assert_eq!(refused["preloadBuildId"], 1);
+    assert_eq!(refused["preloadBuildId"], 3);
     assert_eq!(refused["device"], Value::Null);
     assert_eq!(refused["attachBy"], Value::Null);
     let ready = setup.reserved(&next).await;
@@ -332,18 +337,48 @@ async fn queued_preload(limit: &str, field: &str) {
     assert_eq!(installs.load(Ordering::SeqCst), 0);
 
     // Cancelling a finished request cannot give away its successor's place.
-    let hold = setup
-        .connect(&attach(&next, &ready), &setup.key)
-        .await
-        .unwrap();
+    let route = attach(&next, &ready);
+    let mut hold = setup.connect(&route, &setup.key).await.unwrap();
     setup.cancel(&stale).await;
     let last = booking();
-    queue(&last, first, 2).await;
-    drop(hold);
-    assert_eq!(setup.reserved(&last).await["sessionId"], first["sessionId"]);
-    setup.cancel(&last).await;
+    queue(&last, first, 1).await;
     assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
     assert_eq!(installs.load(Ordering::SeqCst), 0);
+    assert!(
+        matches!(install(&mut hold, 2).await, Reply::Failed { message } if message == "Declined")
+    );
+    assert_eq!(installs.load(Ordering::SeqCst), 1);
+    let waiting = ok(setup.call("GET", &path(&last), Value::Null).await);
+    assert_eq!(waiting["status"], "pending");
+    assert_eq!(waiting["code"], "account_full");
+
+    // A failed preload drops its one attachment. It cannot try the install again.
+    drop(hold);
+    let ready = setup.reserved(&last).await;
+    assert_eq!(ready["preloadBuildId"], 1);
+    assert_eq!(ready["sessionId"], first["sessionId"]);
+    assert_eq!(ready["revision"], first["revision"]);
+    assert_eq!(ready["device"]["host"], first["host"]);
+    assert!(setup.connect(&route, &setup.key).await.is_err());
+    deny.store(false, Ordering::SeqCst);
+    let route = attach(&last, &ready);
+    let mut hold = setup.connect(&route, &setup.key).await.unwrap();
+    assert!(setup.connect(&route, &setup.key).await.is_err());
+    assert_eq!(installs.load(Ordering::SeqCst), 1);
+    assert!(matches!(install(&mut hold, 1).await, Reply::Done { text } if text == "Installed"));
+
+    // Even a late cancellation of the failed booking cannot free the new hold.
+    setup.cancel(&next).await;
+    let spare = booking();
+    queue(&spare, target, 1).await;
+    drop(hold);
+    assert_eq!(
+        setup.reserved(&spare).await["sessionId"],
+        target["sessionId"]
+    );
+    setup.cancel(&spare).await;
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 2);
+    assert_eq!(installs.load(Ordering::SeqCst), 2);
     setup.stop().await;
 }
 

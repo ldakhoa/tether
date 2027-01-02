@@ -2,9 +2,9 @@
 
 use super::condition::Checked;
 use super::selector::Control;
-use super::{Driver, Evidence, Problem, Runner, Tool, reach, retry};
+use super::{Driver, Evidence, Problem, Runner, Tool, reach};
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const UNCERTAIN: &str = "The switch may have been pressed. Check its state before continuing.";
 const NOT_SETTLED: &str = "The switch did not settle before the wait ended.";
@@ -15,12 +15,21 @@ impl<D: Driver> Runner<'_, D> {
         state: &Checked,
         evidence: &mut Evidence,
     ) -> Result<(), Problem> {
-        let deadline = Instant::now() + state.selector.timeout(self.within);
+        #[cfg(feature = "testing")]
+        use crate::testing::switch_clock::{now, sleep};
+        #[cfg(not(feature = "testing"))]
+        let (now, sleep) = (std::time::Instant::now, std::thread::sleep);
+        let retry = |deadline| super::retry_with(deadline, now, sleep);
+        let deadline = now() + state.selector.timeout(self.within);
         let mut first: Option<Control> = None;
         let mut previous = None;
         evidence.state_change = Some("refused");
         loop {
             let snapshot = self.snapshot()?;
+            // The read itself can outlive the replay, even when no press is needed.
+            if self.driver.cancelled() {
+                return Err(Problem::environment("Replay cancelled."));
+            }
             if !snapshot.checked_tap {
                 return Err(Problem::environment(
                     "This host cannot guard a switch press. Update the host before replaying.",
@@ -40,15 +49,13 @@ impl<D: Driver> Runner<'_, D> {
                 if !item.enabled {
                     return Err(Problem::product(reach::DISABLED));
                 }
-                if item.checked == previous && Instant::now() < deadline {
+                if item.checked == previous && now() < deadline {
                     if item.checked == Some(state.expected) {
                         evidence.state_change = Some("already_satisfied");
                         return Ok(());
                     }
                     // Leave room for the confirming observations even on an immediate reply.
-                    if deadline.saturating_duration_since(Instant::now())
-                        <= Duration::from_millis(200)
-                    {
+                    if deadline.saturating_duration_since(now()) <= Duration::from_millis(200) {
                         return Err(Problem::product(
                             "Too little time to confirm a switch press. No touch was sent.",
                         ));
@@ -88,11 +95,19 @@ impl<D: Driver> Runner<'_, D> {
 
         // Keep the pre-press identity and deadline. No code below can send another press.
         let mut matched = false;
-        while Instant::now() < deadline {
-            let snapshot = self.snapshot()?;
+        while now() < deadline {
+            // A refusal while reading cannot prove that the earlier press was never sent.
+            let snapshot = match self.snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(problem) if problem.kind == "environment" => return Err(problem),
+                Err(_) => break,
+            };
             let item = state.read(&snapshot, &mut first)?;
+            if self.driver.cancelled() || now() >= deadline {
+                break;
+            }
             let wanted = state.test(item).is_ok();
-            if wanted && matched && Instant::now() <= deadline {
+            if wanted && matched {
                 evidence.state_change = Some("changed");
                 evidence.message = None;
                 evidence.effect = Some("confirmed");
@@ -100,7 +115,7 @@ impl<D: Driver> Runner<'_, D> {
             }
             matched = wanted;
             if !retry(deadline) {
-                if item.is_some() && !wanted {
+                if item.is_some() && !wanted && !self.driver.cancelled() {
                     evidence.state_change = Some("failed");
                     evidence.effect = Some("failed");
                     evidence.message = Some("The switch did not reach the requested state.");

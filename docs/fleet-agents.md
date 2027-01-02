@@ -148,6 +148,19 @@ free, and while every Mac is full the request waits in line. One call waits 45 s
 `waitSeconds`. An answer with `held: false` has the place in line and a `bookingId`; the next call
 with only that `bookingId` goes on waiting. The request leaves the line five minutes after the last
 call, or when the agent asks for another device.
+If several calls wait for the same request, only one receives the grant and its
+private links. The others can return `already_attached`. A refusal goes to
+every call still waiting. Cancelling a poll leaves the line for that request
+only. Other calls still waiting on it see `cancelled`. A later request keeps its
+place even if it asks for the same model.
+While this server has a pending request or an uncollected grant, it refuses
+a different `bookingId`. Finish or cancel the pending request first, or
+use another server to collect the other booking. You can still ask for
+another device by name to replace your wait. While the server gives up the old
+request and starts its replacement, a simultaneous connection can return
+`session_busy`. The same reply means the old request took too long to end.
+No new booking starts in that case. Wait for the change to finish and use
+the current booking ID to continue polling.
 
 ### What each Fleet client can do
 
@@ -181,12 +194,16 @@ A step limit is an unfinished goal.
 
 To repeat the [loopback exercises](../Scripts/fixtures/fleet-client-exercises.mjs) from the
 repository root, use Node 22.18 or newer. They create private temporary homes and use a synthetic
-device. They check command dispatch and permission handling. They cannot establish how an actual
-app renders, or whether a person will approve a request.
+device. The Rust tests start both `tether mcp fleet` and `tether-fleet mcp` over stdio.
+Each program runs the three permission profiles and four individual opt-ins.
+Each MCP process must exit cleanly when input closes. The checks also inspect
+output written during shutdown for the synthetic private values. The
+standalone client also runs device commands. These checks cannot establish how an
+actual app renders, or whether a person will approve a request.
 
 ```sh
-Scripts/heavy.sh node --test --test-concurrency=4 Fleet/Tests/node-fleet-exercises.test.ts
-TETHER_TEST_NODE="$(command -v node)" Scripts/heavy.sh cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-fleet --test client_exercises
+Scripts/heavy.sh node --test --test-concurrency=4 Fleet/Tests/node-fleet-exercises.test.ts Scripts/fixtures/fleet-client-exit.test.mjs
+TETHER_TEST_NODE="$(command -v node)" Scripts/heavy.sh cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-cli -p tether-fleet --test client_exercises -- --nocapture
 ```
 
 ## 4. Run flows from CI

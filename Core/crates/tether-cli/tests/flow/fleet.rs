@@ -21,6 +21,7 @@ const REPORT: &str = "test-fleet-report-token";
 const RUN: &str = "00000000-0000-4000-8000-00000000a001";
 const WATCH: &str = "00000000-0000-4000-8000-00000000a002";
 const PRIVATE: &str = "private-input-never-echo";
+const BUSY_RESPONSE: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nX-Tether-Hub: busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const MOVIE: &[u8] = b"\x00\x00\x00\x0cftypisom";
 
 fn row(letter: &str) -> Value {
@@ -29,10 +30,13 @@ fn row(letter: &str) -> Value {
 }
 
 struct Hub {
+    listener: Option<Arc<TcpListener>>,
     initial: Option<Vec<Value>>,
     listed: std::sync::atomic::AtomicBool,
     devices: Vec<Value>,
     build: Value,
+    /// A synthetic reservation to check before the client can attach it.
+    reserved: Option<Value>,
     /// The `items` of the hub's launch defaults; none when null.
     launch_defaults: Value,
     /// Lists no launch defaults, and gives an app a variable from this launch on, counted from 1.
@@ -41,6 +45,8 @@ struct Hub {
     fails_with_variables: bool,
     /// Those launches wait for another device's first `back`, which waits for their release.
     beside_another: bool,
+    /// The hub adds variables while the other device's result awaits acknowledgement.
+    expose_during_result: bool,
     elements: Vec<Value>,
     switch: Option<bool>,
     edit_on_release: Option<PathBuf>,
@@ -62,12 +68,15 @@ struct Hub {
     /// The hub's answer to a booking when no device is left; the token names no feature when null.
     /// A device is held once and is busy from then on.
     booking_refusal: Value,
+    /// A reserved replacement disappears from this caller's list before attach.
+    withdraw_reserved: bool,
     log: Mutex<Vec<(String, Value)>>,
 }
 
 impl Default for Hub {
     fn default() -> Self {
         Self {
+            listener: None,
             initial: None,
             listed: false.into(),
             devices: vec![row("A")],
@@ -76,10 +85,12 @@ impl Default for Hub {
             edit_on_release: None,
             elements_in_holds: usize::MAX,
             build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
+            reserved: None,
             launch_defaults: Value::Null,
             variables_from: None,
             fails_with_variables: false,
             beside_another: false,
+            expose_during_result: false,
             refuse: "",
             refuse_status: 403,
             refusal: PRIVATE,
@@ -92,6 +103,7 @@ impl Default for Hub {
             gate_tool: "type_text",
             waits: Mutex::default(),
             booking_refusal: Value::Null,
+            withdraw_reserved: false,
             log: Mutex::default(),
         }
     }
@@ -148,10 +160,17 @@ impl Hub {
         .unwrap_or_else(|_| panic!("missing {action}"));
     }
 
-    async fn device(&self, socket: Socket, id: &str) {
-        let (id, revision) = id
-            .split_once("?revision=")
-            .map_or((id, None), |(id, value)| (id, Some(value)));
+    async fn device(&self, socket: Socket, path: &str) {
+        let pin = path.split_once("&filters=").map_or(path, |(pin, _)| pin);
+        // Pick the last offered candidate so the test also checks which worker gets the steps.
+        let queued = pin.rsplit_once("&candidate=");
+        let (id, revision) = if let Some((_, pair)) = queued {
+            let (id, revision) = pair.split_once('.').unwrap();
+            (id, Some(revision))
+        } else {
+            pin.split_once("?revision=")
+                .map_or((pin, None), |(id, value)| (id, Some(value)))
+        };
         // An already selected session must never be rebound to a later revision.
         let selected = self
             .initial
@@ -163,17 +182,51 @@ impl Hub {
         assert_eq!(revision, selected["revision"].as_str());
         let letter = &id[..1];
         let mut stream = WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
-        self.log(&format!("{letter}:hold"), Value::Null);
+        self.log(&format!("{letter}:hold"), json!(path));
         let denial = || Reply::Failed {
             message: self.refusal.into(),
         };
-        let first = if let Some(wait) = self.pressure(letter, "hold") {
+        if self.refuse == "ask_for_addition" && queued.is_some() {
+            agent::send(&mut stream, &Reply::QueueRefresh, agent::MAX_REPLY)
+                .await
+                .unwrap();
+            let addition: Option<(String, String)> =
+                agent::receive(&mut stream, 256).await.unwrap();
+            self.log("queue:added", json!(addition));
+        }
+        let first = if self.refuse == "withdraw_baseline" {
+            // The report changed while the device kept its revision. Check only what the
+            // actual claim asked the hub to check.
+            let (_, filter) = tether_hub_link::device_filter::split_grant(
+                path.split_once('?').map(|(_, query)| query),
+            )
+            .unwrap();
+            let now = self
+                .devices
+                .iter()
+                .find(|row| row["sessionId"] == id)
+                .unwrap();
+            if filter.is_some_and(|filter| !filter.matches(now)) {
+                denial()
+            } else {
+                Reply::Ready
+            }
+        } else if self.refuse == "retire_first" && letter == "A" && queued.is_some() {
+            Reply::QueueInvalidated
+        } else if let Some(wait) = self.pressure(letter, "hold") {
             wait
         } else if self.refuse == "hold"
             || (self.refuse == "first_hold" && letter == "A")
             || (self.refuse == "contested_pair" && matches!(letter, "A" | "B"))
         {
             denial()
+        } else if queued.is_some() {
+            Reply::Selected {
+                session: id.to_owned(),
+                revision: revision.unwrap().to_owned(),
+                cold: false,
+                routing: None,
+            }
         } else {
             Reply::Ready
         };
@@ -186,7 +239,7 @@ impl Hub {
                 gate.wait().await;
             }
         }
-        if !matches!(first, Reply::Ready) {
+        if !matches!(first, Reply::Ready | Reply::Selected { .. }) {
             return;
         }
         let mut gate = self.gate.as_ref();
@@ -240,6 +293,9 @@ impl Hub {
                         if self.beside_another {
                             self.seen(":go_back").await;
                         }
+                        if self.expose_during_result {
+                            self.seen("/flows/1").await;
+                        }
                         if self.fails_with_variables {
                             Reply::Failed {
                                 message: format!("{PRIVATE}\n{HUB_ADDED_TO_FAILED}"),
@@ -255,6 +311,10 @@ impl Hub {
                         Reply::Done {
                             text: PRIVATE.into(),
                         }
+                    }
+                    "go_back" if self.expose_during_result => {
+                        self.seen(":launch_app").await;
+                        Reply::Done { text: PRIVATE.into() }
                     }
                     agent::PREPARE_NETWORK => {
                         assert!(request.arguments.is_empty());
@@ -276,6 +336,12 @@ impl Hub {
                             text: agent::CAPTURE_READY.into(),
                         }
                     }
+                    agent::VIDEO_START if self.refuse == "next-video"
+                        && self.count(":start_flow_video") == 2 => {
+                        // Keep the previous clip in flight until the runner sees this reply.
+                        self.seen("/flows/0/video/open").await;
+                        denial()
+                    }
                     agent::VIDEO_START => {
                         assert!(request.arguments.is_empty());
                         Reply::Done {
@@ -287,6 +353,7 @@ impl Hub {
                             .into(),
                         }
                     }
+                    agent::VIDEO_STOP if self.refuse == "wrong-stop" => Reply::Released,
                     agent::VIDEO_STOP => {
                         assert!(request.arguments.is_empty());
                         Reply::FlowVideo {
@@ -361,6 +428,20 @@ impl Hub {
             agent::send(&mut stream, &reply, agent::MAX_REPLY)
                 .await
                 .unwrap();
+            if letter == "A" && tool == "go_back" && self.close == "after-first-flow" {
+                return;
+            }
+            if tool == "screenshot" && matches!(self.close, "during-result" | "during-screenshot") {
+                let path = if self.close == "during-result" {
+                    "/flows/0"
+                } else {
+                    "/flows/0/screenshot"
+                };
+                self.seen(path).await;
+                drop(stream);
+                self.log("hold ended", Value::Null);
+                return;
+            }
             if request.disconnect() {
                 return;
             }
@@ -437,6 +518,46 @@ impl Hub {
             serde_json::from_slice(body).unwrap()
         };
         self.log(path, payload);
+        if self.close == "during-result" && path.ends_with("/flows/0") {
+            self.seen("hold ended").await;
+        }
+        if self.refuse == "busy-screenshot"
+            && path.ends_with("/flows/0/screenshot")
+            && self.count(path) == 1
+        {
+            // Let the client see the end of the hold before it can retry the refused bytes.
+            if self.close == "during-screenshot" {
+                self.seen("hold ended").await;
+            }
+            socket.write_all(BUSY_RESPONSE).await.unwrap();
+            return;
+        }
+        if self.refuse == "next-video" {
+            if path.ends_with("/flows/0/video/open") {
+                self.seen("/flows/1").await;
+            } else if path.ends_with("/finish") {
+                self.seen("/flows/0/video/end").await;
+            }
+        }
+        if self.expose_during_result && path.ends_with("/flows/1") {
+            self.seen(":disconnect_device").await;
+        }
+        if let Some((at, _, _)) = self.interrupt.filter(|(at, _, _)| at.starts_with('/')) {
+            if path.ends_with(at) && self.count(at) == 1 {
+                // Answer the request only after the CLI has handled its signal.
+                self.seen("signal handled").await;
+                if at.ends_with("/screenshot")
+                    || at.ends_with("/chunks/0")
+                    || self.refuse == "busy-result"
+                {
+                    socket.write_all(BUSY_RESPONSE).await.unwrap();
+                    return;
+                }
+            } else if at.contains("/video/") && path.ends_with("/flows/1") {
+                // Keep /finish from ending the upload thread before it can close the first clip.
+                self.seen("/flows/0/video/end").await;
+            }
+        }
         if let Some(barrier) = &self.delay_video_until_finish
             && (path.ends_with("/flows/0/video/chunks/0") || path.ends_with("/finish"))
         {
@@ -449,7 +570,9 @@ impl Hub {
             return;
         }
         let (status, response) = if path == "/api/v1/token" {
-            let features = if self.booking_refusal.is_null() {
+            let features = if self.devices.iter().any(|row| row["keepsNothing"] == true) {
+                json!(["booking-retention"])
+            } else if self.booking_refusal.is_null() {
                 json!([])
             } else {
                 json!(["booking-match"])
@@ -461,11 +584,14 @@ impl Hub {
         } else if let Some(booking) = path.strip_prefix("/api/v1/bookings/") {
             if booking.ends_with("/cancel") {
                 (200, json!({"status":"cancelled"}))
+            } else if let Some(receipt) = &self.reserved {
+                (200, receipt.clone())
             } else if let Some(device) = self.devices.iter().find(|row| !self.used(row)) {
-                (
-                    200,
-                    json!({"status":"reserved","sessionId":device["sessionId"],"revision":device["revision"]}),
-                )
+                let mut receipt = json!({"status":"reserved","sessionId":device["sessionId"],"revision":device["revision"]});
+                if device["keepsNothing"] == true {
+                    receipt["retention"] = json!("none");
+                }
+                (200, receipt)
             } else {
                 (409, self.booking_refusal.clone())
             }
@@ -497,6 +623,16 @@ impl Hub {
                         return;
                     }
                     let mut items = initial.unwrap_or(&self.devices).clone();
+                    if self.withdraw_reserved
+                        && self
+                            .log
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|(path, _)| path.starts_with("/api/v1/bookings/"))
+                    {
+                        items.retain(|item| item["sessionId"] != "B".repeat(43));
+                    }
                     if !self.booking_refusal.is_null() {
                         for row in &mut items {
                             row["busy"] = json!(self.used(row));
@@ -525,6 +661,15 @@ impl Hub {
         self.command(world, "run", args, env)
     }
 
+    fn listen(world: &World) -> Arc<TcpListener> {
+        Arc::new(
+            world
+                .runtime
+                .block_on(TcpListener::bind("127.0.0.1:0"))
+                .unwrap(),
+        )
+    }
+
     fn command(
         self,
         world: &World,
@@ -534,10 +679,7 @@ impl Hub {
     ) -> (Ran, Trace) {
         let hub = Arc::new(self);
         let server = hub.clone();
-        let listener = world
-            .runtime
-            .block_on(TcpListener::bind("127.0.0.1:0"))
-            .unwrap();
+        let listener = hub.listener.clone().unwrap_or_else(|| Self::listen(world));
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (stop, mut done) = oneshot::channel();
         let task = world.runtime.spawn(async move {
@@ -573,13 +715,24 @@ impl Hub {
                 .spawn()
                 .unwrap();
             let until = Instant::now() + Duration::from_secs(6);
+            let diagnostics = tool.starts_with('/').then(|| {
+                let mut reader = BufReader::new(child.stderr.take().unwrap());
+                let server = hub.clone();
+                std::thread::spawn(move || {
+                    let mut text = String::new();
+                    while reader.read_line(&mut text).unwrap() > 0 {
+                        if text.contains("cancelling the run") {
+                            server.log("signal handled", Value::Null);
+                            break;
+                        }
+                    }
+                    reader.read_to_string(&mut text).unwrap();
+                    text
+                })
+            });
             let mut interrupt_after = |suffix: &str, number| {
-                while !hub
-                    .log
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(path, _)| path.ends_with(suffix))
+                while hub.count(suffix) == 0
+                    || (suffix.contains("/video/") && hub.count("/flows/1") == 0)
                 {
                     assert!(child.try_wait().unwrap().is_none());
                     assert!(Instant::now() < until, "missing {suffix}");
@@ -603,7 +756,10 @@ impl Hub {
             Ran {
                 code: result.status.code().expect("signal was not handled"),
                 stdout: String::from_utf8(result.stdout).unwrap(),
-                stderr: String::from_utf8(result.stderr).unwrap(),
+                stderr: match diagnostics {
+                    Some(reader) => reader.join().unwrap(),
+                    None => String::from_utf8(result.stderr).unwrap(),
+                },
             }
         } else {
             run(&world.socket, &words, &vars)
@@ -963,6 +1119,12 @@ fn a_variable_on_one_device_ends_the_flows_of_the_others_before_their_next_step(
             "7",
             "--share-live",
             "--share-screenshots",
+            "--junit",
+            "interrupted.xml",
+            "--summary",
+            "interrupted.md",
+            "--dashboard-origin",
+            "https://dashboard.example.com",
         ],
         &[("TETHER_HUB_RUN_TOKEN", REPORT)],
     );
@@ -975,10 +1137,36 @@ fn a_variable_on_one_device_ends_the_flows_of_the_others_before_their_next_step(
     assert_eq!(sent(":press_button"), 0, "{trace:?}");
     assert_eq!(sent(":screenshot"), 0, "{trace:?}");
     assert_eq!(sent(":disconnect_device"), 2, "{trace:?}");
+    let launch = trace.payload("/flows/0");
+    assert_eq!(launch["steps"][0]["status"], "failed");
+    assert_eq!(launch["failureMessage"], "Step 1 (launch) failed");
     let other = trace.payload("/flows/1");
     assert_eq!(other["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(other["steps"][0]["name"], "back");
     assert_eq!(other["steps"][0]["status"], "passed");
     assert_eq!(other["failureKind"], "environment");
+    assert_eq!(other["failureMessage"], "Flow interrupted");
+    let result = ran.json();
+    let reason = launch["steps"][0]["message"].as_str().unwrap();
+    assert!(reason.starts_with("The hub added variables"));
+    assert_eq!(
+        result["flows"][0]["problem"]["message"],
+        format!("step 1 (launch): {reason}")
+    );
+    assert_eq!(result["flows"][1]["problem"]["message"], reason);
+    let xml = std::fs::read_to_string(world.folder().join("interrupted.xml")).unwrap();
+    assert!(xml.contains(
+        r#"<error type="environment" message="step 1 (launch): The hub added variables"#
+    ));
+    assert!(xml.contains(r#"<error type="environment" message="The hub added variables"#));
+    let summary = std::fs::read_to_string(world.folder().join("interrupted.md")).unwrap();
+    let run = format!("https://dashboard.example.com/?run={RUN}");
+    assert_eq!(
+        result["first_failure_url"],
+        format!("{run}&case=1&step=1#runs")
+    );
+    assert!(summary.contains(&format!("{run}&case=2#runs")));
+    assert!(!xml.contains(PRIVATE) && !summary.contains(PRIVATE));
     for suffix in ["/flows/0", "/flows/1"] {
         assert!(trace.payload(suffix).get("deviceId").is_none(), "{trace:?}");
     }
@@ -1528,6 +1716,66 @@ fn never_takes_over_or_guesses_a_target() {
     assert_eq!(trace.actions()[0], "D:hold");
 }
 
+const MODEL_KEY: &str = "apple/iphone-17-pro";
+
+fn model_devices() -> Hub {
+    let mut hub = disposables(&["A", "B"]);
+    hub.devices[0]["model"] = json!(MODEL_KEY);
+    hub.devices[1]["model"] = json!("iPhone 17 Pro");
+    hub.devices[1]["traits"] = json!({"modelKey": MODEL_KEY});
+    hub
+}
+
+#[test]
+fn grant_model_key_selects_only_the_measured_device() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let (ran, trace) = model_devices().run(&world, &["run.yml", "--model", MODEL_KEY], &[]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert_eq!(
+        trace.actions(),
+        ["B:hold", "B:check_flow", "B:go_back", "B:disconnect_device"]
+    );
+    let pin = format!("{}?revision={}", "B".repeat(43), "b".repeat(43));
+    assert_eq!(
+        trace.payload("B:hold"),
+        &json!(format!("{pin}&filters=1&model={MODEL_KEY}"))
+    );
+}
+
+#[test]
+fn grant_model_key_never_moves_a_pin_or_claims_a_label_alone() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let id = "A".repeat(43);
+    for (option, value, traits) in [
+        ("--session", id.as_str(), json!({})),
+        ("--device", "Test A", json!({"modelKey": "apple/iphone-17"})),
+    ] {
+        let mut hub = model_devices();
+        hub.devices[0]["traits"] = traits;
+        let (ran, trace) = hub.run(
+            &world,
+            &["run.yml", "--model", MODEL_KEY, option, value],
+            &[],
+        );
+        assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+        assert!(trace.actions().is_empty(), "{trace:?}");
+    }
+}
+
+#[test]
+fn grant_model_labels_still_work_without_a_measured_key() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let mut hub = disposables(&["A"]);
+    hub.devices[0]["model"] = json!("iPhone 17 Pro");
+    let (ran, trace) = hub.run(&world, &["run.yml", "--model", "iPhone 17 Pro"], &[]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    let pin = format!("{}?revision={}", "A".repeat(43), "a".repeat(43));
+    assert_eq!(trace.payload("A:hold"), &json!(pin));
+}
+
 #[test]
 fn device_capabilities_require_all_features_and_a_revision_without_moving_a_pin() {
     let world = allow();
@@ -1579,6 +1827,438 @@ fn device_capabilities_require_all_features_and_a_revision_without_moving_a_pin(
             assert_eq!(ran.code, 2);
             assert!(trace.actions().is_empty());
         }
+    }
+}
+
+fn filtered_devices() -> Hub {
+    let mut hub = disposables(&["A", "B"]);
+    for row in &mut hub.devices {
+        row["tags"] = json!(["fast", "ci"]);
+        row["pools"] = json!(["other", "mobile"]);
+    }
+    hub
+}
+
+const GRANT_FILTERS: [&str; 4] = ["--tag", "fast,ci", "--pool", "mobile"];
+
+#[test]
+fn grant_filters_follow_a_direct_pin_and_require_a_revision() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = ["run.yml", "--device", "Test A", "--no-record"];
+    let pin = format!("{}?revision={}", "A".repeat(43), "a".repeat(43));
+    for (extra, suffix) in [
+        (&[][..], ""),
+        (&GRANT_FILTERS[..], "&filters=1&tag=fast,ci&pool=mobile"),
+    ] {
+        let (ran, trace) = filtered_devices().run(&world, &[&flags[..], extra].concat(), &[]);
+        assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+        assert_eq!(trace.payload("A:hold"), &json!(format!("{pin}{suffix}")));
+        assert_eq!(
+            trace.actions(),
+            ["A:hold", "A:check_flow", "A:go_back", "A:disconnect_device"]
+        );
+    }
+    let mut hub = filtered_devices();
+    hub.devices[0]["revision"] = Value::Null;
+    let (ran, trace) = hub.run(&world, &[&flags[..], &GRANT_FILTERS].concat(), &[]);
+    assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+    assert!(trace.actions().is_empty(), "{trace:?}");
+}
+
+fn from_baseline(letter: &str, version: u32) -> Value {
+    let mut device = disposable(letter);
+    device["baseline"] = json!({"name":"shop","version":version,"kind":"image",
+        "platform":"ios","digest":"0".repeat(64)});
+    device
+}
+
+#[test]
+fn grant_baseline_checks_the_named_devices_version_and_never_reopens_it() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = ["run.yml", "--device", "Test A", "--no-record"];
+    let pin = format!("{}?revision={}", "A".repeat(43), "a".repeat(43));
+    for (args, status, suffix) in [
+        (&[][..], 0, ""),
+        (&["--baseline", "shop"][..], 2, "&filters=1&baseline=shop@3"),
+        (
+            &["--baseline", "shop@3"][..],
+            2,
+            "&filters=1&baseline=shop@3",
+        ),
+    ] {
+        let hub = Hub {
+            initial: Some(vec![from_baseline("A", 3), from_baseline("B", 4)]),
+            devices: vec![from_baseline("A", 4), from_baseline("B", 3)],
+            refuse: "withdraw_baseline",
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(&world, &[&flags[..], args].concat(), &[]);
+        assert_eq!(ran.code, status, "{} {trace:?}", ran.stderr);
+        assert_eq!(trace.payload("A:hold"), &json!(format!("{pin}{suffix}")));
+        if status != 0 {
+            assert_eq!(trace.actions(), ["A:hold"]);
+        }
+    }
+}
+
+#[test]
+fn grant_baseline_pins_the_newest_eligible_version_for_all_candidates_and_bookings() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = [
+        "run.yml",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+        "--queue-seconds",
+        "9",
+        "--baseline",
+        "shop",
+    ];
+    for unkept in [false, true] {
+        let mut android = from_baseline("D", 4);
+        android["kind"] = json!("emulator");
+        android["platform"] = json!("Android");
+        android["baseline"]["platform"] = json!("android");
+        let mut hub = Hub {
+            devices: vec![
+                from_baseline("A", 3),
+                from_baseline("B", 3),
+                from_baseline("C", 2),
+                android,
+            ],
+            ..Hub::default()
+        };
+        for device in &mut hub.devices {
+            device["keepsNothing"] = json!(true);
+            device["traits"] = json!({"retention":"discarded"});
+        }
+        let extra = if unkept {
+            &["--retention", "none"][..]
+        } else {
+            &["--no-record"][..]
+        };
+        let (ran, trace) = hub.run(&world, &[&flags[..], extra].concat(), &[]);
+        assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+        if unkept {
+            let (_, body) = trace
+                .0
+                .iter()
+                .find(|(path, _)| path.starts_with("/api/v1/bookings/"))
+                .unwrap();
+            assert_eq!(body["filters"], json!({"baseline":"shop@3"}));
+            assert_eq!(
+                body["candidates"],
+                json!([
+                    {"sessionId":"A".repeat(43),"revision":"a".repeat(43)},
+                    {"sessionId":"B".repeat(43),"revision":"b".repeat(43)}
+                ])
+            );
+        } else {
+            let query = trace
+                .payload("B:hold")
+                .as_str()
+                .unwrap()
+                .split_once('&')
+                .unwrap()
+                .1;
+            assert_eq!(
+                query,
+                format!(
+                    "candidate={}.{}&candidate={}.{}&filters=1&baseline=shop@3",
+                    "A".repeat(43),
+                    "a".repeat(43),
+                    "B".repeat(43),
+                    "b".repeat(43)
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn grant_baseline_keeps_the_first_version_on_refresh_and_predispatch_reselection() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = [
+        "run.yml",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+        "--baseline",
+        "shop",
+        "--no-record",
+    ];
+    for (mode, matching) in [
+        ("ask_for_addition", false),
+        ("ask_for_addition", true),
+        ("first_hold", false),
+        ("first_hold", true),
+        ("retire_first", true),
+    ] {
+        let mut hub = Hub {
+            initial: Some(vec![from_baseline("A", 3)]),
+            devices: vec![from_baseline("B", 4), from_baseline("D", 2)],
+            refuse: mode,
+            refusal: agent::RESERVED,
+            ..Hub::default()
+        };
+        if matching {
+            hub.devices.push(from_baseline("C", 3));
+        }
+        let extra = if mode == "first_hold" {
+            &[][..]
+        } else {
+            &["--queue-seconds", "9"][..]
+        };
+        let (ran, trace) = hub.run(&world, &[&flags[..], extra].concat(), &[]);
+        let denied = mode == "first_hold" && !matching;
+        assert_eq!(
+            ran.code,
+            if denied { 2 } else { 0 },
+            "{mode}: {} {trace:?}",
+            ran.stderr
+        );
+        assert!(
+            !trace
+                .actions()
+                .iter()
+                .any(|action| action.starts_with("B:") || action.starts_with("D:")),
+            "{trace:?}"
+        );
+        if mode == "ask_for_addition" {
+            let expected = if matching {
+                json!(["C".repeat(43), "c".repeat(43)])
+            } else {
+                Value::Null
+            };
+            assert_eq!(trace.payload("queue:added"), &expected);
+        } else if denied {
+            assert_eq!(trace.actions(), ["A:hold"]);
+        } else {
+            assert!(trace.actions().contains(&"C:go_back"), "{trace:?}");
+        }
+        for (path, request) in &trace.0 {
+            if path.ends_with(":hold") {
+                assert!(
+                    request
+                        .as_str()
+                        .unwrap()
+                        .ends_with("&filters=1&baseline=shop@3"),
+                    "{trace:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn grant_filters_carry_pool_dependent_features_with_one_selected_revision() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let mut hub = filtered_devices();
+    for row in &mut hub.devices {
+        row["capabilities"] = json!(["single_use", "screen", "screen_h264"]);
+    }
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "run.yml",
+            "--device",
+            "Test A",
+            "--pool",
+            "mobile",
+            "--capabilities",
+            "screen,screen_h264",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    let pin = format!("{}?revision={}", "A".repeat(43), "a".repeat(43));
+    assert_eq!(
+        trace.payload("A:hold"),
+        &json!(format!(
+            "{pin}&filters=1&pool=mobile&capabilities=screen,screen_h264"
+        ))
+    );
+}
+
+#[test]
+fn grant_filters_follow_every_queued_candidate_without_an_unfiltered_retry() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = [
+        "run.yml",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+        "--queue-seconds",
+        "9",
+        "--no-record",
+    ];
+    for refuse in [false, true] {
+        let mut hub = filtered_devices();
+        if refuse {
+            hub.refuse = "hold";
+        }
+        let (ran, trace) = hub.run(&world, &[&flags[..], &GRANT_FILTERS].concat(), &[]);
+        let request = trace.payload("B:hold").as_str().unwrap();
+        let (wait, query) = request
+            .strip_prefix("any?wait=")
+            .unwrap()
+            .split_once('&')
+            .unwrap();
+        assert!((1..=9).contains(&wait.parse::<u64>().unwrap()));
+        assert_eq!(
+            query,
+            format!(
+                "candidate={}.{}&candidate={}.{}&filters=1&tag=fast,ci&pool=mobile",
+                "A".repeat(43),
+                "a".repeat(43),
+                "B".repeat(43),
+                "b".repeat(43)
+            )
+        );
+        if refuse {
+            assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+            assert_eq!(trace.actions(), ["B:hold"]);
+        } else {
+            assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+            assert_eq!(
+                trace.actions(),
+                ["B:hold", "B:check_flow", "B:go_back", "B:disconnect_device"]
+            );
+        }
+    }
+}
+
+#[test]
+fn grant_baseline_checks_an_unkept_reservation_before_attaching_it() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = [
+        "run.yml",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+        "--queue-seconds",
+        "9",
+        "--baseline",
+        "shop",
+        "--retention",
+        "none",
+    ];
+    for (change, accepted) in [
+        // A hub that omits the optional starting version still checks the exact filter.
+        (json!({"retention":"none"}), true),
+        (
+            json!({"retention":"none","device":{"baselineId":"shop@3"}}),
+            true,
+        ),
+        (json!({}), false),
+        (json!({"retention":"kept"}), false),
+        (
+            json!({"retention":"none","device":{"baselineId":"shop@4"}}),
+            false,
+        ),
+        (
+            json!({"retention":"none","device":{"baselineId":null}}),
+            false,
+        ),
+        // The revision of another candidate cannot authorize this session.
+        (json!({"retention":"none","revision":"a".repeat(43)}), false),
+    ] {
+        let mut receipt =
+            json!({"status":"reserved","sessionId":"B".repeat(43),"revision":"b".repeat(43)});
+        receipt
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let mut hub = Hub {
+            devices: vec![from_baseline("A", 3), from_baseline("B", 3)],
+            reserved: Some(receipt),
+            ..Default::default()
+        };
+        for row in &mut hub.devices {
+            row["keepsNothing"] = json!(true);
+            row["traits"] = json!({"retention":"discarded"});
+        }
+        let (ran, trace) = hub.run(&world, &flags, &[]);
+        let bookings: Vec<_> = trace
+            .paths()
+            .into_iter()
+            .filter(|path| path.starts_with("/api/v1/bookings/"))
+            .collect();
+        if accepted {
+            assert_eq!(ran.code, 0, "{change} {trace:?}");
+            assert_eq!(bookings.len(), 1);
+            assert_eq!(
+                trace.actions(),
+                ["B:hold", "B:check_flow", "B:go_back", "B:disconnect_device"]
+            );
+        } else {
+            assert_eq!(ran.code, 2, "{change} {trace:?}");
+            assert!(trace.actions().is_empty(), "{change} {trace:?}");
+            assert_eq!(bookings.len(), 2, "{change} {trace:?}");
+            assert_eq!(bookings[1], format!("{}/cancel", bookings[0]));
+        }
+    }
+}
+
+#[test]
+fn grant_filters_are_part_of_the_unkept_candidate_booking_only_when_requested() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = [
+        "run.yml",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+        "--queue-seconds",
+        "9",
+        "--retention",
+        "none",
+    ];
+    for extra in [&[][..], &GRANT_FILTERS[..]] {
+        let mut hub = filtered_devices();
+        for row in &mut hub.devices {
+            row["keepsNothing"] = json!(true);
+            row["traits"] = json!({"retention":"discarded"});
+        }
+        let expected = hub
+            .devices
+            .iter()
+            .map(|row| {
+                json!({
+                    "sessionId":row["sessionId"], "revision":row["revision"]
+                })
+            })
+            .collect::<Vec<_>>();
+        let (ran, trace) = hub.run(&world, &[&flags[..], extra].concat(), &[]);
+        assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+        let asks: Vec<_> = trace
+            .0
+            .iter()
+            .filter(|(path, _)| path.starts_with("/api/v1/bookings/"))
+            .collect();
+        assert_eq!(asks.len(), 1, "{trace:?}");
+        let mut asked = json!({"candidates":expected, "retention":"none", "leaseSeconds":3600, "waitSeconds":9});
+        if !extra.is_empty() {
+            asked["filters"] = json!({"tag":"fast,ci", "pool":"mobile"});
+        }
+        assert_eq!(asks[0].1, asked);
+        assert_eq!(
+            trace.actions(),
+            ["A:hold", "A:check_flow", "A:go_back", "A:disconnect_device"]
+        );
     }
 }
 
@@ -2507,6 +3187,373 @@ fn screenshot_disconnect_stops_retries_but_a_refusal_keeps_the_hold() {
 }
 
 #[test]
+fn lost_video_stop_withholds_only_the_unsent_screenshot() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for (close, refuse, refusal, lost) in [
+        ("", "", PRIVATE, false),
+        ("", agent::VIDEO_STOP, PRIVATE, false),
+        (agent::VIDEO_READ, "", PRIVATE, true),
+        (agent::VIDEO_STOP, "", PRIVATE, true),
+        ("", "wrong-stop", PRIVATE, true),
+        ("", agent::VIDEO_STOP, agent::DEVICE_STOPPED, true),
+        (
+            "",
+            agent::VIDEO_STOP,
+            "An administrator ended this hold.",
+            true,
+        ),
+        (
+            "",
+            agent::VIDEO_STOP,
+            "An administrator ended this hold: private-input-never-echo",
+            true,
+        ),
+    ] {
+        let hub = Hub {
+            close,
+            refuse,
+            refusal,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-screenshots",
+                "--share-video",
+                "--retries",
+                "2",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        let report = ran.json();
+        assert_eq!(ran.code, if lost { 2 } else { 0 }, "{trace:?}");
+        assert_eq!(report["release_unconfirmed"] == true, lost);
+        assert_eq!(report["flows"][0]["status"], "passed");
+        assert_eq!(
+            trace
+                .actions()
+                .iter()
+                .filter(|action| **action == "A:go_back")
+                .count(),
+            1
+        );
+        let sent = |suffix: &str| trace.paths().iter().any(|path| path.ends_with(suffix));
+        // The result and screen precede VIDEO_READ. A later loss cannot undo that upload.
+        let withheld = lost && close != agent::VIDEO_READ;
+        assert_eq!(sent("/flows/0/screenshot"), !withheld, "{trace:?}");
+        assert_eq!(sent("/video/open"), close.is_empty() && refuse.is_empty());
+        if withheld {
+            assert_eq!(
+                trace.payload("/flows/0")["screenshotMissed"],
+                "connection-lost"
+            );
+            assert_eq!(report["flows"][0]["screenshot_missed"], "connection-lost");
+            assert_eq!(trace.actions().last(), Some(&"A:stop_flow_video"));
+        } else {
+            assert!(trace.payload("/flows/0").get("screenshotMissed").is_none());
+        }
+    }
+}
+
+#[test]
+fn lost_hold_during_result_withholds_the_staged_screenshot() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let (ran, trace) = Hub {
+        close: "during-result",
+        ..Hub::default()
+    }
+    .run(
+        &world,
+        &[
+            "run.yml",
+            "--session",
+            &"A".repeat(43),
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{trace:?}");
+    assert_eq!(ran.json()["release_unconfirmed"], true);
+    assert_eq!(
+        ran.json()["flows"][0]["screenshot_missed"],
+        "connection-lost"
+    );
+    assert_eq!(trace.payload("/flows/0")["status"], "passed");
+    assert_eq!(trace.payload("/finish")["status"], "aborted");
+    assert!(trace.actions().contains(&"A:screenshot"));
+    assert!(
+        !trace
+            .paths()
+            .iter()
+            .any(|path| path.ends_with("/screenshot")),
+        "{trace:?}"
+    );
+}
+
+#[test]
+fn a_busy_screenshot_upload_retries_only_while_the_original_hold_is_live() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for (close, uploads, code, status) in
+        [("", 2, 0, "passed"), ("during-screenshot", 1, 2, "aborted")]
+    {
+        let (ran, trace) = Hub {
+            refuse: "busy-screenshot",
+            close,
+            ..Hub::default()
+        }
+        .run(
+            &world,
+            &[
+                "run.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-screenshots",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        let count = |suffix: &str| {
+            trace
+                .paths()
+                .into_iter()
+                .filter(|path| path.ends_with(suffix))
+                .count()
+        };
+        assert_eq!(count("/flows/0/screenshot"), uploads, "{trace:?}");
+        assert_eq!(count("/flows/0"), 1);
+        assert_eq!(count("A:hold"), 1);
+        assert_eq!(count("A:go_back"), 1);
+        assert_eq!(count("A:screenshot"), 1);
+        assert_eq!(ran.code, code, "{trace:?}");
+        assert_eq!(trace.payload("/flows/0")["status"], "passed");
+        assert_eq!(trace.payload("/finish")["status"], status);
+        let report = ran.json();
+        assert_eq!(report["release_unconfirmed"] == true, !close.is_empty());
+        if close.is_empty() {
+            assert_eq!(count("A:disconnect_device"), 1);
+            assert!(report["flows"][0].get("screenshot_missed").is_none());
+        } else {
+            assert_eq!(count("hold ended"), 1);
+            assert_eq!(report["flows"][0]["screenshot_missed"], "connection-lost");
+        }
+    }
+}
+
+#[test]
+fn ended_hold_cancels_the_previous_flows_open_clip() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let (ran, trace) = Hub {
+        refuse: "next-video",
+        refusal: agent::DEVICE_STOPPED,
+        ..Hub::default()
+    }
+    .run(
+        &world,
+        &[
+            "run.yml",
+            "run.yml",
+            "--session",
+            &"A".repeat(43),
+            "--share-video",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{trace:?}");
+    assert_eq!(ran.json()["release_unconfirmed"], true);
+    assert_eq!(trace.payload("/flows/0")["status"], "passed");
+    assert_eq!(trace.payload("/finish")["status"], "aborted");
+    assert!(trace.actions().contains(&"A:read_flow_video"));
+    assert!(
+        !trace
+            .paths()
+            .iter()
+            .any(|path| path.contains("/video/chunks/")),
+        "{trace:?}"
+    );
+    assert_eq!(
+        trace.payload("/flows/0/video/end"),
+        &json!({"reason":"cancelled","lastSeq":-1})
+    );
+    assert!(
+        !trace
+            .paths()
+            .iter()
+            .any(|path| path.contains("/flows/1/video/"))
+    );
+}
+
+#[test]
+fn ended_video_holds_do_not_run_another_step_or_send_a_clip() {
+    let world = allow();
+    file(&world, "one.yml", "steps: [back]");
+    file(&world, "two.yml", "steps: [back]");
+    for (refuse, refusal, dispatched) in [
+        (agent::VIDEO_START, agent::DEVICE_STOPPED, 0),
+        ("go_back", agent::DEVICE_STOPPED, 1),
+        (
+            agent::VIDEO_READ,
+            "An administrator ended this hold: private-input-never-echo",
+            1,
+        ),
+    ] {
+        let (ran, trace) = Hub {
+            refuse,
+            refusal,
+            ..Hub::default()
+        }
+        .run(
+            &world,
+            &[
+                "one.yml",
+                "two.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-video",
+                "--retries",
+                "2",
+                "--junit",
+                "stopped.xml",
+                "--summary",
+                "stopped.md",
+                "--dashboard-origin",
+                "https://dashboard.example.com",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 2, "{trace:?}");
+        let report = ran.json();
+        assert_eq!(report["release_unconfirmed"], true);
+        assert_eq!(trace.payload("/finish")["status"], "aborted");
+        let result = trace.payload("/flows/0");
+        assert_eq!(result["steps"].as_array().unwrap().len(), dispatched);
+        assert_eq!(
+            report["flows"][0]["steps"].as_array().unwrap().len(),
+            dispatched
+        );
+        let failed = match refuse {
+            agent::VIDEO_START => {
+                assert_eq!(result["failureKind"], "environment");
+                assert_eq!(result["failureMessage"], "Device setup failed");
+                let xml = std::fs::read_to_string(world.folder().join("stopped.xml")).unwrap();
+                assert!(xml.contains("Fleet connection lost."));
+                assert!(xml.contains("Fleet device release"));
+                assert!(!xml.contains("step 1"));
+                "case=1"
+            }
+            "go_back" => "case=1&step=1",
+            _ => "case=2",
+        };
+        assert_eq!(
+            report["first_failure_url"],
+            format!("https://dashboard.example.com/?run={RUN}&{failed}#runs")
+        );
+        let actions = trace.actions();
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| **action == "A:go_back")
+                .count(),
+            dispatched
+        );
+        assert_eq!(
+            actions.last().copied(),
+            Some(format!("A:{refuse}").as_str())
+        );
+        assert!(!trace.paths().iter().any(|path| path.contains("/video/")));
+    }
+}
+
+#[test]
+fn a_refused_flow_result_does_not_start_a_video_upload() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let (ran, trace) = Hub {
+        refuse: "/api/v1/runs/00000000-0000-4000-8000-00000000a001/flows/0",
+        ..Hub::default()
+    }
+    .run(
+        &world,
+        &[
+            "run.yml",
+            "--session",
+            &"A".repeat(43),
+            "--share-video",
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0, "{trace:?}");
+    assert_eq!(ran.json()["reporting"], "incomplete");
+    assert_eq!(trace.payload("/flows/0")["videoPending"], true);
+    assert!(!trace.actions().contains(&"A:read_flow_video"));
+    assert!(
+        !trace
+            .paths()
+            .iter()
+            .any(|path| path.contains("/video/") || path.ends_with("/screenshot"))
+    );
+}
+
+#[test]
+fn lost_video_stop_keeps_the_other_slots_uploads() {
+    let world = allow();
+    file(&world, "first.yml", "steps: [back]");
+    file(&world, "second.yml", "steps: [back]");
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        close: agent::VIDEO_STOP,
+        gate: Some(Barrier::new(2)),
+        gate_tool: agent::VIDEO_STOP,
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "first.yml",
+            "second.yml",
+            "--parallel",
+            "2",
+            "--platform",
+            "ios",
+            "--share-screenshots",
+            "--share-video",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{trace:?}");
+    assert_eq!(trace.payload("/finish")["status"], "aborted");
+    assert_eq!(
+        trace
+            .actions()
+            .iter()
+            .filter(|action| action.ends_with(":go_back"))
+            .count(),
+        2
+    );
+    for index in 0..2 {
+        let base = format!("/flows/{index}");
+        let result = trace.payload(&base);
+        let healthy = result["deviceId"] == "B".repeat(43);
+        assert_eq!(result["status"], "passed");
+        assert_eq!(result["screenshotMissed"] == "connection-lost", !healthy);
+        for part in ["screenshot", "video/open"] {
+            let suffix = format!("{base}/{part}");
+            assert_eq!(
+                trace.paths().iter().any(|path| path.ends_with(&suffix)),
+                healthy,
+                "{trace:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn unchanged_paste_is_actionable_without_leaking_or_retrying_private_input() {
     check_unchanged_field(
         "The focused field did not change after Paste. Check the field before trying again.",
@@ -2986,6 +4033,130 @@ fn unavailable_or_refused_video_warns_once_without_changing_results() {
 }
 
 #[test]
+fn withholding_during_the_result_acknowledgement_drops_the_other_devices_staged_image() {
+    let world = allow();
+    file(&world, "launch.yml", "steps: [launchApp]");
+    file(&world, "other.yml", "steps: [back]");
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        variables_from: Some(1),
+        expose_during_result: true,
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "launch.yml",
+            "other.yml",
+            "--parallel",
+            "2",
+            "--build",
+            "7",
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{}", ran.stderr);
+    assert_eq!(trace.payload("/flows/1")["status"], "passed");
+    assert!(trace.actions().iter().any(|p| p.ends_with(":screenshot")));
+    assert!(!trace.paths().iter().any(|p| p.ends_with("/screenshot")));
+    assert_eq!(trace.payload("/finish")["status"], "aborted");
+    assert_eq!(trace.payload("/finish")["exitCode"], 2);
+}
+
+#[test]
+fn cancellation_while_reporting_skips_staged_screenshots_and_their_retries() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for (at, expected, refuse) in [
+        ("/flows/0", 0, ""),
+        ("/flows/0", 0, "busy-result"),
+        ("/flows/0/screenshot", 1, ""),
+    ] {
+        let hub = Hub {
+            refuse,
+            interrupt: Some((at, libc::SIGINT, false)),
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-screenshots",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 130, "{}", ran.stderr);
+        assert_eq!(
+            trace
+                .paths()
+                .iter()
+                .filter(|path| path.ends_with("/flows/0"))
+                .count(),
+            1
+        );
+        assert_eq!(trace.payload("/flows/0")["status"], "passed");
+        assert!(trace.actions().contains(&"A:screenshot"));
+        assert!(trace.actions().contains(&"A:disconnect_device"));
+        assert_eq!(trace.payload("/finish")["status"], "aborted");
+        assert_eq!(trace.payload("/finish")["exitCode"], 130);
+        assert_eq!(
+            trace
+                .paths()
+                .iter()
+                .filter(|p| p.ends_with("/screenshot"))
+                .count(),
+            expected,
+            "{trace:?}"
+        );
+    }
+}
+
+#[test]
+fn cancellation_while_reporting_closes_open_video_without_new_or_retried_chunks() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for (at, expected) in [("/flows/0/video/open", 0), ("/flows/0/video/chunks/0", 1)] {
+        let hub = Hub {
+            interrupt: Some((at, libc::SIGTERM, false)),
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "run.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-video",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 143, "{}", ran.stderr);
+        assert_eq!(trace.payload("/flows/1")["status"], "passed");
+        assert_eq!(trace.payload("/finish")["status"], "aborted");
+        assert_eq!(trace.payload("/finish")["exitCode"], 143);
+        assert!(trace.actions().contains(&"A:disconnect_device"));
+        assert_eq!(
+            trace
+                .paths()
+                .iter()
+                .filter(|p| p.contains("/video/chunks/"))
+                .count(),
+            expected,
+            "{trace:?}"
+        );
+        assert_eq!(
+            trace.payload("/flows/0/video/end"),
+            &json!({"reason":"cancelled","lastSeq":-1})
+        );
+        assert!(!trace.paths().iter().any(|p| p.contains("/flows/1/video/")));
+    }
+}
+
+#[test]
 fn cancelled_video_read_releases_device_and_leaves_no_upload() {
     let world = allow();
     file(&world, "run.yml", "steps: [back]");
@@ -3440,6 +4611,9 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
     ];
     for (scenario, result) in [
         ("passed", 0),
+        ("recorded", 0),
+        ("interrupt", 130),
+        ("terminate", 143),
         ("release", 2),
         ("during", 2),
         ("changed", 2),
@@ -3476,6 +4650,8 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
             "edited" => file(&world, FLOW, "steps: [back]"),
             "during" => hub.edit_on_release = Some(world.folder().join("main.yml")),
             "release" => hub.close = "disconnect_device",
+            "interrupt" => hub.interrupt = Some(("/finish", libc::SIGINT, false)),
+            "terminate" => hub.interrupt = Some(("/finish", libc::SIGTERM, false)),
             "exists" => {
                 std::fs::create_dir_all(target.parent().unwrap()).unwrap();
                 file(&world, VERIFIED, "existing");
@@ -3483,14 +4659,36 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
             "shared" => hub.devices[0]["capabilities"] = json!(["agents_only"]),
             _ => {}
         }
-        let (ran, trace) = hub.run(&world, &flags, &[]);
+        let record = matches!(scenario, "recorded" | "interrupt" | "terminate");
+        let tokens = [("TETHER_HUB_RUN_TOKEN", REPORT)];
+        let (ran, trace) = hub.run(&world, &flags, if record { &tokens } else { &[] });
         assert_eq!(
             ran.code, result,
             "{scenario} {} {} {trace:?}",
             ran.stdout, ran.stderr
         );
+        if record {
+            // The CLI has already sent a passing result when the signal arrives.
+            // Do not send a second finish or repeat the action to change that record.
+            assert_eq!(ran.json()["exit_code"], result);
+            assert_eq!(ran.json()["flows"][0]["status"], "passed");
+            assert_eq!(ran.json().get("promoted").is_some(), result == 0);
+            assert_eq!(trace.payload("/finish")["status"], "passed");
+            assert_eq!(trace.payload("/finish")["exitCode"], 0);
+            for suffix in [":launch_app", ":disconnect_device", "/finish"] {
+                assert_eq!(
+                    trace
+                        .paths()
+                        .iter()
+                        .filter(|path| path.ends_with(suffix))
+                        .count(),
+                    1,
+                    "{trace:?}"
+                );
+            }
+        }
         match scenario {
-            "passed" => {
+            "passed" | "recorded" => {
                 assert_eq!(ran.json()["promoted"], VERIFIED);
                 assert_eq!(
                     std::fs::read(&target).unwrap(),
@@ -3501,7 +4699,7 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
             "exists" => assert_eq!(std::fs::read_to_string(&target).unwrap(), "existing"),
             _ => assert!(!target.exists()),
         }
-        if !matches!(scenario, "passed" | "missing" | "release" | "during") {
+        if !record && !matches!(scenario, "passed" | "missing" | "release" | "during") {
             assert!(trace.actions().is_empty(), "{scenario}");
         }
     }
@@ -3517,20 +4715,56 @@ fn switch_steps_do_not_retry_a_lost_press_or_turn_the_switch_back_on_a_second_ru
             "intent.yaml",
             &format!("steps: [{step}, {step}, {{visible: {{id: sound, checked: {wanted}}}}}]"),
         );
-        for close in ["", "tap"] {
+        for (close, live) in [("", false), ("tap", false), ("", true), ("tap", true)] {
             let hub = Hub {
                 switch: Some(!wanted),
                 close,
                 ..Hub::default()
             };
-            let (ran, trace) = hub.run(&world, &["intent.yaml", "--device", "Test A"], &[]);
+            let mut args = vec!["intent.yaml", "--device", "Test A"];
+            if live {
+                args.extend(["--share-live", "--junit", "switch.xml"]);
+            }
+            let (ran, trace) = hub.run(&world, &args, &[]);
             assert_eq!(
-                ran.code == 0,
-                close.is_empty(),
+                ran.code,
+                if close.is_empty() { 0 } else { 2 },
                 "{} {}",
                 ran.stdout,
                 ran.stderr
             );
+            if live {
+                let name = if wanted { "turn_on" } else { "turn_off" };
+                let steps = &ran.json()["flows"][0]["steps"];
+                assert_eq!(steps[0]["name"], name);
+                let events: Vec<_> = trace
+                    .0
+                    .iter()
+                    .filter(|(path, _)| path.ends_with(":watch_activity"))
+                    .map(|(_, event)| event)
+                    .collect();
+                assert_eq!(
+                    events[0],
+                    &json!({"flow":1,"step":1,"action":name,"status":"running"})
+                );
+                let xml = std::fs::read_to_string(world.folder().join("switch.xml")).unwrap();
+                if close.is_empty() {
+                    assert_eq!(steps[0]["state_change"], "changed");
+                    assert_eq!(steps[1]["state_change"], "already_satisfied");
+                    assert_eq!(events.len(), 6);
+                    assert_eq!(
+                        events[3],
+                        &json!({"flow":1,"step":2,"action":name,"status":"passed"})
+                    );
+                    assert_eq!(events[5]["action"], "visible");
+                    assert!(!xml.contains("<error"));
+                } else {
+                    assert_eq!(steps[0]["state_change"], "uncertain");
+                    assert_eq!(events.len(), 1);
+                    assert!(xml.contains(&format!("step 1 ({name})")));
+                }
+                assert!(!json!(events).to_string().contains("sound"));
+            }
             let count = |name: &str| {
                 trace
                     .actions()
@@ -3761,6 +4995,291 @@ fn a_device_reset_gives_each_flow_a_new_device_before_the_last_one_goes() {
         );
         assert_eq!(asked["waitSeconds"], 0);
     }
+}
+
+#[test]
+fn runner_filters_refuse_to_reset_an_unversioned_pin_before_the_first_flow() {
+    let world = allow();
+    file(&world, "one.yml", "steps: [back]");
+    let mut hub = disposables(&["A", "B"]);
+    hub.devices[0]["revision"] = Value::Null;
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "one.yml",
+            "--device",
+            "Test A",
+            "--reset",
+            "device",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_ne!(ran.code, 0, "{trace:?}");
+    assert!(trace.actions().is_empty(), "{trace:?}");
+    assert!(
+        !trace
+            .paths()
+            .iter()
+            .any(|path| path.starts_with("/api/v1/bookings/"))
+    );
+}
+
+#[test]
+fn runner_filters_keep_the_requested_pool_across_device_resets() {
+    let world = allow();
+    for name in ["one.yml", "two.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    // The first group in the listing is not the one the caller chose.
+    for (other, available) in [("mobile", false), ("nightly", true)] {
+        let mut hub = disposables(&["A", "B"]);
+        hub.devices[0]["pools"] = json!(["mobile", "nightly"]);
+        hub.devices[1]["pools"] = json!([other]);
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "one.yml",
+                "two.yml",
+                "--device",
+                "Test A",
+                "--pool",
+                "nightly",
+                "--reset",
+                "device",
+                "--admission-timeout",
+                "0",
+                "--no-record",
+            ],
+            &[],
+        );
+        let bookings: Vec<_> = trace
+            .0
+            .iter()
+            .filter(|(path, _)| path.starts_with("/api/v1/bookings/"))
+            .collect();
+        if available {
+            assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+            assert_eq!(bookings.len(), 1, "{trace:?}");
+            assert_eq!(bookings[0].1["match"]["pool"], "nightly");
+            assert!(trace.actions().contains(&"B:go_back"));
+        } else {
+            assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+            assert!(bookings.is_empty(), "{trace:?}");
+            assert!(ran.stderr.contains("No other disposable device"));
+            assert!(!trace.actions().iter().any(|a| a.starts_with("B:")));
+            assert_eq!(
+                trace
+                    .actions()
+                    .into_iter()
+                    .filter(|a| *a == "A:go_back")
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn runner_filters_reject_a_booking_for_a_different_pool_before_attach() {
+    let world = allow();
+    for name in ["one.yml", "two.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    // This hub hands out the first free device (B), ignoring the request for C's group.
+    let mut hub = disposables(&["A", "B", "C"]);
+    for (row, pool) in hub.devices.iter_mut().zip(["nightly", "mobile", "nightly"]) {
+        row["pools"] = json!([pool]);
+    }
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "one.yml",
+            "two.yml",
+            "--device",
+            "Test A",
+            "--pool",
+            "nightly",
+            "--reset",
+            "device",
+            "--admission-timeout",
+            "0",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+    assert_eq!(
+        trace
+            .0
+            .iter()
+            .filter(|(path, _)| path.ends_with("/cancel"))
+            .count(),
+        1
+    );
+    assert!(
+        !trace
+            .actions()
+            .iter()
+            .any(|a| a.starts_with("B:") || a.starts_with("C:"))
+    );
+    assert_eq!(
+        trace
+            .actions()
+            .into_iter()
+            .filter(|a| *a == "A:go_back")
+            .count(),
+        1
+    );
+    assert!(trace.actions().contains(&"A:disconnect_device"));
+}
+
+#[test]
+fn runner_filters_stop_if_a_reserved_replacement_disappears() {
+    let world = allow();
+    for name in ["one.yml", "two.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    let mut hub = disposables(&["A", "B", "C"]);
+    hub.withdraw_reserved = true;
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "one.yml",
+            "two.yml",
+            "--device",
+            "Test A",
+            "--reset",
+            "device",
+            "--admission-timeout",
+            "6",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+    let paths: Vec<_> = trace
+        .paths()
+        .into_iter()
+        .filter(|path| path.starts_with("/api/v1/bookings/"))
+        .collect();
+    assert_eq!(paths.len(), 2, "{trace:?}");
+    assert_eq!(paths[1], format!("{}/cancel", paths[0]));
+    assert!(
+        ran.stderr.contains("No replacement was attached"),
+        "{} {trace:?}",
+        ran.stderr
+    );
+    assert!(
+        !trace
+            .actions()
+            .iter()
+            .any(|a| a.starts_with("B:") || a.starts_with("C:"))
+    );
+    assert!(trace.actions().contains(&"A:disconnect_device"));
+}
+
+#[test]
+fn runner_filters_use_the_listed_form_for_the_first_device_and_its_replacement() {
+    let world = allow();
+    for name in ["one.yml", "two.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    let mut hub = disposables(&["A", "B"]);
+    hub.devices[0]["traits"] = json!({"form":"tablet"});
+    hub.devices[1]["declared"] = json!({"form":"tablet"});
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "one.yml",
+            "two.yml",
+            "--device",
+            "Test A",
+            "--form",
+            "tablet",
+            "--reset",
+            "device",
+            "--admission-timeout",
+            "0",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert!(trace.actions().contains(&"B:go_back"));
+    let (_, asked) = trace
+        .0
+        .iter()
+        .find(|(path, _)| path.starts_with("/api/v1/bookings/"))
+        .unwrap();
+    assert_eq!(asked["match"]["form"], "tablet");
+}
+
+#[test]
+fn a_device_reset_stops_if_the_old_connection_ended_during_setup() {
+    unconfirmed_reset("after-first-flow", "");
+}
+
+#[test]
+fn a_device_reset_stops_if_the_previous_release_is_not_acknowledged() {
+    unconfirmed_reset("disconnect_device", "");
+    unconfirmed_reset("", "disconnect_device");
+}
+
+fn unconfirmed_reset(close: &'static str, refuse: &'static str) {
+    let world = allow();
+    for name in ["one.yml", "two.yml", "three.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    let hub = Hub {
+        close,
+        refuse,
+        ..disposables(&["A", "B", "C"])
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "one.yml",
+            "two.yml",
+            "three.yml",
+            "--device",
+            "Test A",
+            "--reset",
+            "device",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+    let report = ran.json();
+    assert_eq!(report["release_unconfirmed"], true);
+    assert_eq!(report["flows"][0]["status"], "passed");
+    assert_eq!(trace.payload("/flows/0")["status"], "passed");
+    for index in [1, 2] {
+        assert_eq!(report["flows"][index]["problem"]["kind"], "environment");
+        assert_eq!(report["flows"][index]["steps"], json!([]));
+        assert_eq!(
+            trace.payload(&format!("/flows/{index}"))["status"],
+            "failed"
+        );
+    }
+    let finish = trace.payload("/finish");
+    assert_eq!(finish["status"], "aborted");
+    assert_eq!(finish["exitCode"], 2);
+    assert!(finish["errorMessage"].as_str().unwrap().contains("release"));
+
+    // The replacement was prepared, but must be released without running any step.
+    let mut expected = vec![
+        "A:hold",
+        "A:check_flow",
+        "A:go_back",
+        "B:hold",
+        "B:check_flow",
+    ];
+    if close != "after-first-flow" {
+        expected.push("A:disconnect_device");
+    }
+    expected.push("B:disconnect_device");
+    assert_eq!(trace.actions(), expected);
 }
 
 #[test]

@@ -150,6 +150,7 @@ The hub opens HTTPS on port 8443 in this example. `--https` says only where this
 listens. It publishes nothing: other machines find the hub once the name leads to this address
 in their DNS, through a record you add or one the hub [publishes](#publish-the-hubs-address).
 The port always comes from `--public-origin`. HTTP remains on loopback for local diagnostics.
+If both listeners use the same IP address, give them different ports.
 Wildcard binds and public interface addresses are refused in this mode. Restrict the HTTPS port
 to your team with the host firewall. Leave `--https` unset if a reverse proxy already handles
 encryption on that port.
@@ -373,6 +374,8 @@ tether-hub serve --listen 127.0.0.1:48640 --public-origin https://fleet.example.
   --tunnel ~/.config/tether-hub/tunnel.json
 ```
 
+With a state folder, the check also verifies that the tunnel’s private socket path fits.
+Choose a shorter `--state-dir` if that path would exceed 103 bytes.
 The check reads the files, asks `ssh -G` how it would read the options, and makes sure the key
 has no passphrase. It connects to nothing. The hub runs `ssh` with a fixed set of options (no
 agent, no other forwards, strict host key checking against your file only), in a private folder

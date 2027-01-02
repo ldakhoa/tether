@@ -343,6 +343,15 @@ pub(super) fn save_finished(path: &Path, yaml: &str, before: Option<String>) -> 
     .map_err(|error| format!("Cannot write {}: {error}", path.display()))
 }
 
+/// Remove the published candidate only while it still holds the replayed bytes.
+pub(super) fn discard_candidate(path: &Path, expected: &[u8]) -> io::Result<()> {
+    let parent = directory(path.parent().unwrap(), false)?;
+    if contents(&parent, path, MAX_REPORT)? == expected {
+        unlinkat(&parent, path.file_name().unwrap(), AtFlags::empty())?;
+    }
+    Ok(())
+}
+
 /// Replaces the `finish` object of a saved report, and of `report`, its contents.
 pub(super) fn set_finish(path: &Path, report: &mut Value, finish: Value) -> Result<(), String> {
     const INVALID: &str = "Invalid import report.";
@@ -417,6 +426,7 @@ pub(super) fn publish(
         let mut before = on_disk.clone();
         let mut previous_repair = None;
         let mut previous_finish = None;
+        let mut replaced_output = None;
         if let Some(data) = &report {
             let mut previous: Value = serde_json::from_slice(data).map_err(|_| refuse())?;
             if serde_json::to_vec_pretty(&previous).map_err(|_| refuse())? != *data {
@@ -439,7 +449,18 @@ pub(super) fn publish(
             {
                 return Err(refuse());
             }
+            let same_source = previous["source"]["revisions"] == item.report["source"]["revisions"];
             if finished && resume {
+                // The converter kept an earlier flow until replay replaced it.
+                // Compare the scan with that original decision. The finish
+                // record checks the actual replacement and its target.
+                if mode == Writing::Finish
+                    && same_source
+                    && item.yaml.is_none()
+                    && previous["output"]["retained"] == true
+                {
+                    replaced_output = Some(previous["output"].take());
+                }
                 flow = None;
                 before = None;
             }
@@ -448,7 +469,7 @@ pub(super) fn publish(
                 .as_object_mut()
                 .and_then(|o| o.remove("finish"))
                 .map(|finish| {
-                    if previous["source"]["revisions"] == item.report["source"]["revisions"] {
+                    if same_source {
                         finish
                     } else {
                         super::finish::started_over(&finish)
@@ -463,7 +484,8 @@ pub(super) fn publish(
             .as_ref()
             .map(|yaml| checksum(yaml.as_bytes()))
             .or_else(|| before.clone());
-        item.report["output"] = json!({"path":paths.flow,"sha256":hash,"retained":item.retained});
+        item.report["output"] = replaced_output
+            .unwrap_or_else(|| json!({"path":paths.flow,"sha256":hash,"retained":item.retained}));
         if resume && let Some(review) = previous_repair {
             item.report["repair"] = review;
         }
@@ -478,11 +500,30 @@ pub(super) fn publish(
         if resume && let Some(saved) = &report {
             let same = *saved == data
                 && (item.yaml.is_none() || flow.is_some())
-                && !item.retained
+                && (mode == Writing::Finish || !item.retained)
                 && (agent.is_none() || item.yaml.is_some() || !item.report["repair"].is_null());
             if same {
                 item.action = Action::Unchanged;
                 continue;
+            }
+            // With an unchanged source a new scan can change the meaning of a
+            // saved replay. Do not replace its report before checking that replay.
+            if mode == Writing::Finish
+                && item.report["finish"]["units"]
+                    .as_array()
+                    .is_some_and(|units| {
+                        units.iter().any(|unit| {
+                            matches!(
+                                unit["state"].as_str(),
+                                Some("finished" | "captured" | "dropped")
+                            )
+                        })
+                    })
+            {
+                return Err(format!(
+                    "The import report changed for {}. Review the earlier output and import in a new folder with --out.",
+                    paths.source.display()
+                ));
             }
             if mode == Writing::Resume {
                 return Err(format!(

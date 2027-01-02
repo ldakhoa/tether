@@ -11,6 +11,7 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 use tether_hub_link::agent::SAVE_BASELINE;
+use tether_hub_link::baseline::valid_digest;
 use tether_hub_link::choice::Match;
 use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
 use tether_hub_link::refusal::Code;
@@ -74,7 +75,7 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "require",
         "key=value,...",
-        "Hold only a device whose host meets these requirements.",
+        "Require these traits at booking. Not available for a direct claim of a lab phone.",
     ),
     Opt::value(
         "service-tier",
@@ -299,6 +300,8 @@ pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on
                            handed over, with its secret as the token
   device connect NAME --physical
                            Hold a real lab phone your token's pool names
+                           --tag and --require need a hub that books matching phones
+                           and cannot be used with a phone named by --session or --device
   device connect NAME --allow-installs --install-url URL [--sha256 DIGEST]
                            Download an .apk here, then hold an emulator and install it, with
                            approval on the Mac (the Mac must allow files of held devices)
@@ -562,11 +565,11 @@ pub(super) fn resolve(store: &Store, given: Option<&str>) -> Result<String, Prob
         ([one], _) | ([], [one]) => Ok(one.clone()),
         ([], []) => Err(Problem::new(
             Code::NoSession,
-            "No device session. Run tether-fleet device connect NAME first.",
+            "No device session. Confirm the intended device and its requirements before connecting.",
         )),
         ([], _) => Err(Problem::new(
             Code::NoSession,
-            "No device session is held. Run tether-fleet device connect NAME first.",
+            "No device session is held. Check the ended sessions with tether-fleet device list.",
         )),
         (several, _) => Err(usage(format!(
             "Several device sessions are held ({}). Pass --name NAME or set {NAME_VARIABLE}.",
@@ -576,7 +579,12 @@ pub(super) fn resolve(store: &Store, given: Option<&str>) -> Result<String, Prob
 }
 
 fn no_session(name: &str) -> Problem {
-    Problem::new(Code::NoSession, format!("No device session named {name}."))
+    Problem::new(
+        Code::NoSession,
+        format!(
+            "No device session named {name}. Check local names with tether-fleet device list. Reusing a name can select a different device."
+        ),
+    )
 }
 
 fn ended(record: &Record) -> Problem {
@@ -584,7 +592,7 @@ fn ended(record: &Record) -> Problem {
     Problem::new(
         Code::HoldEnded,
         format!(
-            "{name} has ended: {} Run tether-fleet device connect {name} to hold a device again.",
+            "{name} has ended: {} Check tether-fleet device status {name} and verify the same device and requirements before reconnecting.",
             clean(record.reason.as_deref().unwrap_or("no reason recorded."))
         ),
     )
@@ -1018,11 +1026,16 @@ pub(super) fn call(
 }
 
 pub(super) fn lost(name: &str, tool: &str, arguments: &Map<String, Value>) -> Answer {
+    if tool == SAVE_BASELINE {
+        // The local name may already refer to a different booking.
+        return super::holder::interrupted_save(None);
+    }
     let problem = Problem::new(
         Code::OutcomeUnknown,
         format!(
-            "The holder of {name} stopped during {}; the outcome is unknown. Check the device before repeating it.",
-            super::holder::label(tool, arguments)
+            "The holder of {name} stopped during {}; the outcome is unknown. {}",
+            super::holder::label(tool, arguments),
+            super::holder::CHECK_OUTCOME
         ),
     );
     Answer::failed("unknown", &problem)
@@ -1050,12 +1063,7 @@ pub(super) fn open(
         return Err(usage(name_rule()));
     }
     let Some(record) = store.current(name) else {
-        return Err(Problem::new(
-            Code::NoSession,
-            format!(
-                "No device session named {name}. Run tether-fleet device connect {name} first."
-            ),
-        ));
+        return Err(no_session(name));
     };
     if record.state == "ended" {
         return Err(ended(&record));
@@ -1401,7 +1409,7 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
         }
         if !json {
             eprintln!(
-                "Saving {name} as {id}. The hold ends now; Control-C stops the waiting, not the save."
+                "Requesting a save of {name} as {id}. An accepted save ends the hold. Control-C stops waiting for the result."
             );
         }
     }
@@ -1413,10 +1421,16 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
         wait_until_free(store, &name, Duration::from_secs(30));
     }
     if answer.code == exit::OK {
-        if let Some(id) = &version
-            && !parsed.has("json")
-        {
-            answer.text = Some(saved_text(id, answer.text.as_deref()));
+        if let Some(id) = &version {
+            let Some(digest) = saved_digest(id, &answer) else {
+                return Ok(report(
+                    &super::holder::interrupted_save(None),
+                    parsed.has("json"),
+                ));
+            };
+            if !parsed.has("json") {
+                answer.text = Some(format!("Saved {id} ({digest})."));
+            }
         }
         if let Some((file, force)) = &save {
             let Some(image) = answer.image.take() else {
@@ -1474,13 +1488,20 @@ fn agreed(yes: bool, json: bool) -> Result<bool, Problem> {
     Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
-/// What a person reads instead of the JSON of a finished save.
-fn saved_text(id: &str, text: Option<&str>) -> String {
-    let saved = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
-    match saved.as_ref().and_then(|saved| saved["digest"].as_str()) {
-        Some(digest) => format!("Saved {id} ({digest})."),
-        None => format!("Saved {id}."),
+/// An older holder can report success without a digest. Check its answer
+/// before reporting a saved version to either a person or a script.
+fn saved_digest(id: &str, answer: &Answer) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        baseline: String,
+        digest: String,
     }
+
+    if answer.outcome != "done" || answer.problem.is_some() || answer.image.is_some() {
+        return None;
+    }
+    let saved: Saved = serde_json::from_str(answer.text.as_deref()?).ok()?;
+    (saved.baseline == id && valid_digest(&saved.digest)).then_some(saved.digest)
 }
 
 /// The `device_files` call of `device files ...`. Local paths are made absolute here, because the
@@ -1874,6 +1895,20 @@ fn connect(
     if !valid_name(&name) {
         return Err(usage(name_rule()));
     }
+    if parsed.value("booking").is_some() {
+        // The holder uses an empty session for a booking by ID alone. A missing
+        // shell variable must never change an explicitly pinned request into one.
+        let valid = crate::fleet_mcp::devices::valid_session;
+        match (parsed.value("session"), parsed.value("revision")) {
+            (None, None) => {}
+            (Some(session), Some(revision)) if valid(session) && valid(revision) => {}
+            _ => {
+                return Err(usage(
+                    "With --booking, pass --session and --revision together using the values from the booking.",
+                ));
+            }
+        }
+    }
     store.socket(&name).map_err(usage)?;
     // A machine that connects a name per job keeps only a day of ended sessions.
     store.prune(PRUNE_AFTER);
@@ -1893,6 +1928,7 @@ fn connect(
             if !permissions.installs {
                 return Err(usage("--install-url needs --allow-installs"));
             }
+            choosing::apk_filters(parsed.value("platform"), parsed.value("kind")).map_err(usage)?;
             crate::download::check(address, install_sha256)
                 .map_err(|problem| usage(problem.to_string()))?;
         }
@@ -1976,12 +2012,9 @@ fn connect(
         return Err(choosing::too_old("--booking-meta"));
     }
     let mut criteria = None;
+    let mut pinned_filters = Map::new();
+    let mut pinned_require = None;
     let (target, booking_id, existing) = if let Some(booking) = parsed.value("booking") {
-        if parsed.value("session").is_some() != parsed.value("revision").is_some() {
-            return Err(usage(
-                "With --booking, pass --session and --revision together or leave both out",
-            ));
-        }
         for option in choosing::NAMES.iter().copied().chain([
             "device",
             "service-tier",
@@ -2020,6 +2053,15 @@ fn connect(
                             .cloned()
                     })
                     .unwrap_or_else(|| json!({"sessionId":session}));
+                if install_url.is_some()
+                    && (target.get("platform").is_some() || target.get("kind").is_some())
+                    && !choosing::apk_target(&target)
+                {
+                    return Err(Problem::new(
+                        Code::WrongTarget,
+                        "The named device is not an Android emulator. Nothing was downloaded.",
+                    ));
+                }
                 target["revision"] = json!(revision);
                 target
             }
@@ -2041,11 +2083,32 @@ fn connect(
                 if physical {
                     refuse_unbooked(parsed)?;
                 }
-                (
-                    select(&client, parsed, asked_wait)?,
-                    (!physical).then(crate::library::booking_id),
-                    false,
-                )
+                let fields = ["pool", "capabilities", "model"]
+                    .into_iter()
+                    .filter_map(|name| Some((name.to_owned(), json!(parsed.value(name)?))))
+                    .collect();
+                let filter =
+                    tether_hub_link::device_filter::DeviceFilter::parse(&fields).map_err(usage)?;
+                pinned_filters = if physical {
+                    filter.pinned_fields()
+                } else {
+                    filter.named_booking_fields()
+                };
+                if physical && pinned_filters.contains_key("model") {
+                    return Err(usage(
+                        "A direct --physical claim cannot recheck a measured --model key. This check requires a booking.",
+                    ));
+                }
+                if physical && !pinned_filters.is_empty() {
+                    return Err(usage(
+                        "A direct --physical claim cannot recheck the requested --capabilities. This check requires a booking.",
+                    ));
+                }
+                // Tags and pool declarations can change without a new revision. Use the same
+                // checked combination of --tag and --require as a booking by match.
+                pinned_require = choosing::criteria(parsed, physical).map_err(usage)?.require;
+                let target = select(&client, parsed, asked_wait)?;
+                (target, (!physical).then(crate::library::booking_id), false)
             }
         }
     };
@@ -2065,6 +2128,8 @@ fn connect(
         revision: target["revision"].as_str().unwrap_or_default().to_owned(),
         booking_id: booking_id.clone(),
         criteria,
+        pinned_filters,
+        pinned_require,
         service_tier: tier.as_ref().map(choosing::asked_tier),
         label: label.map(str::to_owned),
         keeps_nothing: unkept,
@@ -2179,12 +2244,12 @@ fn book(
     if let Some(named) = named {
         if let Some(new) = new {
             return Err(usage(format!(
-                "--{new} is for a device the hub chooses; leave out --{named}"
+                "--{new} cannot be combined with --{named}. It applies only when the hub chooses a device."
             )));
         }
         if physical && extra {
             return Err(usage(format!(
-                "--label with --physical is for a phone the hub chooses; leave out --{named}"
+                "--label with --physical requires a booking. A phone named by --{named} is held without one."
             )));
         }
         if !extra {
@@ -2193,6 +2258,9 @@ fn book(
     }
     let mut wanted = choosing::criteria(parsed, physical).map_err(usage)?;
     if named.is_none() {
+        if parsed.value("install-url").is_some() {
+            choosing::apk_match(&mut wanted).map_err(usage)?;
+        }
         wanted = choosing::with_default_baseline(wanted).map_err(usage)?;
     }
     let new = new
@@ -2229,6 +2297,16 @@ fn book(
 /// What only a booking has. A lab phone the caller named, or one of a hub that books virtual
 /// devices only, is claimed without one.
 fn refuse_unbooked(parsed: &Parsed) -> Result<(), Problem> {
+    if parsed.value("pool").is_some() {
+        return Err(usage(
+            "A direct --physical claim cannot recheck --pool. A phone named by --session or --device is held directly. This check requires a booking.",
+        ));
+    }
+    if parsed.value("require").is_some() || parsed.value("tag").is_some() {
+        return Err(usage(
+            "A direct --physical claim cannot recheck --tag or --require. If any matching phone is acceptable, use a hub that books lab phones and leave out --session and --device.",
+        ));
+    }
     for option in ["run", "keep", "max-lease-seconds"] {
         if parsed.value(option).is_some() || parsed.has(option) {
             return Err(usage(format!(
@@ -2350,12 +2428,18 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
         ("min-os", "minOs"),
         ("max-os", "maxOs"),
         ("capabilities", "capabilities"),
-        ("tag", "tag"),
         ("pool", "pool"),
     ] {
         if let Some(value) = parsed.value(option) {
             filters.insert(key.into(), json!(value));
         }
+    }
+    // Match the spacing accepted when --tag becomes the booking's requirements.
+    if let Some(tags) = parsed.value("tag") {
+        filters.insert(
+            "tag".into(),
+            json!(tether_hub_link::mac::entries(tags).join(",")),
+        );
     }
     let session = parsed.value("session");
     if parsed.value("revision").is_some() && session.is_none() {
@@ -2370,13 +2454,15 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
         }
         problem
     };
+    let apk = parsed.value("install-url").is_some();
+    if apk {
+        filters.insert("platform".into(), json!("android"));
+        filters.insert("kind".into(), json!("emulator"));
+    }
     let page = crate::library::list(client, "devices", &filters).map_err(reach)?;
     let listed = page["items"].as_array().map_or(&[][..], Vec::as_slice);
     if physical && !listed.iter().all(lab_phone) {
-        return Err(Problem::new(
-            Code::HubTooOld,
-            "This hub does not lend lab phones. Update the hub, or connect without --physical.",
-        ));
+        return Err(crate::library::no_lab_phones());
     }
     let fit = match parsed.value("require") {
         None => None,
@@ -2403,6 +2489,7 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
                 && parsed
                     .value("device")
                     .is_none_or(|name| row["name"] == name || row["displayName"] == name)
+                && (!apk || choosing::apk_target(row))
                 && (pinned || row["hidden"] != true)
                 && row["revision"].as_str().is_some_and(|rev| !rev.is_empty())
                 // A phone that is being cleaned is worth waiting for.
@@ -2420,13 +2507,20 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
     {
         return Err(Problem::new(
             Code::StaleRevision,
-            "The device's discovery revision changed. List devices again and pass the new --revision.",
+            "The device's discovery revision changed. List devices and confirm the same device before using its new --revision.",
         ));
     }
     if parsed.value("device").is_some() && candidates.len() > 1 {
         return Err(usage(
             "Several fleet devices have that name. Use --session.",
         ));
+    }
+    // Discovery accepts a model label that spells a key. As at grant, a
+    // booking for a key needs the measurement, even when the session is pinned.
+    if filters.contains_key("model") {
+        let asked =
+            tether_hub_link::device_filter::DeviceFilter::for_booking(&filters).map_err(usage)?;
+        candidates.retain(|row| asked.matches(row));
     }
     let busy = |row: &Value| row["busy"] == true || row["hostOverLimit"] == true;
     candidates.sort_by_key(|row| {
@@ -2443,7 +2537,9 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
     let Some(best) = candidates.into_iter().next() else {
         return Err(Problem::new(
             Code::NoSuchDevice,
-            if physical {
+            if apk {
+                "No matching Android emulator for --install-url. Check the requested device."
+            } else if physical {
                 "No matching lab phone. See why with tether-fleet devices explain --physical."
             } else {
                 "No matching fleet device. Check the platform, state and selection with tether-fleet devices."
@@ -2525,6 +2621,79 @@ pub(super) fn start_holder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_result_needs_a_matching_version_and_digest_in_both_output_modes() {
+        use super::super::wire::{MAX_ANSWER, MAX_CALL, read_frame, write_frame};
+        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+        // A holder started before a rebuild can still answer the same command version.
+        let run = |answer: Answer, json: bool| {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let store = Store::at(root.path().join("devices")).unwrap();
+            let lock = store.lock("prep").unwrap();
+            store
+                .write(&Record {
+                    name: "prep".into(),
+                    state: "held".into(),
+                    ..Record::default()
+                })
+                .unwrap();
+            let path = store.socket("prep").unwrap();
+            let socket = UnixListener::bind(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let holder = std::thread::spawn(move || {
+                let (mut stream, _) = socket.accept().unwrap();
+                drop(socket);
+                let request: Call = read_frame(&mut stream, MAX_CALL).unwrap();
+                assert_eq!(request.tool, SAVE_BASELINE);
+                assert_eq!(request.arguments["name"], "shop@1");
+                write_frame(&mut stream, &answer, MAX_ANSWER).unwrap();
+                drop(lock);
+            });
+            let mut args = vec!["--yes", "--name", "prep"];
+            if json {
+                args.push("--json");
+            }
+            let code = action(&parse(&args), "save-baseline", &["shop@1"], &store).unwrap();
+            holder.join().unwrap();
+            code
+        };
+        let saved = |name: &str, digest: Value| {
+            Answer::done(json!({"baseline": name, "digest": digest}).to_string())
+        };
+        for json in [false, true] {
+            let valid = json!("ab".repeat(32));
+            assert_eq!(run(saved("shop@1", valid.clone()), json), exit::OK);
+            let mut uncertain = saved("shop@1", valid.clone());
+            uncertain.outcome = "unknown".into();
+            for answer in [
+                saved("shop@1", Value::Null),
+                saved("shop@1", json!("g".repeat(64))),
+                saved("shop@2", valid),
+                Answer::done("no result"),
+                uncertain,
+            ] {
+                assert_eq!(run(answer, json), exit::HOLD_ENDED);
+            }
+        }
+    }
+
+    #[test]
+    fn losing_the_holder_during_a_save_does_not_suggest_repeating_it() {
+        let answer = lost("prep", SAVE_BASELINE, &Map::new());
+        assert_eq!(answer.outcome, "unknown");
+        assert_eq!(answer.code, 8);
+        let problem = answer.problem.unwrap();
+        assert_eq!(problem["code"], "outcome_unknown");
+        assert_eq!(problem["retryable"], false);
+        let said = answer.text.unwrap();
+        assert!(said.contains("tether-fleet bookings status ID"));
+        assert!(said.contains("Do not repeat the save"));
+        assert_eq!(problem["message"], said);
+        let other = lost("prep", "read_tree", &Map::new());
+        assert!(!other.text.unwrap().contains("bookings status"));
+    }
 
     fn parse(words: &[&str]) -> Parsed {
         let args = words

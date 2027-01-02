@@ -343,7 +343,11 @@ The first file runs on the device the run chose. Before each next file the run b
 disposable device of the same pool: the same model, system, and
 [baseline](fleet-disposable-workers.md) or image, on the same group of Macs. It starts that device if needed,
 installs the build with the usual approval on the Mac, and only then lets the last one go, which
-its Mac deletes. Without the option, or with `--reset app`, the device stays.
+its Mac deletes. If a Mac belongs to several groups, `--pool` picks the group for every file.
+Replacements must also match the original filters, including `--tag`, `--form` and `--image-tag`.
+The runner checks the reservation against the device list before connecting. If the device disappeared, changed
+or no longer matches, the runner cancels the reservation and stops that worker.
+Without the option, or with `--reset app`, the device stays.
 
 - Only devices with the capability `single_use` can be reset this way. The run leaves other
   devices out, and says so when no disposable one matches.
@@ -352,6 +356,9 @@ its Mac deletes. Without the option, or with `--reset app`, the device stays.
 - When no other device is free, the run looks for one until `--admission-timeout` has passed. Then
   that file and the ones that waited for this worker fail with an environment error, and no step
   runs on the used device.
+- If the previous hold ends during setup or its Mac does not confirm release, the worker
+  asks to release the replacement without running a step on it. The completed flow keeps its
+  result. The run reports `release_unconfirmed`. Check the Mac before using it again.
 - `--retries` cannot be combined with it, since a retry runs on the device the flow failed on.
 - What is part of a baseline, such as its apps and accounts, is on every new device.
 - With `--retention none`, each new device is
@@ -724,8 +731,9 @@ stop the batch before writing. The [overwrite rules](#preview-and-resume-an-impo
 apply to each report.
 
 Use `import XCTest`, plain `XCTestCase` classes and one declaration or statement per line.
-Declare `let app` in the class or the test. An explicit
-`XCUIApplication(bundleIdentifier: "com.example.Notes")` requires that exact bundle on replay.
+Declare `let app` in the class or the test. You can also specify the type, for example
+`let app: XCUIApplication = .init(bundleIdentifier: "com.example.Notes")`.
+An explicit bundle identifier requires that exact bundle on replay.
 Launch once per test, either in the method or in a shared `setUp()` or `setUpWithError()`
 using the class property. Setup may set `continueAfterFailure = false` before launch.
 After launch, use literal identifiers for taps, double taps and presses lasting 1 to 60,000
@@ -888,7 +896,22 @@ Compare each covered step with the original before adopting the flow. An existen
 differ from visibility, and a literal ID can refer to a different control in another build.
 An unresolved ID, script or unsupported negative assertion needs human review. Review
 branches, loops and multiple checks on one line separately, then split the source as needed.
-An older checkpoint that lacks a required checking step needs a fresh import in another folder.
+A Swift method needs a check of its own. Shared setup alone cannot establish a pass.
+Review skipped or conditional methods, early exits, expected failures, extended Swift
+strings, interpolation and ambiguous comments manually. Check the app in each setup and test. A later
+`.init(bundleIdentifier:)` can replace the original selection.
+
+Resume a saved replay or candidate with the same hub address, app, platform, build and
+source checks. The report stores a digest of the normalized hub address, build ID, file
+size and, when available, upload time and version numbers from the binary. Editing review
+labels leaves these values unchanged. The digest identifies the upload by its metadata.
+It cannot detect a replacement file with identical metadata. If the hub address changes
+or an earlier report lacks this evidence, keep the old output for review and start a
+fresh import with a different `--out`.
+
+If you converted a file and later added a step that needs help, the earlier flow stays
+in place until the new one passes replay. Repeat `--finish-with` to resume a saved
+candidate. Running the old flow cannot verify the new steps.
 
 | State | Meaning | What the same command does next |
 | --- | --- | --- |
@@ -901,10 +924,16 @@ An older checkpoint that lacks a required checking step needs a fresh import in 
 | `model_error` | The agent ended, did not answer or answered in another form. | Starts the test again. |
 | `deferred` | Not worked on in this run, for example because of `--limit`. | Takes it up. |
 
-`--limit` counts the tests given to the agent. A changed source starts over. A flow you edited
-is never replaced: move it, then run the command again. The command takes the device options of
-[`flow run`](#run-on-a-fleet), except `--session`, `--platform` and
-`--no-install`, because every test needs a second device with the build.
+`--limit` counts the tests given to the agent. A changed source starts over. An edit to the
+candidate during replay stops publication and keeps your edit. Keep your edited files
+elsewhere and restore the originals before resuming, or choose another `--out`.
+
+To select a device with `--finish-with`, use `--device` or `--parallel 1` as above.
+The available [Fleet filters](#run-on-a-fleet) are `--kind`, `--model`, `--min-os`,
+`--max-os`, `--capabilities` and `--tag`. Each test needs a second device with the build.
+If you need another restriction, such as `--pool` or `--baseline`, stop and review
+the import manually.
+
 When the agent wants to type a private value you did not pass, the test becomes `captured` or
 `stopped` and `next` names the `--secret` to add. A Maestro flow that clears the app's data
 needs `--allow-clear-state`. A test ends after 120 answers. A source over 128 KiB has to be
@@ -914,7 +943,12 @@ The exit status is 0 when every test is finished, 1 when at least one is not, 2 
 options and 130 after Ctrl-C, which releases the device and stops the agent. A cause with [a
 status of its own](fleet-cli.md#exit-statuses), such as no free device, ends with that. `--json`
 prints one object with `units`, each with its `source`, `state`, `flow`, `steps`, `covered` and
-`dropped` lines, `turns`, `minutes` and the `next` command.
+`dropped` lines, `turns`, `minutes` and a suggested `next` command when available.
+
+Review each suggestion before using it. A finished test suggests `flow run`. An import
+keeps your explicit `--minutes` and `--limit` values and omits `--yes`. A dropped test's
+suggestion includes `--accept-dropped`. This accepts **all pending dropped tests** in the
+same inputs, even with `--limit 1`. Read every dropped assertion before deciding.
 
 Each unit's `assertionLines` counts distinct source lines. The four counts below add up to
 `source`. The offline report counts assertion occurrences, which can include the same line on
@@ -1070,9 +1104,22 @@ left them, so a flow can pass only because of them. On a disposable simulator or
 {"sessionId": "<sessionId>", "name": "sign-in", "reset": "device", "waitSeconds": 60}
 ```
 
+Use `connect_device` with `match` or with a session ID and its revision. A connection
+made with an existing `bookingId` lacks the original selection, so device reset is
+unavailable even if you pin that session. Each replacement must meet the original
+pool, filter, service and retention requirements. When you select a baseline
+by name, the booking receipt supplies the version for both replays. On an
+older hub that omits the version, the first replacement confirms it for the
+next replay. To require the version from the start on an older hub, use
+`name@version`. A change to the required model key or baseline stops the
+handoff and leaves the current device held.
+
 Before each of the two replays the server books another device of the same pool, starts it if
 needed and installs the build, which needs one more approval on the Mac. Only then does it let the
 held device go, which its Mac deletes. Then the app's data is cleared with approval as usual.
+A refused replacement keeps the existing port forwards on the original hold.
+The first handover closes them, even if the next replay returns to the same
+device. Open new forwards on the replacement as needed.
 
 - `waitSeconds` (0 to 120, 0 when left out) is how long to look for a free device before each
   replay. Without a free one the answer says so, and you keep the device you hold.
@@ -1380,6 +1427,8 @@ about ten seconds for the mirror to show that side. Neither pass turns the devic
   size, the page looks for a unique enabled control ID. The original position is used for this
   pass. Review each proposed ID and position, select the ones you want and choose **Apply and Edit**.
   A matched off-center touch keeps its place inside the element when you edit the ID.
+  If an unnamed control overlaps the touch or its rounded replay point, Match skips
+  the proposal. Move the other control out of the way before recording again.
   Unmatched touches keep their position and screen-size check. No ID is substituted silently.
   With **Suggest expected changes** enabled, Match can also suggest replacing a vertical swipe
   with a scroll to the next tap's ID. It looks for rows moving together in the same list and a
@@ -1523,7 +1572,9 @@ steps:
   step sent no input. An older host, a missing state, an ambiguous selector or
   a covered or disabled control can block a press. A `failed` step saw the wrong
   final state. An `uncertain` result means the press may have reached the device.
-  Check the screen before continuing. Never replace a refused step with a blind tap.
+  A late, interrupted or refused read after a press leaves the result uncertain.
+  The runner skips retries in this case. Check the screen before continuing.
+  Never replace a refused step with a blind tap.
 - `--within` sets the default selector wait in seconds (10 by default, 0.001–600). A selector's
   `within` overrides it. `--timeout` remains the connection deadline for each tool call. The runner
   polls conditions, never retries a delivered action, and has no fixed-delay step.
@@ -1570,7 +1621,16 @@ duration and any `expect` checks.
 ```
 
 Paths count from zero. Check `selector_path` before applying **one** alternative.
-A selector expressed as a variable becomes a literal. Its definition stays unchanged.
+The pointer uses the spelling in the file, including `tapOn`, `doubleTapOn`,
+`longPressOn` and `on`. The report still names the action as `tap`, `double_tap`
+or `long_press`. A selector expressed as a variable becomes a literal. Its
+definition stays unchanged.
+
+The replacement keeps a selector’s `within` or `timeout` and any `at` inside it.
+For example, a tap near the left edge of a row stays near the left edge of the
+new target. An `at` beside `target` or `on` stays outside the replacement.
+Press duration and all expectations, including checked state, stay unchanged.
+If the proposal would change the position or wait, review the original manually.
 
 New patches include `sourceSha256`, a SHA-256 digest of the exact UTF-8 file
 before variable expansion. Use Fleet or either Tether CLI to check it. Generic
@@ -1583,7 +1643,8 @@ local flow**. Select the original YAML revision. Fleet reads the file in this ta
 uploading it. The comparison shows the selector, its replacement and the source line.
 It checks the action sequence through the failed step, the target path and the wait time.
 When a patch includes a digest, even a changed line ending or byte order mark
-blocks the copy. If the browser cannot verify the file, use the CLI. Older
+blocks the copy. Changing the file or patch during verification also cancels
+the comparison. If the browser cannot verify the file, use the CLI. Older
 reports can lack a digest. When warned, check the original revision manually.
 
 **Download YAML copy** saves the full flow as `review.yaml`. The original stays unchanged.
@@ -1592,7 +1653,10 @@ Keep the copy private and outside any folder CI runs as a suite. Select **Clear*
 `tether-fleet flow check review.yaml` and any public variable overrides before replaying.
 The browser checks the edit only. The CLI validates the full flow.
 
-The browser accepts a single UTF-8 YAML document up to 1 MiB. If an action is supplied
+The browser accepts a single UTF-8 YAML document up to 1 MiB. Use integers for the
+format version, selector indexes and durations in milliseconds. For example, use
+`duration_ms: 875`. A decimal such as `875.0` can fail validation in the runner.
+If an action is supplied
 through a variable, the file uses anchors, or the comparison cannot isolate the selector,
 review the original manually or try the CLI.
 
@@ -1617,7 +1681,9 @@ aliases, custom tags or a selector the checker cannot isolate. Keep the copy
 outside any folder your CI runs as a suite.
 
 The CLI refuses a malformed or mismatched digest. If the patch has no digest,
-it warns you to verify the revision manually. The file digest covers neither
+it warns you to verify the revision manually for older patches. Patches using
+an action or target alias, `timeout`, or an `at` inside the replacement require
+a digest. The file digest covers neither
 command-line variable overrides nor the current device screen. Review the diff
 and confirm the intended control before replay.
 
@@ -1676,6 +1742,11 @@ nothing else is left. A check written in one line (`expect: {appear: [...]}`) ge
 range. `--json` carries the same details (`expectations[].line`, `remove_lines`), and a recorded run
 stores them with the failed step. Runs with secret steps omit them, as they omit the rest.
 
+For a public flow, the CLI and JUnit name each failed check by its group
+and position. If the entire condition already held before the touch, the
+failure lists all its entries. If the change timed out after the touch, the
+failure lists only the entries still unmet.
+
 In **Runs**, open the failed step. **Review edit** identifies the entry in
 `appear` or `gone` and explains whether the condition was already true before
 the touch or still unmet afterward. If no touch was sent, check the starting
@@ -1685,8 +1756,10 @@ IDs and field values, unless `--share-selectors` adds what each check asks for. 
 
 Choose **Compare with local flow** and select the original YAML. The browser checks
 the sequence of actions through the failed touch, the check position and whether
-its text contains a number that can be ignored. These checks cannot prove the file
-is the exact revision. Confirm the displayed target and the proposed change.
+its text contains a number that can be ignored. When the run includes an ID,
+text or role for the failed check, each shared field must match that entry in
+the file. These checks cannot prove the file is the exact revision. Confirm the
+displayed target and the proposed change.
 For numeric checks, switch between **Ignore numbers** and **Remove check** to
 compare both edits against the same file. Each edit stands alone.
 
@@ -1751,6 +1824,11 @@ steps:
   - open_url: "https://example.com"
   - terminate: com.example.Notes
 ```
+
+Write `duration_ms` as an unquoted integer from 1 to 60000 for a long press,
+swipe or pinch. For example, write `875`. Quoted values and decimals such as
+`875.0` are invalid in a flow file. Browser replay limits each gesture to
+30000 ms. A pinch needs a numeric `scale` from 0.1 to 10, excluding 1.
 
 A bare `scroll` reveals the next half screen below. For a single shorter drag, try
 `scroll: {direction: down, distance: 0.3, stop_before_lift: true}`. The pause before lifting
@@ -2282,10 +2360,17 @@ the iOS keychain, reset permissions or erase other apps. `resetNote` describes t
    If the reply is lost, check the hold and app state before deciding what to do next.
    Never repeat the reset automatically.
 3. Exercise the feature. Successful taps, holds, swipes, typing, keys and buttons are recorded.
-   A tap or hold with `at` needs a unique visible element. The recorder keeps the fractions in
-   the flow. For a centered tap on a switch or checkbox, a verified delivery and two matching
+   An omitted swipe duration records the 300 ms default. The recorder keeps the actual
+   duration of a swipe that supplies one.
+   A tap or hold with `at` needs a unique visible element. The recorder keeps the fractions
+   in the flow. A position on the clipped right or bottom edge is outside the visible part.
+   If rounding a point to an offset would change the control, cross a clipped edge or
+   turn an off-center tap into a center tap, review the original point and its screen-size
+   check. For a centered tap on a fully visible switch or checkbox, a verified delivery and two matching
    observations of a changed state on the same control can produce `turn_on` or `turn_off`.
    A separate `visible` check still runs even if the control was already in that state.
+   If verification warns that a switch may have been pressed, check the control before
+   retrying. A lost reply or an unreadable confirmation stops the replay without YAML.
    For replacement use `type_text` with `clear: true`. Use `press_key` with `key: ime_action`
    only when it is safe to submit. Verification and YAML keep these actions distinct.
    Reads and installs are not steps. A `run_flow` block keeps its written selectors. A failed
@@ -2418,7 +2503,9 @@ or closing the preview clears the comparison.
 keeping the rest of the action. Expand **Review patch**
 to [compare a local flow](#compare-a-selector-in-runs) or expand **JSON patch and CLI command**
 to [check a copy offline](#check-a-selector-patch-offline). Older reports
-without a target path only offer **Copy Selector**. Tether never sends suggestions if
+without a target path only offer **Copy Selector**. You also get only the copy option
+if a saved suggestion repeats a field or differs from the selector in its patch.
+Check the original step before using a copied selector. Tether never sends suggestions if
 any supplied file contains a secret step, even one excluded by tags.
 
 Screenshots also stay local by default. **Only on test screens safe for everyone with read
@@ -2474,6 +2561,11 @@ With `--record-hub`, frames come from `watch_frame` over the runner's existing d
 and during selector polling. An unchanged image or a blocking device call can leave the screen
 still for a while. This is not continuous video. A watch failure stops sharing for that device
 without retrying the action or changing the test result.
+
+Watch and Live Grid show a switch step as **Turn on** or **Turn off**. A passing step
+can mean the switch was already in that state. Check `state_change` in the flow's JSON
+report to see whether it needed a press. A missing reply can leave the result uncertain.
+Check the device before continuing.
 
 If Watch loses updates, **Unknown** marks steps that were running when the gap began.
 A later result replaces that label. **No result** means the session or verification ended

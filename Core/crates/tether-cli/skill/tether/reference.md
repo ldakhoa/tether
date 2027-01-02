@@ -862,9 +862,20 @@ Unresolved steps require manual review. Keep the source and report after a setup
 Only when the person asks for it, `--finish-with claude-code|codex|antigravity|/absolute/program`
 with `--hub`, `--build`, `--parallel 1` and `--yes` lets that agent write the missing steps on a Fleet device. The
 source and the screen's text go to its vendor and count against the person's plan. `--minutes`
-bounds each test (default 20) and `--limit` the number of tests. A flow is written only after
-its exact bytes passed on a second, single-use device. Repeat the same command to go on: `next` in the
-JSON has it. Compare `assertionLines` and each literal selector with the source. For example,
+bounds each test (default 20) and `--limit` counts tests sent to the agent. A flow is written
+only after its exact bytes pass on a second, single-use device.
+Review the suggested `next` command in the JSON. An import keeps explicit `--minutes` and
+`--limit` values and omits `--yes`. A dropped test's suggestion includes `--accept-dropped`
+for all pending dropped tests in the same inputs.
+Resume with the same hub address, app, platform and build. If the hub address changes or
+the report lacks upload evidence, preserve the output and use a new `--out` folder.
+If an earlier conversion remains on disk, repeat `--finish-with` for the saved candidate.
+Only a successful replay can replace that flow.
+Check every Swift method separately,
+including typed app declarations and later assignments in setup. Treat missing checks
+and skipped tests as incomplete. Preserve edited candidates and reports for the person.
+
+Compare `assertionLines` and each literal selector with the source. For example,
 `assertVisible: {id: sound, checked: false}` needs the same state in `visible`. A plain
 visibility check cannot cover that line. Keep dynamic IDs and unsupported checks open for
 review. Show the person every dropped assertion. Only they can decide on `--accept-dropped`.
@@ -1018,7 +1029,9 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   You get a started device of your own: a free one at once, else one a Mac makes, else you wait in
   line. One call waits `waitSeconds`, 45 at most. An answer with "held": false has the place in line
   and a booking: call again with only that `bookingId` until you have the device, or stop and tell the
-  person. Five minutes without a call give the place up. A refusal names what there is instead; pick
+  person. Five minutes without a call give the place up. A valid replacement request can cancel
+  that booking. Keep its ID when correcting a malformed pin, APK address or digest.
+  A refusal names what there is instead. Pick
   from it only if the person left the choice to you. `match` beside `device` narrows it further. When any fitting device will do, `match` says what it must be (`platform`, `model`,
   `osVersion` or `minOs`/`maxOs`, `form`, `require: "tag=ci"`, `baseline`, `pool`) and the hub
   chooses; add `waitSeconds` to wait for one, and use the `sessionId` it returns. `create: true` in
@@ -1030,6 +1043,9 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   `waitSeconds` (as long as the hub allows) and up to 15 `alternatives` containing sessionId and revision.
   Optional `routing: "warm"` prefers booted devices across that list, `"list"` keeps your order. It makes no
   guarantee of a clean device. Use the returned sessionId for all actions.
+  A named booking checks the session and revision again before attaching. With
+  alternatives, only a listed session can be attached. A queued device can return
+  with a new revision. On a mismatch, read the booking before retrying.
   Use `list_bookings` to inspect unfinished bookings owned by the configured token.
   Supply `runId` to limit the list to one run. Only attach your assigned request.
   Read `get_booking` with the original `bookingId` after a lost reply. Optional
@@ -1038,16 +1054,25 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   An empty list cannot confirm cleanup. Check final status with the original ID.
   If CI grouped bookings with `--run`, leave `bookings close-run` to the
   coordinator. It cancels every matching booking for the token.
-  For a reserved Fleet booking, pass its `bookingId` once, alone; an older hub also needs its
-  `sessionId` and `revision`.
+  For a reserved Fleet booking, pass its `bookingId` once. Check the device kind on the
+  receipt. For a plain attach to an older hub, Fleet can also confirm it in the current device
+  list using the exact session and revision from the receipt. A lab phone needs explicit permission and a server started with `--physical`.
+  For a plain attachment to an older hub that omits both pins, supply the exact `sessionId`
+  and `revision` together. Do not change server modes to work around a refusal.
   Omit alternatives and waiting. If the reply is lost, check booking status before proceeding.
   Only when explicitly asked to install a compatible library build on attach,
   add its numeric `preloadBuildId` on a booted device. Requires `--allow-installs`,
-  no live sharing, no capture and Mac approval. A refusal consumes the attachment.
-  Check `preloadedBuildId` on success; on a refusal, `"installed"` says whether anything is on the device. Never retry an uncertain install.
+  no live sharing, no capture and Mac approval. Check `preloadedBuildId` on success.
+  A refusal before attach leaves the booking alone. After attach, a refused install
+  consumes the attachment. Check `"installed"` when present and never retry an uncertain
+  install. To watch a library install, connect without either install option, share
+  the returned `watchUrl`, then call `install_app` with the approved `buildId` and `sessionId`.
   Only when the user gives an HTTPS address of an `.apk` to test, pass it as `installUrl`
-  (with `installSha256` if they give one) to an Android emulator's connect. Requires
-  `--allow-installs` and Mac approval; this computer downloads it before the device is claimed,
+  (with `installSha256` if they give one) to an Android emulator's connect. Keep the requested
+  session or match filters. Check the revision of each named target in `list_devices`.
+  Include alternatives only when the user approved them. All must be Android emulators.
+  A booked install checks that the receipt confirms one. Stop on a conflicting or incomplete receipt.
+  Installation requires `--allow-installs` and Mac approval; this computer downloads it before the device is claimed,
   and `device_files` `put` takes `url` the same way. An address on a private network is refused
   unless the user started the server with `--allow-private-downloads`.
   After a hub restart an interrupted booking has no recoverable lease. Check the
@@ -1126,8 +1151,12 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   of its own.
 - `save_baseline`: `sessionId`*, `name`* (`shop@1`, always a new number), with
   `--allow-save-baseline`. Keeps this disposable device for later bookings and ends the hold. Only when
-  the user asked for it: every token of the pool can read what is inside. Then call `get_booking` until
-  `baseline.state` is "saved" or "failed"; after a refusal the hold goes on.
+  the user asked for it: every token of the pool can read what is inside. Keep the original
+  `bookingId`. Even if the reply is lost, check that booking with `get_booking`. While
+  `baseline.state` is "saving", check again. Confirm that `baseline.asked` matches the requested
+  version, `baseline.state` is "saved" and `baseline.digest` has 64 hexadecimal digits. If the
+  result is "failed" or uncertain, ask the operator to inspect the pool. Never repeat an uncertain
+  save. After a refusal the hold goes on.
 - `disconnect_device`: `sessionId`*. Release it even when a test fails.
 
 Only with separate permission to share the full screen and redacted steps with
@@ -1196,7 +1225,9 @@ Only with permission and `--allow-clear-state`, use `capture_flow` with `session
 `name`, `from`, `to`, `drop` (step numbers), `expect` (`step` and `candidate`) and `secrets`
 (`step` and `name`, never values). Each replay clears the app's data after Mac approval.
 On a device with capability "single_use", `reset: "device"` runs each replay on another new device
-of the same pool, with one more install approval; `waitSeconds` (up to 120) looks for a free one.
+of the same pool, with one more install approval. `waitSeconds` (up to 120) looks for a free one.
+Connect with `match` or with the session ID and revision. An existing `bookingId` cannot authorize
+a replacement. Each new device must meet the original filters, service and retention requirements.
 Use the returned `sessionId` afterwards. `flow run --hub <origin> --reset device` does the same for
 each flow file. If no device is free, say so; do not fall back to the app reset without asking.
 Both clean replays must pass. Review inferred tap effects and warnings before saving the
@@ -1286,8 +1317,14 @@ tether-fleet device flow smoke.yaml -n ci
 tether-fleet device disconnect ci
 ```
 
-- Select like `tether-fleet flow run` (`--device`, `--platform`, `--model`, `--tag`, `--pool`,
-  `--require`), or pass a reservation with `--booking ID`. `--wait SECONDS` queues for a busy
+- Keep every requested group and tag when the job waits. On a hub that refuses filtered
+  claims, stop and check hub support. Dropping a filter can put the run on a different Mac.
+  A named virtual `device connect` keeps `--pool` on the booking. Direct claims of named
+  lab phones cannot recheck that group.
+- Select with `--device`, `--session` or filters such as `--platform`, `--model` and `--pool`.
+  `device connect` combines `--tag` and `--require`. The hub checks both at grant, including
+  for a named simulator or emulator. Give each tag once. A reservation you attach with
+  `--booking ID` already has its selection. `--wait SECONDS` queues for a busy
   device. `--service-tier lean` restarts the device with fewer services. Permissions are fixed at
   connect: `--allow-screenshots`, `--allow-installs` (the Mac still approves), `--allow-clear-state`
   for flows that clear app data, `--allow-recordings`,
@@ -1315,8 +1352,10 @@ tether-fleet device disconnect ci
   `launch ID --arg NAME=VALUE --wait-seconds 60`, `terminate ID`, `open URL` (approved at the Mac),
   and `restart BUILD_ID`, which clears that app's data (needs `--allow-installs` and
   `--allow-clear-state`).
-- A real lab phone the token's pool names: pass `--physical`. Use it only when the person asked for a
-  real phone: it cannot boot or restart. `device install BUILD_ID` takes builds listed by
+- Use `--physical` only when the person asked for a real lab phone in the token's pool.
+  Direct claims of named phones or phones on older hubs refuse `--tag` and `--require`.
+  Use these filters only if any matching phone is acceptable and the hub books lab phones.
+  A real phone cannot boot or restart. `device install BUILD_ID` takes builds listed by
   `tether-fleet builds list --target device`, and `device uninstall ID` removes an app again (both
   need `--allow-installs`). `tether-fleet devices explain --physical --build ID` says why not.
 - When the person wants nothing kept, pass `--retention none` (`"retention":"none"` to
@@ -1343,7 +1382,9 @@ tether-fleet device disconnect ci
   its outcome. `device disconnect` stops a running action and returns once the name is free.
 - Holds end for good: at the time limit (`--keep` renews up to `--max-lease-seconds`), after
   `--idle SECONDS` or 5 minutes without a command (or the hub's own idle limit), when the `--bind-pid` process exits, or when
-  the hub ends the booking. There is no reconnection: connect again.
+  the hub ends the booking. Check the original booking and any pending action before proceeding.
+  Reusing a local name does not select the same device. Verify its identity and current revision
+  and keep the original requirements if reconnecting. Never replay an action with an unknown outcome.
 - With `--json` a failure is one object on stderr: repeat the command only when `"retryable"` is true.
 - Exit 10: refused, do not repeat it. Exit 11: no device was free in time.
 - Exit 8: the hold ended, or the action's outcome is unknown. Check the device; never repeat the

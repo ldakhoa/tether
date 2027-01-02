@@ -61,9 +61,34 @@ fn reports(listener: TcpListener, large: bool) -> Vec<String> {
         paths.push(path.to_owned());
         let mut status = 200;
         let body = if path == "/api/v1/devices" {
-            b"[]".to_vec()
+            json!({"items":[{"sessionId":"S".repeat(43), "revision":"R".repeat(43),
+                "kind":"emulator","platform":"Android"}]})
+            .to_string()
+            .into_bytes()
+        } else if path == format!("/api/v1/bookings/1700000099-{RUN}") {
+            // Before the hub included a device summary it returned both pins.
+            json!({"status":"reserved","sessionId":"S".repeat(43),
+                "revision":"R".repeat(43)})
+            .to_string()
+            .into_bytes()
         } else if path == format!("/api/v1/bookings/1700000000-{RUN}?wait=2") {
             json!({"status":"expired"}).to_string().into_bytes()
+        } else if path.starts_with("/api/v1/bookings/") && path.contains("/attach?") {
+            // Stop at the upgrade. A compatible reservation gets exactly one attempt.
+            status = 409;
+            b"Booking cannot be attached.".to_vec()
+        } else if path.starts_with("/api/v1/bookings/") && path.ends_with(RUN) {
+            let (_, (kind, _, _, legacy)) = HANDOVERS
+                .iter()
+                .enumerate()
+                .find(|(i, _)| path == format!("/api/v1/bookings/17000000{i:02}-{RUN}"))
+                .unwrap();
+            let mut receipt = json!({"status":"reserved","device":{"kind":kind}});
+            if !legacy {
+                receipt["sessionId"] = json!("S".repeat(43));
+                receipt["revision"] = json!("R".repeat(43));
+            }
+            receipt.to_string().into_bytes()
         } else if path == "/api/v1/bookings/active" {
             json!({"items":[]}).to_string().into_bytes()
         } else if path == "/api/v1/bookings/stats" {
@@ -1345,6 +1370,135 @@ fn fleet_library_installs_only_accept_an_explicit_build_id() {
     }
 }
 
+// The initial token check runs concurrently with tool calls. Require exactly
+// one inventory read, but keep the order of the tool calls independent of it.
+fn tool_requests(mut paths: Vec<String>) -> Vec<String> {
+    let startup = paths
+        .iter()
+        .position(|path| path == "/api/v1/devices")
+        .unwrap();
+    paths.remove(startup);
+    paths
+}
+
+// Device kind, explicit pin, library install, older receipt without pins.
+const HANDOVERS: &[(&str, bool, bool, bool)] = &[
+    ("physical", false, false, false),
+    ("simulator", false, false, false),
+    ("emulator", true, false, false),
+    ("physical", true, false, false),
+    ("simulator", true, true, false),
+    ("physical", true, true, false),
+    ("unknown", true, false, false),
+    ("simulator", true, false, true),
+];
+
+#[test]
+fn a_booking_from_before_device_summaries_needs_inventory_confirmation() {
+    for (physical, preload) in [(false, false), (true, false), (false, true)] {
+        let world = allow();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = format!("http://{address}");
+        let hub = std::thread::spawn(move || reports(listener, false));
+        let mut command = cli(
+            &world.socket,
+            &[
+                "mcp",
+                "fleet",
+                &origin,
+                "--allow-devices",
+                "--allow-installs",
+            ],
+        );
+        if physical {
+            command.arg("--physical");
+        }
+        command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+        let (_child, mut agent) = Agent::start(command, "tether-fleet");
+        let (id, session, revision) = (format!("1700000099-{RUN}"), "S".repeat(43), "R".repeat(43));
+        let mut args = json!({"bookingId":id,"sessionId":session,"revision":revision});
+        if preload {
+            args["preloadBuildId"] = json!(7);
+        }
+        let result = agent.tool("connect_device", args);
+        drop(agent);
+        let _ = TcpStream::connect(address);
+        let mut paths = hub.join().unwrap();
+        let total = paths.len();
+        paths.retain(|path| path != "/api/v1/devices");
+        // One startup check. Only a plain attach may use the inventory for an older receipt.
+        assert_eq!(total - paths.len(), if preload { 1 } else { 2 });
+        let status = format!("/api/v1/bookings/{id}");
+        if physical || preload {
+            assert_eq!(
+                result["result"]["structuredContent"]["code"], "hub_too_old",
+                "{result}"
+            );
+            assert_eq!(paths, [status]);
+        } else {
+            let attach = format!("{status}/attach?sessionId={session}&revision={revision}");
+            assert_eq!(paths, [status, attach]);
+        }
+    }
+}
+
+#[test]
+fn an_adopted_booking_cannot_cross_from_virtual_devices_to_lab_phones_or_back() {
+    for physical in [false, true] {
+        let world = allow();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = format!("http://{address}");
+        let hub = std::thread::spawn(move || reports(listener, false));
+        let mut command = cli(
+            &world.socket,
+            &[
+                "mcp",
+                "fleet",
+                &origin,
+                "--allow-devices",
+                "--allow-installs",
+            ],
+        );
+        if physical {
+            command.arg("--physical");
+        }
+        command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+        let (_child, mut agent) = Agent::start(command, "tether-fleet");
+        let (session, revision) = ("S".repeat(43), "R".repeat(43));
+        let mut expected = Vec::new();
+        for (i, &(kind, pin, preload, _)) in HANDOVERS.iter().enumerate() {
+            let id = format!("17000000{i:02}-{RUN}");
+            let mut args = json!({"bookingId":id});
+            if pin {
+                args["sessionId"] = json!(session);
+                args["revision"] = json!(revision);
+            }
+            if preload {
+                args["preloadBuildId"] = json!(7);
+            }
+            let result = agent.tool("connect_device", args);
+            let problem = &result["result"]["structuredContent"];
+            let path = format!("/api/v1/bookings/{id}");
+            expected.push(path.clone());
+            if kind == "unknown" {
+                assert_eq!(problem["code"], "hub_too_old", "{result}");
+            } else if physical != (kind == "physical") {
+                assert_eq!(problem["code"], "wrong_target", "{result}");
+                assert_eq!(problem["retryable"], false);
+            } else {
+                expected.push(format!(
+                    "{path}/attach?sessionId={session}&revision={revision}"
+                ));
+            }
+        }
+        drop(agent);
+        let _ = TcpStream::connect(address);
+        assert_eq!(tool_requests(hub.join().unwrap()), expected);
+    }
+}
+
 #[test]
 fn explain_devices_only_reads_the_filtered_inventory() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1399,9 +1553,8 @@ fn explain_devices_only_reads_the_filtered_inventory() {
     drop(agent);
     let _ = TcpStream::connect(address);
     assert_eq!(
-        hub.join().unwrap(),
+        tool_requests(hub.join().unwrap()),
         [
-            "/api/v1/devices",
             "/api/v1/devices/explain?platform=ios&require=abi%3Darm64",
             "/api/v1/bookings/stats",
             "/api/v1/bookings/active",

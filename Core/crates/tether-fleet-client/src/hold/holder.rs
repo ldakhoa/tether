@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tether_hub_link::agent::{DEVICE_STOPPED, SAVE_BASELINE};
 use tether_hub_link::agent_label::AgentLabel;
-use tether_hub_link::baseline::save::reason as save_reason;
+use tether_hub_link::baseline::{save::reason as save_reason, valid_digest};
 use tether_hub_link::creation;
 use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
 use tether_hub_link::refusal::{Code, Refusal};
@@ -38,6 +38,8 @@ use crate::lease_channel::hosts::AllowHosts;
 use crate::problem::Problem;
 use crate::spec::FleetDeviceAccess;
 
+pub(super) const CHECK_OUTCOME: &str =
+    "Check the same device. Do not repeat an action with an unknown outcome.";
 const BUSY: &str = "Another device call is still running.";
 const MAX_LOG: u64 = 64 * 1024;
 /// Seconds past the lease on this machine's clock before the holder ends the hold itself.
@@ -72,6 +74,12 @@ pub(super) struct Config {
     /// What the device must be, for the hub to choose it: the `match` of the booking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub criteria: Option<Value>,
+    /// The group or channel features of a pinned device can change without a new revision.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub pinned_filters: Map<String, Value>,
+    /// The booking's top-level `require` when the command chose one session and revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_require: Option<String>,
     /// The `serviceTier` of the booking. The device is started in it once it is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<Value>,
@@ -552,6 +560,11 @@ pub(crate) fn booking_ended(status: &str) -> String {
 /// names the limit that stood in the way.
 fn not_reserved(status: &str, code: Code) -> String {
     match code {
+        Code::Requirements => code.meaning().into(),
+        Code::Unreported => {
+            "A required device trait is unknown. Check the missing information with the hub operator."
+                .into()
+        }
         _ if status != "busy" => booking_ended(status),
         Code::HostPressure
         | Code::LoadUnknown
@@ -810,10 +823,12 @@ impl Holder {
     async fn saved(&self, name: &str, wait: Duration) -> Answer {
         let open = |why: &str| {
             let look = (self.config.booking_id.as_deref())
-                .map(|id| format!(" tether-fleet bookings status {id} shows it as baseline."))
+                .map(|id| {
+                    format!(" Check the baseline field with tether-fleet bookings status {id}.")
+                })
                 .unwrap_or_default();
             unknown(format!(
-                "{why} The save of {name} may still be going on, and the hold has ended.{look}"
+                "{why} The outcome of saving {name} is unknown. The hold has ended.{look} Do not repeat the save."
             ))
         };
         let Some(id) = &self.config.booking_id else {
@@ -824,16 +839,26 @@ impl Holder {
             match self.hub.booking("status", id, Value::Null).await {
                 Ok(receipt) => {
                     let save = &receipt["baseline"];
+                    if !save.is_null() && save["asked"].as_str() != Some(name) {
+                        return open("The receipt does not name the requested baseline.");
+                    }
                     match save["state"].as_str() {
                         Some("saved") => {
-                            let digest = save["digest"].as_str().map(super::client::clean);
+                            let Some(digest) =
+                                save["digest"].as_str().filter(|value| valid_digest(value))
+                            else {
+                                return open("The receipt has no complete baseline digest.");
+                            };
                             let saved = json!({"baseline":name,"digest":digest});
                             return Answer::done(saved.to_string());
                         }
                         Some("failed") => {
                             let why = save_reason::sentence(save["reason"].as_str());
-                            let said =
-                                format!("{name} was not saved, and the device is deleted. {why}");
+                            let said = format!(
+                                "The hold ended and the save failed. {why} \
+                                 Check the booking receipt with tether-fleet bookings status {id}. \
+                                 Ask the operator to check {name} in the pool and confirm cleanup of the worker slot."
+                            );
                             let problem = Problem::new(Code::BaselineSaveFailed, said);
                             return Answer::failed("failed", &problem);
                         }
@@ -947,8 +972,11 @@ impl Holder {
             self.saving.store(false, Ordering::SeqCst);
         }
         if self.disconnecting.load(Ordering::SeqCst) {
+            if tool == SAVE_BASELINE {
+                return interrupted_save(self.config.booking_id.as_deref());
+            }
             return unknown(format!(
-                "device disconnect stopped {label} while it ran, so its outcome is unknown. Connect again and check the device before repeating it."
+                "device disconnect stopped {label} while it ran, so its outcome is unknown. {CHECK_OUTCOME}"
             ));
         }
         let result = match result {
@@ -995,7 +1023,18 @@ impl Holder {
         if let Some((name, wait)) = version.filter(|_| self.saving.load(Ordering::SeqCst)) {
             // It began, or its answer was lost and the receipt knows.
             let answer = self.saved(&name, wait).await;
-            self.end(format!("The device was given away to be saved as {name}."));
+            // After a lost reply even the start of the save can be uncertain.
+            // Keep the receipt advice in device status once the holder exits.
+            if answer.code == exit::OK {
+                self.end(format!("The device was saved as {name}."));
+            } else {
+                self.end(
+                    answer
+                        .text
+                        .as_deref()
+                        .unwrap_or("The save outcome is unknown."),
+                );
+            }
             return answer;
         }
         if !self.connected().await {
@@ -1003,7 +1042,7 @@ impl Holder {
                 "The connection to the device ended during {label}. Its outcome is unknown."
             ));
             return unknown(format!(
-                "The connection to the device ended during {label}, so its outcome is unknown. The hold has ended: connect again and check the device before repeating it."
+                "The connection to the device ended during {label}, so its outcome is unknown. The hold has ended. {CHECK_OUTCOME}"
             ));
         }
         if error {
@@ -1077,6 +1116,16 @@ fn refused(code: Code, message: impl Into<String>) -> Answer {
 
 fn unknown(message: String) -> Answer {
     Answer::failed("unknown", &Problem::new(Code::OutcomeUnknown, message))
+}
+
+pub(super) fn interrupted_save(booking: Option<&str>) -> Answer {
+    let id = booking.unwrap_or("ID");
+    unknown(format!(
+        "The outcome of save-baseline is unknown. Do not repeat the save. \
+         Check the original booking with tether-fleet bookings status {id}. \
+         Confirm the requested version in baseline.asked, a saved state and a complete digest. \
+         If uncertain, ask the operator to check the pool and worker slot."
+    ))
 }
 
 /// The reason a device tool's error names.
@@ -1427,7 +1476,44 @@ fn note_device(record: &mut Record, config: &Config) {
 
 /// Takes over the device a booking got, where the command named none.
 fn take_device(config: &mut Config, receipt: &Value) -> Result<(), Problem> {
+    if config.install_url.is_some() {
+        if !crate::choosing::apk_target(&receipt["device"]) {
+            return Err(Problem::new(
+                Code::WrongTarget,
+                "The booking does not confirm an Android emulator. Nothing was installed.",
+            ));
+        }
+        if !config.session_id.is_empty()
+            && (receipt["sessionId"] != config.session_id || receipt["revision"] != config.revision)
+        {
+            return Err(Problem::new(
+                Code::Changed,
+                "The booking does not confirm the named session and revision. Nothing was installed.",
+            ));
+        }
+    }
+    if config.keeps_nothing && receipt["retention"] != tether_hub_link::choice::KEEP_NOTHING {
+        return Err(Problem::new(
+            Code::Changed,
+            "The booking did not confirm retention none. No device was attached.",
+        ));
+    }
     if !config.session_id.is_empty() {
+        // Older hubs omit one or both fields. Always attach with the original
+        // pin, and never consume a supplied booking if it contradicts that pin.
+        if config.existing_booking
+            && (receipt
+                .get("sessionId")
+                .is_some_and(|id| id != config.session_id.as_str())
+                || receipt
+                    .get("revision")
+                    .is_some_and(|rev| rev != config.revision.as_str()))
+        {
+            return Err(Problem::new(
+                Code::Changed,
+                "The booking does not match the supplied session and revision. No device was attached.",
+            ));
+        }
         return Ok(());
     }
     let id = |key: &str| {
@@ -1507,6 +1593,12 @@ pub(super) fn selection(config: &Config) -> Value {
         Some(criteria) => json!({"match":criteria}),
         None => json!({"sessionId":config.session_id,"revision":config.revision}),
     };
+    if !config.pinned_filters.is_empty() {
+        selection["filters"] = Value::Object(config.pinned_filters.clone());
+    }
+    if let Some(require) = &config.pinned_require {
+        selection["require"] = json!(require);
+    }
     if let Some(tier) = &config.service_tier {
         selection["serviceTier"] = tier.clone();
     }
@@ -2125,6 +2217,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_interrupted_save_names_the_original_booking() {
+        let answer = interrupted_save(Some("original"));
+        let text = answer.text.unwrap();
+        assert!(text.contains("tether-fleet bookings status original"));
+        assert!(text.contains("baseline.asked"));
+        assert!(text.contains("Do not repeat the save"));
+        assert_eq!(answer.problem.unwrap()["retryable"], false);
+    }
+
+    #[test]
     fn messages_name_commands_and_permissions_instead_of_mcp_tools() {
         assert_eq!(
             translate("Call connect_device for this sessionId first."),
@@ -2181,6 +2283,36 @@ mod tests {
         let mut named = config("mine");
         take_device(&mut named, &receipt).unwrap();
         assert_eq!(named.session_id, "mine");
+        // A supplied session cannot bypass the APK target check, even on an older hub.
+        for session in ["", &id] {
+            let mut apk = config(session);
+            apk.revision = revision.clone();
+            apk.install_url = Some("https://example.com/app.apk".into());
+            let mut booked = receipt.clone();
+            for device in [
+                Value::Null,
+                json!({"platform":"iOS","kind":"simulator"}),
+                json!({"platform":"Android","kind":"physical"}),
+                json!({"platform":"iOS","kind":"emulator"}),
+                json!({"kind":"emulator"}),
+            ] {
+                booked["device"] = device;
+                let error = take_device(&mut apk, &booked).unwrap_err();
+                assert!(error.message().contains("Android emulator"));
+                assert_eq!(apk.session_id, session);
+            }
+            booked["device"] = json!({"platform":"Android","kind":"emulator"});
+            if !session.is_empty() {
+                for field in ["sessionId", "revision"] {
+                    let mut changed = booked.clone();
+                    changed[field] = json!("z".repeat(43));
+                    assert!(take_device(&mut apk, &changed).is_err());
+                    assert_eq!(apk.session_id, session);
+                }
+            }
+            take_device(&mut apk, &booked).unwrap();
+            assert_eq!((&apk.session_id, &apk.revision), (&id, &revision));
+        }
         // An older hub says nothing, and nothing is guessed.
         let mut older = config("");
         assert!(take_device(&mut older, &json!({"status":"reserved"})).is_err());

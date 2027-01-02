@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use serde_json::json;
-use tether_hub_link::agent::{Reply, VIDEO_START, VIDEO_STOP, local};
+use tether_hub_link::agent::{Reply, VIDEO_START, local};
 use tokio_util::sync::CancellationToken;
 
 use tether_hub_link::refusal::Code;
@@ -63,7 +63,49 @@ struct ProofTiming {
     elapsed: Duration,
 }
 
+// The shortest supported idle limit is 30 seconds. A single inventory read
+// after a cold boot can outlast it. Never retry the read or extend its budget.
+fn refresh_inventory<T>(
+    stop: &CancellationToken,
+    now: impl Fn() -> Instant,
+    mut verify: impl FnMut(Duration) -> Result<(), &'static str>,
+    read: impl FnOnce(&mut dyn FnMut(Duration) -> bool) -> Result<T, String>,
+) -> Result<T, Problem> {
+    if stop.is_cancelled() {
+        return Err(fault(super::CANCELLED));
+    }
+    let mut last = now();
+    let mut status = Ok(());
+    let result = read(&mut |remaining| {
+        if status.is_ok() {
+            if stop.is_cancelled() {
+                status = Err(super::CANCELLED);
+            } else if now().duration_since(last) >= Duration::from_secs(10) {
+                status = verify(remaining);
+                last = now();
+            }
+        }
+        status.is_ok()
+    });
+    status.map_err(fault)?;
+    if stop.is_cancelled() {
+        return Err(fault(super::CANCELLED));
+    }
+    result.map_err(Into::into)
+}
+
 impl Device {
+    fn matches_local(
+        &mut self,
+        id: &str,
+        remaining: Duration,
+        proof: &mut ProofTiming,
+    ) -> Result<bool, &'static str> {
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let actual = self.local_tag(local::CHECK, &nonce, remaining, proof)?;
+        Ok(local::proof(id, &nonce).as_ref() == Some(&actual))
+    }
+
     fn local_tag(
         &mut self,
         check: &str,
@@ -90,7 +132,12 @@ impl Device {
         timing.elapsed = start.elapsed();
         match result {
             Ok(Reply::Done { text }) => Ok(text),
-            Ok(_) => Err(MISMATCH),
+            Ok(reply) => {
+                if !Self::still_held(&check.tool, &reply) {
+                    self.connection = None;
+                }
+                Err(MISMATCH)
+            }
             Err(message) => {
                 self.connection = None;
                 Err(message)
@@ -109,12 +156,7 @@ impl Device {
     }
 
     fn collect_command(&mut self) -> Option<Clip> {
-        let clip = self.video.take()?;
-        let Reply::FlowVideo { bytes, limited } =
-            self.exchange(&request(VIDEO_STOP, json!({}))).ok()?
-        else {
-            return None;
-        };
+        let (clip, bytes, limited) = self.stop_video(None)?;
         clip.stage(0, bytes, limited, |seq| self.video_chunk(seq))
     }
 }
@@ -337,6 +379,23 @@ pub fn external(
     writer: Option<&str>,
     inventory: impl Fn(bool, bool) -> Result<Vec<(String, String)>, String>,
 ) -> Result<i32, Problem> {
+    external_with_progress(parsed, token, writer, |android, stopped, _| {
+        inventory(android, stopped)
+    })
+}
+
+/// Like [`external`], with a progress callback for a slow native inventory.
+/// Call it with the time remaining on the original read and abort on false.
+pub fn external_with_progress(
+    parsed: &Parsed,
+    token: Option<&str>,
+    writer: Option<&str>,
+    inventory: impl Fn(
+        bool,
+        bool,
+        &mut dyn FnMut(Duration) -> bool,
+    ) -> Result<Vec<(String, String)>, String>,
+) -> Result<i32, Problem> {
     if parsed.rest.first().is_none_or(String::is_empty) || parsed.positionals != ["run"] {
         return Err("Provide a command after --.".into());
     }
@@ -373,7 +432,9 @@ pub fn external(
     let mut execute = || -> Result<i32, Problem> {
         let mut selection = fleet.devices(1)?.remove(0);
         let row = &selection.row;
-        let candidates = inventory(row.is_emulator(), row.is_shut_down())?;
+        let candidates = inventory(row.is_emulator(), row.is_shut_down(), &mut |_| {
+            !fleet.stop.is_cancelled()
+        })?;
         if candidates.is_empty() {
             return Err(MISMATCH.into());
         }
@@ -441,7 +502,32 @@ pub fn external(
         device.prepare(&fleet, &drained).map_err(fault)?;
         reason = "Local device identification failed.";
         // Installation and admission can take minutes. Resolve the current serial again.
-        let current = inventory(row.is_emulator(), false)?;
+        let started = Instant::now();
+        let mut proof_attempts = 0_u64;
+        let current = refresh_inventory(
+            &fleet.stop,
+            Instant::now,
+            |remaining| {
+                proof_attempts += 1;
+                device
+                    .matches_local(&held, remaining, &mut ProofTiming::default())?
+                    .then_some(())
+                    .ok_or(MISMATCH)
+            },
+            |active| inventory(row.is_emulator(), false, active),
+        );
+        // Admission timings require a successful match. Report the read
+        // separately even when it times out before the driver can start.
+        if parsed.has("timings") && !row.is_emulator() {
+            diagnostic!(
+                "Inventory {}",
+                json!({
+                    "elapsedUs": started.elapsed().as_micros(),
+                    "proofAttempts": proof_attempts,
+                })
+            );
+        }
+        let current = current?;
         let (id, native) = identify(&current, &nonce, &tag)?;
         if native.is_empty() {
             return Err(MISMATCH.into());
@@ -470,15 +556,11 @@ pub fn external(
         let mut checks = 0_u64;
         let mut slowest = Duration::ZERO;
         let mut verify = |device: &mut Device, remaining: Duration| {
-            let nonce = uuid::Uuid::new_v4().simple().to_string();
             checks += 1;
             proof = ProofTiming::default();
-            let actual = device.local_tag(local::CHECK, &nonce, remaining, &mut proof)?;
+            let matches = device.matches_local(&id, remaining, &mut proof)?;
             slowest = slowest.max(proof.elapsed);
-            if local::proof(&id, &nonce).as_ref() != Some(&actual) {
-                return Err(MISMATCH);
-            }
-            Ok(())
+            matches.then_some(()).ok_or(MISMATCH)
         };
         reason = "Fleet did not confirm the run setup.";
         let run = report.begin(row, device.watch_id.as_deref())?;
@@ -533,6 +615,9 @@ pub fn external(
         } else {
             Err("Device connection lost. Release was not confirmed.")
         };
+        // The staged clip has not been offered to the hub. An unconfirmed release
+        // must not advertise a pending recording or start an upload.
+        let video = video.filter(|_| release.is_ok());
         drop(device);
         // Never block child termination or release on timing output. A completed
         // send is a local observation, not evidence that the Mac received it.
@@ -576,6 +661,7 @@ pub fn external(
                 run,
                 parsed,
                 CommandResult {
+                    signals: &signals,
                     row,
                     code,
                     duration,
@@ -608,17 +694,93 @@ pub fn external(
         }
     };
     let result = execute();
-    let result = signals.code().map(Ok).unwrap_or(result);
-    let code = result
-        .as_ref()
-        .map_or_else(Problem::exit_status, |code| *code);
+    let code = signals.code().unwrap_or_else(|| {
+        result
+            .as_ref()
+            .map_or_else(Problem::exit_status, |code| *code)
+    });
     report.abort_pending(code, reason);
-    result
+    // The acknowledgement can arrive after a signal, even before dispatch.
+    signals.code().map(Ok).unwrap_or(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_inventory_checks_the_held_device_within_the_original_budget() {
+        let time = std::cell::Cell::new(Instant::now());
+        let second = Duration::from_secs(1);
+        let mut proofs = Vec::new();
+        let result = refresh_inventory(
+            &CancellationToken::new(),
+            || time.get(),
+            |remaining| {
+                proofs.push(remaining);
+                Ok(())
+            },
+            |active| {
+                for elapsed in 1..=31 {
+                    time.set(time.get() + second);
+                    assert!(active((32 - elapsed) * second));
+                }
+                Ok("one read")
+            },
+        );
+        assert_eq!(result.unwrap(), "one read");
+        assert_eq!(proofs, [22 * second, 12 * second, 2 * second]);
+    }
+
+    #[test]
+    fn cancellation_at_either_edge_of_an_inventory_read_stops_setup() {
+        for before in [true, false] {
+            let stop = CancellationToken::new();
+            if before {
+                stop.cancel();
+            }
+            let result = refresh_inventory(
+                &stop,
+                Instant::now,
+                |_| panic!("fast read"),
+                |_| {
+                    assert!(!before);
+                    stop.cancel();
+                    Ok("late")
+                },
+            );
+            assert!(result.unwrap_err().is(Code::Cancelled));
+        }
+    }
+
+    #[test]
+    fn interrupted_inventory_never_accepts_late_results_or_retries_a_lost_proof() {
+        for failure in [super::super::CANCELLED, MISMATCH, LOST, PROOF_TIMEOUT] {
+            let stop = CancellationToken::new();
+            let time = std::cell::Cell::new(Instant::now());
+            let mut attempts = 0;
+            let result = refresh_inventory(
+                &stop,
+                || time.get(),
+                |_| {
+                    attempts += 1;
+                    Err(failure)
+                },
+                |active| {
+                    assert!(active(Duration::from_secs(30)));
+                    if failure == super::super::CANCELLED {
+                        stop.cancel();
+                    }
+                    time.set(time.get() + Duration::from_secs(10));
+                    assert!(!active(Duration::from_secs(20)));
+                    assert!(!active(Duration::from_secs(19)));
+                    Ok("late")
+                },
+            );
+            assert_eq!(attempts, usize::from(failure != super::super::CANCELLED));
+            assert_eq!(result.unwrap_err().message(), failure);
+        }
+    }
 
     #[test]
     fn a_device_nobody_has_or_lends_keeps_its_exit_status_as_a_sentence() {

@@ -39,7 +39,7 @@
 //! `agent`. A Mac from before sessions says nothing about them.
 
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -85,26 +85,113 @@ pub struct HubInfo {
     pub started_at: i64,
 }
 
+fn already_running(state: &Path) -> StartError {
+    StartError::Config(format!(
+        "Another hub is running with the state folder {}. Stop it first, or give this one a folder of its own.",
+        state.display()
+    ))
+}
+
+/// Hold the folder itself for the lifetime of the server. A long path has no socket, and
+/// `hub.lock` must remain available to commands that update a running hub's roster.
+pub(crate) fn claim(state: &Path) -> Result<std::fs::File, StartError> {
+    let folder = std::fs::File::open(state)?;
+    match folder.try_lock() {
+        Ok(()) => Ok(folder),
+        Err(std::fs::TryLockError::WouldBlock) => Err(already_running(state)),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+/// Retain the directory entry's identity, not just the expected socket name.
+/// Another run may have put its own listener there by the time cleanup runs.
+#[derive(PartialEq, Eq)]
+pub(crate) struct SocketNode {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl SocketNode {
+    pub(crate) fn remove(&self) -> io::Result<()> {
+        match socket_at(&self.path)? {
+            Some(current) if &current == self => std::fs::remove_file(&self.path),
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "socket changed before cleanup",
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A file or link at the expected name is not a socket from an earlier run.
+pub(crate) fn socket_at(path: &Path) -> io::Result<Option<SocketNode>> {
+    match path.symlink_metadata() {
+        Ok(file)
+            if file.file_type().is_socket()
+                && file.uid() == tether_service::files::current_user() =>
+        {
+            Ok(Some(SocketNode {
+                path: path.to_owned(),
+                device: file.dev(),
+                inode: file.ino(),
+            }))
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "{} is not a socket owned by this user. Move it aside first.",
+                path.display()
+            ),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Only a refused connection proves an old socket is no longer listening.
+pub(crate) fn stale_socket(path: &Path) -> io::Result<Option<SocketNode>> {
+    let Some(node) = socket_at(path)? else {
+        return Ok(None);
+    };
+    // An older hub may have bound this socket through a shorter path, without
+    // taking the folder lock. The length limit says nothing about its liveness.
+    if path.as_os_str().len() > MAX_SOCKET_PATH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "Cannot check the existing socket at {}. Stop any earlier hub and use a shorter state folder path.",
+                path.display()
+            ),
+        ));
+    }
+    match std::os::unix::net::UnixStream::connect(path) {
+        Ok(_) => Err(io::ErrorKind::AddrInUse.into()),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => Ok(Some(node)),
+        Err(error) => Err(error),
+    }
+}
+
 /// Binds the status socket in `state`. A socket left by a hub that ended without cleaning up is
 /// replaced; one a hub still answers on means two hubs would share the state folder, which is
 /// refused. None, after a line in the log, when the folder's path is too long for a socket.
 pub fn bind(state: &Path) -> Result<Option<UnixListener>, StartError> {
     let path = socket_path(state);
+    match stale_socket(&path) {
+        Ok(Some(stale)) => stale.remove()?,
+        Ok(None) => {}
+        Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+            return Err(already_running(state));
+        }
+        Err(error) => return Err(error.into()),
+    }
     if path.as_os_str().len() > MAX_SOCKET_PATH {
         crate::log_warn(&format!(
             "the state folder's path is too long for the status socket ({} bytes; at most {MAX_SOCKET_PATH}), so `status` cannot reach this hub",
             path.as_os_str().len()
         ));
         return Ok(None);
-    }
-    if path.exists() {
-        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
-            return Err(StartError::Config(format!(
-                "Another hub is running with the state folder {}. Stop it first, or give this one a folder of its own.",
-                state.display()
-            )));
-        }
-        std::fs::remove_file(&path)?;
     }
     let listener = UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
@@ -881,6 +968,59 @@ fn write_tunnel(tunnel: &Value, now: i64, out: &mut impl Write) -> io::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_an_abandoned_status_socket_is_replaced() {
+        let folder = tempfile::tempdir_in("/tmp").unwrap();
+        let state = folder.path();
+        let path = socket_path(state);
+        std::fs::write(&path, b"keep").unwrap();
+        assert!(bind(state).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+        let saved = state.join("saved");
+        std::fs::rename(&path, &saved).unwrap();
+        std::os::unix::fs::symlink(&saved, &path).unwrap();
+        assert!(bind(state).is_err());
+        assert_eq!(std::fs::read_link(&path).unwrap(), saved);
+        std::fs::remove_file(&path).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let _listener = bind(state).unwrap().unwrap();
+        assert!(bind(state).unwrap_err().to_string().contains("Another hub"));
+    }
+
+    #[test]
+    fn setup_preflight_a_previous_refusal_cannot_remove_a_new_listener() {
+        let folder = tempfile::tempdir_in("/tmp").unwrap();
+        let path = socket_path(folder.path());
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let stale = stale_socket(&path).unwrap().unwrap();
+        std::fs::rename(&path, folder.path().join("first")).unwrap();
+        let _next = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(stale.remove().is_err());
+        std::os::unix::net::UnixStream::connect(&path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_long_alias_cannot_hide_an_older_hubs_socket() {
+        let folder = tempfile::tempdir_in("/tmp").unwrap();
+        let child = folder.path().join("long".repeat(30));
+        std::fs::create_dir(&child).unwrap();
+        let alias = child.join("..");
+        assert!(socket_path(&alias).as_os_str().len() > MAX_SOCKET_PATH);
+
+        // An earlier hub only holds its status socket, without a folder lock.
+        let path = socket_path(folder.path());
+        let older = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(bind(&alias).is_err());
+        assert!(crate::service::claim_folder(&alias).is_err());
+        assert!(socket_at(&path).unwrap().is_some());
+        drop(older);
+        std::fs::remove_file(&path).unwrap();
+
+        let _claim = crate::service::claim_folder(&alias).unwrap();
+        assert!(bind(&alias).unwrap().is_none());
+        assert!(!path.exists());
+    }
 
     #[test]
     fn says_how_the_tunnel_is() {

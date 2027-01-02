@@ -146,6 +146,32 @@ pub fn criteria(parsed: &Parsed, real: bool) -> Result<Match, &'static str> {
     Ok(wanted)
 }
 
+/// Check an APK request before listing devices or downloading. An omitted constraint
+/// can be filled in for a match, but a different one must never be replaced.
+pub(crate) fn apk_filters(platform: Option<&str>, kind: Option<&str>) -> Result<(), &'static str> {
+    if platform.is_some_and(|v| !v.eq_ignore_ascii_case("android"))
+        || kind.is_some_and(|v| v != "emulator")
+    {
+        return Err("An APK needs an Android emulator. Nothing was downloaded.");
+    }
+    Ok(())
+}
+
+pub(crate) fn apk_match(wanted: &mut Match) -> Result<(), &'static str> {
+    apk_filters(wanted.platform.as_deref(), wanted.kind.as_deref())?;
+    wanted.platform = Some("android".into());
+    wanted.kind = Some("emulator".into());
+    check(wanted)
+}
+
+/// A listed or reserved device, unlike a request, must actually report both fields.
+pub(crate) fn apk_target(device: &Value) -> bool {
+    device["kind"] == "emulator"
+        && device["platform"]
+            .as_str()
+            .is_some_and(|v| v.eq_ignore_ascii_case("android"))
+}
+
 /// Reads `wanted` as the hub does. A download that names no one system would be asked for and
 /// never happen, so that is refused too.
 pub fn check(wanted: &Match) -> Result<(), &'static str> {

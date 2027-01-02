@@ -208,7 +208,7 @@ impl Match {
         .into_iter()
         .filter_map(|(name, value)| Some((name.to_owned(), value?.as_str().into())))
         .collect();
-        let filter = DeviceFilter::parse(&fields)?;
+        let filter = DeviceFilter::for_booking(&fields)?;
         // `form` and `image` are traits with a field of their own.
         let traits: Vec<String> = [("form", &self.form), ("image", &self.image)]
             .into_iter()
@@ -374,6 +374,50 @@ mod tests {
             );
         }
         assert!(wanted(json!({})).unwrap().matches(&json!({})));
+    }
+
+    #[test]
+    fn a_booking_model_key_needs_a_measurement_even_when_the_label_and_profile_agree() {
+        let key = "apple/iphone-17";
+        let booking = wanted(json!({"model":key})).unwrap();
+        let fields = json!({"model":key});
+        let discovery = DeviceFilter::parse(fields.as_object().unwrap()).unwrap();
+        let mut row = json!({"model":key,"declared":{"modelKey":key}});
+        for measured in [Value::Null, json!("apple/iphone-17-pro"), json!(key)] {
+            row["traits"] = json!({"modelKey":measured});
+            assert!(discovery.matches(&row));
+            assert_eq!(booking.matches(&row), measured == key);
+        }
+        row["model"] = json!("iPhone 17");
+        assert!(booking.matches(&row));
+        row["traits"] = Value::Null;
+        assert!(wanted(json!({"model":"iPhone 17"})).unwrap().matches(&row));
+    }
+
+    #[test]
+    fn a_device_key_requires_the_exact_reported_model() {
+        use crate::names::{Model, Unfound};
+
+        let key = "apple/iphone-17";
+        let pro = json!({"platform":"iOS","model":"iPhone 17 Pro",
+            "traits":{"modelKey":"apple/iphone-17-pro"}});
+        let label = json!({"platform":"iOS","model":key,"declared":{"modelKey":key}});
+        let phone = json!({"platform":"iOS","model":"iPhone 17","traits":{"modelKey":key}});
+        let mut asked = wanted(json!({"device":key})).unwrap();
+        let names = asked.names.as_mut().unwrap();
+        for row in [&pro, &label] {
+            let model = Model::of(row).unwrap();
+            assert!(matches!(names.find(&[model], None), Err(Unfound::Model(_))));
+        }
+        let all = [&pro, &label, &phone].map(|row| Model::of(row).unwrap());
+        names.find(&all, None).unwrap();
+        assert!(asked.matches(&phone));
+        assert!(!asked.matches(&pro));
+        assert!(!asked.matches(&label));
+
+        let mut short = wanted(json!({"device":"17 Pro"})).unwrap();
+        short.names.as_mut().unwrap().find(&all, None).unwrap();
+        assert!(short.matches(&pro));
     }
 
     #[test]

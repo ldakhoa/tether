@@ -1,3 +1,14 @@
+// A child error can include the command and its arguments. Remember the failure
+// without rejecting the close promise used to clean up the other processes.
+export function processClosed(child) {
+    function failed() { child.processError = true }
+    child.on('error', failed)
+    return new Promise(resolve => child.once('close', () => {
+        child.off('error', failed)
+        resolve()
+    }))
+}
+
 // The harness collects stderr before calling this helper. Require a complete
 // log line so that a data chunk ending mid-port cannot advertise a wrong hub.
 export function listening(hub, timeoutMs) {

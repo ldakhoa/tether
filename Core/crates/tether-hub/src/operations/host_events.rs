@@ -16,6 +16,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use tether_hub_link::baseline::valid_digest;
 use tether_hub_link::device_events::{
     DELETIONS, REFUSALS, RETIREMENTS, SETTLES, STOPS, known_word,
 };
@@ -134,6 +135,16 @@ fn triggers(kind: HostEventKind) -> Option<&'static [&'static str]> {
         HostEventKind::SettleStarted | HostEventKind::SettleEnded => Some(SETTLES),
         _ => None,
     }
+}
+
+/// The fields of a successful save, before the journal drops the save id and digest.
+fn complete_save(told: &protocol::More) -> bool {
+    told.save.as_deref().is_some_and(event_word)
+        && told.digest.as_deref().is_some_and(valid_digest)
+        && told
+            .baseline
+            .as_deref()
+            .is_some_and(|id| tether_hub_link::baseline::version(id).is_ok())
 }
 
 /// What the hub keeps of `told`: ids, numbers and short codes, each within its bound.
@@ -446,6 +457,13 @@ impl Reports {
             let Some(event) = event(reported.event) else {
                 continue;
             };
+            // An incomplete success must leave the event id free for a corrected report.
+            if reported.event == HostEventKind::BaselineSaveEnded
+                && reported.reason.as_deref() == Some("saved")
+                && !reported.more.as_deref().is_some_and(complete_save)
+            {
+                continue;
+            }
             if minute.accepted >= PER_MINUTE {
                 minute.limited = minute.limited.saturating_add(1);
                 continue;

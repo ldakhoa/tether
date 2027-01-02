@@ -431,6 +431,12 @@ folders and takes the generation and device from the worker's log. Without that 
 the slot's pool record for you to inspect. The supervisor rewrites `status.json` when something
 other than the time changed, and at least every 10 seconds.
 
+Before reusing a slot whose record is missing or says `free`, the supervisor checks
+its private storage and pool reservation. An unexplained device or unfinished cleanup
+parks the slot with `state_left`. An old free record cannot identify the device.
+Inspect the slot with [worker recover](fleet-operations.md#a-parked-worker-slot).
+Only apply the review when the worker's own evidence confirms what belongs to it.
+
 `tether-fleet doctor workers` with the same file goes one step further: it compares the slots'
 records with the devices that are really in their folders. See
 [Compare a worker pool with its records](fleet-cli.md#compare-a-worker-pool-with-its-records).
@@ -546,18 +552,42 @@ new preview to finish cleanup.
 
 The supervisor, `worker recover` and `worker empty` have no link to the hub of their own. What they
 find goes into a private file in the pool folder (`.tether-events`), and a worker of the pool that
-is connected takes it to the hub within seconds, whichever slot it runs on. So a failure on a
-parked slot is known when it happens, not when the slot runs a worker again. The file holds at most
-256 events and 256 KiB; the oldest give way, and `worker.events-dropped` says how many. An event
-keeps the time it happened and leaves the file only once it was sent. While no worker of the pool
-is connected, such as after `worker empty`, the events wait there.
+is connected sends the reports, whichever slot it runs on. This lets a worker
+report a failure on a parked slot. The file holds up to 256 events and 256 KiB.
+Save results have reserved space once queued. The oldest ordinary events give
+way first, and `worker.events-dropped` says how many. While no worker of the
+pool is connected, such as after `worker empty`, the events wait there.
+
+If the event file cannot take a save result, the supervisor and recovery commands
+try a second private folder in the same pool, `.tether-save-ends`. Its retry file
+holds up to 256 results and 256 KiB. If another process has the event or retry
+directory locked, a command can leave its answers in a separate file in the retry
+folder. There is room for 16 such files, each with up to 16 answers and 16 KiB.
+The supervisor checks the retry file and then these batches on its next pass,
+including after a restart. It sends the same result with the same event ID,
+without saving the device again or delaying the release of its slot.
+
+If a worker cannot read the private event file, it leaves that file in place.
+Check the owner and permissions of both folders and their files. Restore private
+access for the worker before retrying. The worker can then send the earlier
+answers and drain the retry file.
+
+Keep the folder with the pool. Full or damaged files can prevent a new result
+from reaching disk. If no write succeeds, a running supervisor can retry from
+memory. That queue holds 256 events and gives save results priority over ordinary
+events. If all 256 entries are save results, it drops the new event and counts
+the loss. Stopping the supervisor or ending a recovery command can lose any
+result that never reached disk. When a worker frees space, the next retry
+moves as many waiting results as fit.
+After a disconnect, check the booking receipt and the version in the pool.
+An empty queue alone does not confirm a save.
 
 [The hub's list of events](fleet-hub.md#recent-hub-events) has them: `device.purged`, `device.purge_failed`,
 `device.recovered`, `device.recovery_failed`, `worker.reconciled`, `cleanup.finished`,
 `warm-pool.target_missed`, `warm-pool.target_met`, `device.foreign`, `device.foreign_state`,
 `device.foreign_ended`, `host.refused` and `host.refusal_ended`. They name the pool by a random ID, the slot by its number, the device by the
 ID the supervisor's records use and the baseline by its name and version, never a folder. Telling
-never holds up a start, a retirement or a clean-up: what cannot be written now is written later.
+does not hold up a start, a retirement or a cleanup.
 
 A worker from before this version leaves the file as it is. A device that was slow to start in a
 worker that ended before its link was up (`device.boot_stalled`) is still told by the next worker on
@@ -636,7 +666,14 @@ within 30 seconds of when `empty` wrote it; when it does not take the request in
 `--platform ios` or `android` limits which leases end and which workers retire, but the whole
 pool still closes: no device of either kind starts until the pool is opened again. It touches
 nothing outside this file's pool and state folders. It closes the pool even when no slot is in use.
-Slots above a lowered `total` are named and left alone, and the exit status is then 1.
+Slots above a lowered `total` that still hold something are named and left alone,
+even if the record is gone. A held state lock or a slot parked as `state_left` also
+prevents `empty --apply` from reporting a clean pool. The exit status is then 1.
+Stop any remaining worker and review the affected slot before trying again.
+
+If another command holds the worker or simulator state lock during a reuse check,
+the supervisor waits and checks again. A busy lock alone does not park an empty slot.
+A remaining device or cleanup marker still prevents reuse.
 
 The pool stays drained, and the supervisor fills nothing until it is opened again. To empty this
 Mac and open it again:
@@ -766,12 +803,21 @@ sample separately from the next five. After the control checks, the same
 device runs three warm samples each of JPEG at up to 15 fps and H.264.
 Keep codecs separate. Compare the range across runs as well as the median.
 
-- Times start at touch down. `beginAcceptedMs` and `firstMoveAcceptedMs`
-  measure the replies. `nextPictureMs` measures receipt of any picture.
+- From touch down, `beginAcceptedMs` and `firstMoveAcceptedMs` measure the
+  replies. `firstMoveSentMs` records when the client sent the first move.
+  `nextPictureMs` measures receipt of any picture.
   `nextChangeMs` measures receipt of the first one whose decoded pixels
   visibly differ from the preceding picture. A repeat key picture can
   arrive first. `null` means no change was seen in that swipe's window.
-  An animation from the previous swipe can continue into the next.
+- `changeBeforeMove` is true if the first change arrived before the client
+  sent the first move, false if it arrived at or after that send and `null`
+  if nothing changed. The check compares times before rounding, so a change
+  can arrive early even when both times read 20 ms.
+- `moveToChangeMs` starts at that send and measures the wait for the first
+  changed picture at or after it, even if an earlier picture also changed.
+  It stays `null` if none arrived before the swipe's window closed. An animation
+  can continue from the previous swipe, so timing alone cannot identify which
+  gesture caused a change.
 - `appFrames`, `appP50Ms` and `appP90Ms` come from Android's rendering
   statistics for Settings. `workerPictureToChangeMs` measures the gap between
   those first and changed pictures on the worker's clock. JPEG is stamped
@@ -836,8 +882,11 @@ What else is allowed?
   beside 2 GB for the machine, and the command refuses more than fit.
 - **Run it again without a link to change the answers.** A device in use gets 10 minutes to finish.
 - `tether-fleet join status` says what the machine lends and whether a device is ready.
-  `tether-fleet join leave` stops it and deletes everything but the SDK; an administrator then removes the
-  computer from the hub.
+  `tether-fleet join leave` stops the service and empties the pool it checked. It
+  must have exclusive use of the pool and worker state before draining. If another
+  supervisor is using either, stop it first. Once both are clear, it removes the
+  joined files. The SDK stays.
+  An administrator then removes the computer from the hub.
 - A script names the answers: `--android 36,35`, `--allow installs,screen,adb` or `--allow none`, and
   `--yes`. Without `--allow` a new machine allows `installs`. With `--json`, `joined` says that the
   machine has its place in the fleet, and `ready` how many devices can be borrowed now.
@@ -854,6 +903,46 @@ It writes a [workers file](#the-workers-file), the tokens and the pool to
 `~/.local/state/tether-joined`, and the next `join` replaces that file. For
 [containers](#android-in-a-container-without-kvm), other limits or a system unit, write a file of your
 own as above; a machine runs one or the other.
+
+The first join locks the folder and reserves the next token before using a link.
+If another join is running, wait for it to finish and check `tether-fleet join status`.
+If `join.json` is damaged, keep the workers file and tokens and restore the original
+record before trying again.
+
+If leaving stops while draining, keep the join record and tokens. Restore the
+original private workers file and folders if they changed, stop any other
+supervisor and check `tether-fleet worker status` with that file. A reservation
+made by another worker must be released by its owner. Then retry
+`tether-fleet join leave`.
+
+Leaving also stops for unknown files, renamed slots, active locks, unfinished
+image or preparation work and pending save notifications. Resolve these with
+the original worker before retrying. Leave unrelated folders intact.
+
+Leave checks both `.tether-save-ends` and `.tether-events` before stopping
+the service and again before draining the pool. Let a connected worker from
+the same pool send pending results first. If a connection dropped, check the
+booking receipt at the hub before leaving. Empty files alone cannot confirm
+a save. Preserve damaged or interrupted files and reconcile the pool before
+retrying leave.
+
+Once the pool is empty, the command marks the joined directories with an
+extended attribute and records the files it will remove in `.leave.json` in
+the join folder. This lets a retry recognize a newly created folder even
+when the filesystem reuses a directory number. If the filesystem cannot
+save the marks, removal stops. Keep the record and attributes and retry
+`tether-fleet join leave` even if the workers file is already gone. It checks
+that the service is still stopped and that the remaining files match the
+record. If a file changed, inspect the folder before making further changes.
+
+To change an existing join or finish a service restart after an interruption,
+run `tether-fleet join` without another link. The command checks the running
+slot count and the saved permissions. An interrupted restart may run once
+more. A failed service restart keeps a drained pool closed.
+
+If a token has no matching host in `join.json`, leaving stops before removal.
+Keep all tokens and reconcile them with the original join record and the
+administrator before trying again.
 
 ### An Intel or AMD Linux machine
 
@@ -1343,10 +1432,12 @@ reason. A device started only for a lease does not wait.
 
 ### Save the device you hold
 
-A job can also do the setting up, from anywhere, on a disposable device it booked:
+A job can set up a disposable device it booked. This example needs permission to
+install build 42 as well as permission to save the device. Omit `--allow-installs`
+if you skip the install.
 
 ```sh
-tether-fleet device connect prep --baseline phone@2 --boot --allow-save-baseline
+tether-fleet device connect prep --baseline phone@2 --boot --allow-installs --allow-save-baseline
 tether-fleet device install 42 --name prep
 tether-fleet device flow sign-in.yaml --name prep
 tether-fleet device save-baseline shop@1 --name prep
@@ -1361,19 +1452,32 @@ Three have to agree, and none does by default:
 3. The caller connects with `--allow-save-baseline`; for an agent, that is an option of
    `tether mcp fleet` and the tool is `save_baseline`.
 
-**Everything in the device is shared.** Every token whose pool has the saved device can book a copy and
-read what is inside it: accounts, messages and app data. Use accounts made for testing. The command
-says so and asks; without a terminal it needs `--yes`.
+**Everything in the device is shared.** Every token whose pool has the saved device can book a
+copy and read its accounts, messages and app data. Use accounts made for testing. The command
+asks for confirmation. With `--json` or without a terminal, it requires `--yes`.
 
-Saving ends the hold. The Mac takes no more commands for it, waits until the device is quiet, shuts it
-down and tells the supervisor, which copies its files into the pool as the new version and then
-deletes the device as after every lease. That takes some minutes. The command waits for it and prints
-the digest; the booking's receipt says the same in
-[`baseline`](fleet-api.md#shape-booking), also after a lost connection, which does not stop a save.
+An accepted save ends the hold. The Mac waits for the device to settle and shuts it down.
+The supervisor copies the files into the pool, then tries to delete the device. The command
+waits for the result and prints the digest on success.
 
-When anything goes wrong, and also when the worker, the supervisor or the Mac stops in between, there
-is no version, the device is deleted, and the receipt says `failed` with a reason. Nothing is tried a
-second time.
+Losing the connection does not stop a save. Check [`baseline` in the booking receipt](fleet-api.md#shape-booking)
+again while its state is `saving`. After a restart the supervisor can confirm an already saved
+version by matching it to the original request and device. It never repeats a save that began.
+If the receipt says `failed`, check the reason. Cleanup can fail even after a successful save.
+If the slot shows `save_needs_inspection`, [inspect the parked slot](fleet-operations.md#a-parked-worker-slot)
+before trying to free it.
+
+When the hub and the worker both support save receipts, the worker keeps
+a pending report until the hub confirms that it processed the batch. A busy
+hub or a dropped connection can cause the same report to arrive again. The
+hub commits each recognized outcome before replying and keeps the first
+outcome for each save. Retrying a report never saves the device again.
+
+Older links can remove the report as soon as the worker writes to the
+connection. Check the booking's `baseline` field after a disconnect. Only
+a `saved` result with a digest confirms the version. A transmission receipt
+does not say whether the save succeeded. If the result is still `saving`,
+check the pool and let a worker reconnect before acting on the version.
 
 A save is refused, and the hold goes on, when
 

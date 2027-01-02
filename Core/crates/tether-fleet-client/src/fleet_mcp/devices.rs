@@ -16,6 +16,7 @@ use tether_hub_link::agent::{
     send, with_deadline,
 };
 use tether_hub_link::agent_label::AgentLabel;
+use tether_hub_link::device_filter::append_grant;
 use tether_hub_link::dial::{DialError, Dialer, HubStream, LONGEST_WAIT_SECONDS, MAX_POOL_TARGETS};
 use tether_hub_link::metadata;
 use tether_hub_link::refusal::{self, Code, Refusal};
@@ -29,6 +30,7 @@ use crate::caller::Run;
 use crate::flow::replay;
 use crate::flow::replay::CONNECTION_LOST as LOST;
 use crate::flow::replay::capture::{Capture, Selection, screen};
+use crate::fresh::Original;
 use crate::http_client::HttpClient;
 use crate::problem::describe;
 use crate::spec::FleetDeviceAccess;
@@ -252,7 +254,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
     }
     if access.share_live && access.installs {
         connect_fields["bookingId"]["description"] = json!(
-            "Attach a reserved booking once. With sharing, omit preloadBuildId and installUrl, give the user watchUrl, then use install_app with the approved buildId."
+            "Attach a reserved booking once. Live sharing disables preloadBuildId. To watch the install, connect without install options. Give the user watchUrl, then call install_app with the returned sessionId and exact approved library buildId."
         );
     } else if access.installs {
         connect_fields["preloadBuildId"] = json!({
@@ -294,7 +296,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
         if renewal::offered(&access) {
             fields["reset"] = json!({"type":"string","enum":["app","device"],"description":"app (default) clears the app's data on the held device. device replays each pass on another disposable device of the same pool, with the build installed after Mac approval."});
             fields["waitSeconds"] = json!({"type":"integer","minimum":0,"maximum":120,"description":"With reset device: how long to look for a free one before each pass. Default 0."});
-            description.push_str(" reset device needs a held device with capability single_use and moves the hold: use the returned sessionId afterwards.");
+            description.push_str(" reset device needs a held device with capability single_use and a known selection. A bookingId from another caller cannot supply the selection. Use the returned sessionId after the hold moves.");
         }
         add("capture_flow", &description, fields, &[]);
     }
@@ -361,7 +363,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
     if access.save_baseline {
         add(
             SAVE_BASELINE,
-            "Keep this held disposable device as a new version, such as shop@1, that later bookings of this token's pool start from. Every token of that pool can read what is inside, so only save a device with test accounts, and only when asked to. Saving ends the hold and takes minutes; get_booking then says baseline.state saving, saved or failed. After a refusal the hold goes on. After failed there is no version, and the device is deleted.",
+            "Keep this held disposable device as a new version, such as shop@1, that later bookings of this token's pool start from. Every token of that pool can read what is inside, so only save a device with test accounts, and only when asked to. A refusal leaves the hold open. An accepted save ends the hold and can take minutes. Check the booking receipt with get_booking while baseline.state is saving. If it says failed, check baseline.reason and ask the operator to verify the requested version in the pool and confirm cleanup of the worker slot. Do not repeat the save.",
             json!({"name":{"type":"string","description":"The new version as name@number. A version never changes: use the next number."}}),
             &["name"],
         );
@@ -542,6 +544,8 @@ pub(crate) struct Connection {
     tier: Option<ServiceTier>,
     /// Whether it was booked with retention `none`.
     keep_nothing: bool,
+    /// The criteria for every device reset. Unknown when attaching somebody else's booking.
+    original: Option<Arc<Original>>,
     /// For a device that was one of several: the rule the hub chose it by, `list` or `warm`.
     routing: Option<String>,
     /// The booking this connection attached, where a caller named one.
@@ -816,6 +820,27 @@ pub(super) fn coded(message: &str, refusal: &Refusal) -> CallToolResult {
     result
 }
 
+/// A save can end the hold even if the answer never arrives. Only the original
+/// booking can confirm the version.
+fn save_unknown(version: &str, booking: Option<&str>) -> CallToolResult {
+    let receipt = match booking {
+        Some(id) => format!(
+            "Call get_booking with bookingId {id}. Check again while baseline.state is saving. \
+             Confirm that baseline.asked is {version}, baseline.state is saved and \
+             baseline.digest has 64 hexadecimal digits."
+        ),
+        None => "This hold has no booking ID to check.".into(),
+    };
+    coded(
+        &format!(
+            "The outcome of save_baseline is unknown. Do not repeat the save. {receipt} \
+             If the save failed or remains unconfirmed, ask the operator to check {version} in the pool \
+             and confirm cleanup of the worker slot."
+        ),
+        &Code::OutcomeUnknown.into(),
+    )
+}
+
 /// The answer to an attach whose build was not installed. The hold ends with it, and a booking
 /// attaches once, so neither may be repeated.
 fn preload_failure(reply: Result<Reply, &'static str>) -> CallToolResult {
@@ -1014,7 +1039,12 @@ fn valid(id: &str, request: &Request) -> bool {
         .is_some_and(|tool| ParsedCall::parse(tool, &args, Path::new("/")).is_ok())
 }
 
+fn invalid() -> McpError {
+    McpError::invalid_params("Check the sessionId, enabled tools and arguments.", None)
+}
+
 /// The choices of `connect_device` that do not go to the Mac with the request.
+#[derive(Default)]
 struct ConnectOptions {
     capture: Option<bool>,
     preload: Option<i64>,
@@ -1028,6 +1058,38 @@ struct ConnectOptions {
     tier: Option<ServiceTier>,
     /// Whether the booking asked for retention `none`.
     keep_nothing: bool,
+    original: Option<Arc<Original>>,
+}
+
+impl ConnectOptions {
+    /// Take the client options before checking a direct claim or attaching a booking.
+    fn take_local(arguments: &mut Map<String, Value>) -> Result<Self, McpError> {
+        let metadata = if !arguments.contains_key("bookingId")
+            && let Some(pairs) = arguments.remove("metadata")
+        {
+            metadata::check(&pairs).map_err(|_| invalid())?
+        } else {
+            Map::new()
+        };
+        let capture = arguments
+            .remove("capture")
+            .map(|value| value.as_bool().ok_or_else(invalid))
+            .transpose()?;
+        let typing = arguments
+            .remove("typing")
+            .map(|value| match value.as_str() {
+                Some("auto") => Ok(None),
+                Some(route @ ("direct" | "keys")) => Ok(Some(route.to_owned())),
+                _ => Err(invalid()),
+            })
+            .transpose()?;
+        Ok(Self {
+            metadata,
+            capture,
+            typing,
+            ..Self::default()
+        })
+    }
 }
 
 impl Devices {
@@ -1088,11 +1150,11 @@ impl Devices {
     /// Reject before changing a queue, fetching a package or consuming an attachment.
     pub(super) fn check_preload(&self, arguments: &Map<String, Value>) -> Result<(), McpError> {
         let Some(build) = arguments.get("preloadBuildId") else {
-            return Ok(());
+            return self.check_apk(arguments).map(drop);
         };
         if self.share_live {
             return Err(McpError::invalid_params(
-                "With live sharing, connect without preloadBuildId or installUrl. Give the user watchUrl, then call install_app with --allow-installs and the approved buildId.",
+                "Live sharing disables preloadBuildId. With --allow-installs, connect without install options. Give the user watchUrl, then call install_app with the returned sessionId and exact approved library buildId.",
                 None,
             ));
         }
@@ -1109,6 +1171,38 @@ impl Devices {
             ));
         }
         Ok(())
+    }
+
+    /// A new, valid request gives up a place in line. A reset acts on an
+    /// existing hold, and a live client cannot book with retention none.
+    pub(super) fn replaces_booking(
+        &self,
+        arguments: &Map<String, Value>,
+    ) -> Result<bool, McpError> {
+        if arguments.contains_key("reset") || self.share_live && arguments.contains_key("retention")
+        {
+            return Ok(false);
+        }
+        let mut fields = arguments.clone();
+        ConnectOptions::take_local(&mut fields)?;
+        // The booking parser already checked the selection for a booked call.
+        // For a direct claim check the same pins, alternatives and wait as at dispatch.
+        if !super::booked::needed(arguments) {
+            let Some(Value::String(id)) = fields.remove("sessionId") else {
+                return Err(invalid());
+            };
+            // Already checked by check_preload. Neither goes to the Mac.
+            fields.remove("installUrl");
+            fields.remove("installSha256");
+            let request = Request {
+                tool: "connect_device".into(),
+                arguments: fields,
+            };
+            if !valid(&id, &request) {
+                return Err(invalid());
+            }
+        }
+        Ok(true)
     }
 
     /// Asks the Mac something light, so that a hold somebody still needs does not count as idle.
@@ -1256,13 +1350,24 @@ impl Devices {
     /// for a caller that downloaded it before it claimed anything.
     pub(crate) async fn call_installing(
         &self,
-        mut name: &str,
-        mut arguments: Map<String, Value>,
+        name: &str,
+        arguments: Map<String, Value>,
         install: Option<Install>,
         cancel: &CancellationToken,
     ) -> Result<CallToolResult, McpError> {
-        let invalid =
-            || McpError::invalid_params("Check the sessionId, enabled tools and arguments.", None);
+        self.call_matching(name, arguments, install, None, cancel)
+            .await
+    }
+
+    /// Only the call that made a booking can say what its replacements must match.
+    pub(super) async fn call_matching(
+        &self,
+        mut name: &str,
+        mut arguments: Map<String, Value>,
+        install: Option<Install>,
+        original: Option<Arc<Original>>,
+        cancel: &CancellationToken,
+    ) -> Result<CallToolResult, McpError> {
         if !self.tools.iter().any(|tool| tool.name == name) {
             return Err(invalid());
         }
@@ -1400,13 +1505,9 @@ impl Devices {
             if state.capture.is_none() {
                 return Ok(failure("No capture is open."));
             }
-            if state
-                .current
-                .as_ref()
-                .is_none_or(|connection| connection.id != id)
-            {
+            let Some(held) = state.current.as_ref().filter(|held| held.id == id) else {
                 return Ok(failure(NOT_CONNECTED));
-            }
+            };
             let renewal = match selection.new_device() {
                 None => None,
                 Some(wait) => {
@@ -1414,16 +1515,26 @@ impl Devices {
                         tool.name == "capture_flow"
                             && tool.input_schema["properties"].get("reset").is_some()
                     });
-                    match self.booking.clone().filter(|_| offered) {
-                        None => return Ok(failure(renewal::NOT_OFFERED)),
-                        Some((client, run)) => Some(Box::new(renewal::Renewal::new(
-                            client,
-                            self.dialer.clone(),
-                            self.token.clone(),
-                            wait,
-                            run,
-                        ))),
+                    let Some((client, run)) = self.booking.clone().filter(|_| offered) else {
+                        return Ok(failure(renewal::NOT_OFFERED));
+                    };
+                    let Some(original) = &held.original else {
+                        return Ok(coded(renewal::ADOPTED, &Code::Requirements.into()));
+                    };
+                    if held.revision.is_none() {
+                        return Ok(coded(
+                            "A device reset needs a known revision. The device stays held. Use the app reset, or connect with a sessionId and revision from list_devices.",
+                            &Code::Requirements.into(),
+                        ));
                     }
+                    Some(Box::new(renewal::Renewal::new(
+                        client,
+                        self.dialer.clone(),
+                        self.token.clone(),
+                        wait,
+                        run,
+                        original.clone(),
+                    )))
                 }
             };
             let result = play(&mut state, Job::Verify(selection, renewal), cancel).await;
@@ -1455,33 +1566,10 @@ impl Devices {
             state.update_expiry(&self.state);
             return Ok(result);
         }
-        let metadata = if name == "connect_device"
-            && !arguments.contains_key("bookingId")
-            && let Some(pairs) = arguments.remove("metadata")
-        {
-            metadata::check(&pairs).map_err(|_| invalid())?
+        let options = if name == "connect_device" {
+            ConnectOptions::take_local(&mut arguments)?
         } else {
-            Map::new()
-        };
-        let capture = if name == "connect_device" {
-            arguments
-                .remove("capture")
-                .map(|value| value.as_bool().ok_or_else(invalid))
-                .transpose()?
-        } else {
-            None
-        };
-        let typing = if name == "connect_device" {
-            arguments
-                .remove("typing")
-                .map(|value| match value.as_str() {
-                    Some("auto") => Ok(None),
-                    Some(route @ ("direct" | "keys")) => Ok(Some(route.to_owned())),
-                    _ => Err(invalid()),
-                })
-                .transpose()?
-        } else {
-            None
+            ConnectOptions::default()
         };
         // Only a booking asks for services: the hub checked there that the Mac offers them.
         let tier = match arguments.remove("serviceTier") {
@@ -1501,7 +1589,7 @@ impl Devices {
         if name == "connect_device" && arguments.contains_key("reset") {
             if !self.clear_state
                 || !self.tools.iter().any(|tool| tool.name == "install_app")
-                || capture != Some(true)
+                || options.capture != Some(true)
                 || arguments.remove("reset") != Some(Value::Bool(true))
             {
                 return Err(invalid());
@@ -1543,7 +1631,7 @@ impl Devices {
                     "Reset was interrupted. Check the device before continuing.",
                 ));
             }
-            if let (Some(typing), Some(connection)) = (typing, state.current.as_mut()) {
+            if let (Some(typing), Some(connection)) = (options.typing, state.current.as_mut()) {
                 connection.typing = typing;
             }
             state.set_capture(&id, true);
@@ -1561,7 +1649,7 @@ impl Devices {
             if self.share_live
                 || !self.tools.iter().any(|tool| tool.name == "install_app")
                 || !arguments.contains_key("bookingId")
-                || capture.is_some()
+                || options.capture.is_some()
                 || state
                     .capture
                     .as_ref()
@@ -1620,6 +1708,16 @@ impl Devices {
                 "Specify the same buildId as the clean capture. No action was sent.",
             ));
         }
+        // The exchange takes the connection before sending a save, so keep its
+        // booking ID in case the reply is lost or the deadline expires.
+        let saving = if name == SAVE_BASELINE
+            && let Some(held) = state.current.as_ref().filter(|held| held.id == id)
+        {
+            let version = request.arguments["name"].as_str().ok_or_else(invalid)?;
+            Some((version.to_owned(), held.booking.clone()))
+        } else {
+            None
+        };
         let wait = match name {
             "connect_device" if preload.is_some() => 275,
             "connect_device" => {
@@ -1650,18 +1748,20 @@ impl Devices {
             _ => 200,
         };
         let options = ConnectOptions {
-            capture,
             preload,
             install,
-            typing,
-            metadata,
             tier,
             keep_nothing,
+            original,
+            ..options
         };
+        // An APK can be installed before Watch starts. Keep its acknowledgement even
+        // if the rest of the connect is cancelled or times out.
+        let mut installed = false;
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Ok(Err(CANCELLED)),
-            result = with_deadline(Duration::from_secs(wait), self.exchange(&mut state, id, request, options)) => result,
+            result = with_deadline(Duration::from_secs(wait), self.exchange(&mut state, id, request, options, &mut installed)) => result,
         };
         let result = result.unwrap_or_else(|_| {
             // A poll spanning the deadline may already have put a granted
@@ -1669,12 +1769,24 @@ impl Devices {
             state.current = None;
             Err(LOST)
         });
+        let result = match (result, saving) {
+            (Err(LOST | CANCELLED), Some((version, booking))) if state.current.is_none() => {
+                Ok(save_unknown(&version, booking.as_deref()))
+            }
+            (result, _) => result,
+        };
         if state.current.is_none() {
             // Nothing keeps listening on this machine for a device that is no longer held.
             state.channel = None;
         }
         state.update_expiry(&self.state);
-        Ok(result.unwrap_or_else(failure))
+        Ok(result.unwrap_or_else(|message| {
+            if installed {
+                fetched::installed_then_disconnected(message)
+            } else {
+                failure(message)
+            }
+        }))
     }
 
     /// Opens the connection a `connect_device` request asks for.
@@ -1703,7 +1815,7 @@ impl Devices {
                 _ => dialer.clone(),
             };
             let queue = queue.filter(|seconds| *seconds > 0);
-            return Connection::open_queued(&dialer, token, id, revision, queue).await;
+            return Connection::open_queued(&dialer, token, id, revision, queue, &Map::new()).await;
         }
         let choices = alternatives(id, request).ok_or("Invalid alternative device.")?;
         let wait = queue.ok_or("Missing wait.")?;
@@ -1717,7 +1829,7 @@ impl Devices {
         } else {
             dialer.clone()
         };
-        Connection::open_any(&dialer, token, &choices, wait, async || None)
+        Connection::open_any(&dialer, token, &choices, wait, &Map::new(), async || None)
             .await?
             .map(|(connection, _, _)| connection)
             .ok_or_else(|| LOST.into())
@@ -1729,6 +1841,7 @@ impl Devices {
         id: String,
         mut request: Request,
         options: ConnectOptions,
+        installed: &mut bool,
     ) -> Result<CallToolResult, &'static str> {
         let ConnectOptions {
             capture,
@@ -1738,6 +1851,7 @@ impl Devices {
             metadata: pairs,
             tier,
             keep_nothing,
+            original,
         } = options;
         if request.tool == "connect_device" {
             let revision = request.arguments.get("revision").and_then(Value::as_str);
@@ -1804,7 +1918,8 @@ impl Devices {
             if let Some(package) = install {
                 let token = crate::token::current(&self.token);
                 if let Err(result) =
-                    fetched::install(&mut connection, &self.dialer, &token, package).await
+                    fetched::install(&mut connection, &self.dialer, &token, package, installed)
+                        .await
                 {
                     return Ok(result);
                 }
@@ -1836,6 +1951,14 @@ impl Devices {
             connection.typing = typing.flatten();
             connection.tier = tier;
             connection.keep_nothing = keep_nothing;
+            connection.original = original.or_else(|| {
+                booking.is_none().then(|| {
+                    Arc::new(Original {
+                        metadata: pairs,
+                        ..Original::default()
+                    })
+                })
+            });
             connection.booking = booking.map(str::to_owned);
             state.current = Some(connection);
             ready["capture"] = json!(state.attached());
@@ -1944,7 +2067,7 @@ impl Devices {
             Reply::Done { .. } if request.tool == SAVE_BASELINE => {
                 let mut began = json!({"sessionId":id,"connected":false,
                     "baseline":{"asked":request.arguments["name"],"state":"saving"},
-                    "note":"The hold has ended. Call get_booking until baseline.state is saved or failed."});
+                    "note":"The hold has ended. Check get_booking until baseline.state is saved or failed. Confirm baseline.asked and the complete digest on success. If the result is missing or failed, ask the operator to check the version in the pool and confirm cleanup of the worker slot."});
                 if let Some(booking) = &connection.booking {
                     began["bookingId"] = json!(booking);
                 }
@@ -2055,8 +2178,17 @@ impl Connection {
         token: &str,
         id: &str,
         revision: Option<&str>,
+        filters: &Map<String, Value>,
     ) -> Result<Self, OpenError> {
-        Self::open_queued(&dialer.clone().without_wait(), token, id, revision, None).await
+        Self::open_queued(
+            &dialer.clone().without_wait(),
+            token,
+            id,
+            revision,
+            None,
+            filters,
+        )
+        .await
     }
 
     /// None requires a hub proof that no candidate reached dispatch.
@@ -2065,6 +2197,7 @@ impl Connection {
         token: &str,
         choices: &[(&str, &str)],
         budget: QueueWait,
+        filters: &Map<String, Value>,
         mut refresh: impl AsyncFnMut() -> Option<(String, String)>,
     ) -> Result<Option<(Self, usize, bool)>, OpenError> {
         let wait = match budget {
@@ -2094,6 +2227,7 @@ impl Connection {
             }
             path.push_str(&format!("&candidate={id}.{revision}"));
         }
+        append_grant(&mut path, filters)?;
         let queued = match budget {
             QueueWait::Explicit(_) | QueueWait::Warm(_) => None,
             QueueWait::Automatic(expires) => Some(expires),
@@ -2155,6 +2289,7 @@ impl Connection {
                         typing: None,
                         tier: None,
                         keep_nothing: false,
+                        original: None,
                         routing: routing.filter(|rule| matches!(rule.as_str(), "list" | "warm")),
                         booking: None,
                         adb_opened: false,
@@ -2176,6 +2311,7 @@ impl Connection {
         id: &str,
         revision: Option<&str>,
         queue: Option<u64>,
+        filters: &Map<String, Value>,
     ) -> Result<Self, OpenError> {
         if queue.is_some_and(|n| revision.is_none() || !(1..=LONGEST_WAIT_SECONDS).contains(&n)) {
             return Err("Waiting requires a revision and 1 to 3600 seconds.".into());
@@ -2192,6 +2328,7 @@ impl Connection {
                 path.push_str(&seconds.to_string());
             }
         }
+        append_grant(&mut path, filters)?;
         Self::open_path(dialer, token, id, revision, &path).await
     }
 
@@ -2231,6 +2368,7 @@ impl Connection {
                 typing: None,
                 tier: None,
                 keep_nothing: false,
+                original: None,
                 routing: None,
                 booking: None,
                 adb_opened: false,
@@ -2305,6 +2443,11 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
     let Some(mut connection) = state.current.take() else {
         return failure(LOST);
     };
+    // Keep this hold's channel here so cancellation or a deadline closes it
+    // even if the worker is still blocked.
+    let mut channel = state.channel.take();
+    let handed_over = CancellationToken::new();
+    let retire = handed_over.clone();
     let renews = matches!(job, Job::Verify(_, Some(_)));
     let cancelled = parent.child_token();
     let _stop = cancelled.clone().drop_guard();
@@ -2366,8 +2509,9 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
             )),
             // A device that is watched stays the one that was shared, so there is no group here.
             (Job::Verify(selection, Some(renewal)), Some(capture)) => {
-                let mut renew =
-                    |build, app: &str| renewal.renew(&runtime, &held, build, app, &cancelled);
+                let mut renew = |build, app: &str| {
+                    renewal.renew(&runtime, &held, build, app, &cancelled, || retire.cancel())
+                };
                 let mut data =
                     capture.verify_on(selection, &cancelled, || None, Some(&mut renew), &mut call);
                 // The draft goes with the hold, so that its next verification finds it.
@@ -2387,18 +2531,33 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
         }
         ((!lost.get()).then_some(connection), capture, result)
     });
-    tokio::select! {
-        _ = parent.cancelled() => failure(FLOW_CANCELLED),
-        result = with_deadline(if renews { RENEWED_PLAY_LIMIT } else { PLAY_LIMIT }, work) => match result {
-            Ok(Ok((connection, capture, result))) => {
-                state.current = connection;
-                if renews { state.channel = None; }
-                if capture.is_some() { state.capture = capture; }
-                result.unwrap_or_else(|message| failure(&message))
-            }
-            _ => failure(FLOW_STOPPED),
+    let limit = if renews {
+        RENEWED_PLAY_LIMIT
+    } else {
+        PLAY_LIMIT
+    };
+    let mut work = std::pin::pin!(with_deadline(limit, work));
+    let answer = loop {
+        tokio::select! {
+            biased;
+            _ = parent.cancelled() => return failure(FLOW_CANCELLED),
+            // Retire the old routes at the first handover, even if the second
+            // replay later returns to a device with the same ID and revision.
+            _ = handed_over.cancelled(), if channel.is_some() => channel = None,
+            answer = &mut work => break answer,
         }
+    };
+    let Ok(Ok((connection, capture, result))) = answer else {
+        return failure(FLOW_STOPPED);
+    };
+    if connection.is_some() && !handed_over.is_cancelled() {
+        state.channel = channel;
     }
+    state.current = connection;
+    if capture.is_some() {
+        state.capture = capture;
+    }
+    result.unwrap_or_else(|message| failure(&message))
 }
 
 #[cfg(test)]
@@ -2705,6 +2864,431 @@ mod tests {
         }
     }
 
+    #[test]
+    fn preload_checks_an_explicit_apk_target_before_leaving_the_queue() {
+        let access = FleetDeviceAccess {
+            installs: true,
+            ..keyboard_access()
+        };
+        let devices = Devices::new("http://127.0.0.1:9000", "test", false, access).unwrap();
+        let check = |wanted: Value| {
+            let args = json!({"match":wanted, "installUrl":"https://example.com/app.apk"});
+            devices.check_preload(args.as_object().unwrap())
+        };
+        for target in [
+            json!({"platform":"ios"}),
+            json!({"kind":"simulator"}),
+            json!({"platform":"watchOS","kind":"simulator"}),
+            json!({"platform":"android","kind":"device"}),
+        ] {
+            let refusal = check(target).unwrap_err();
+            assert!(refusal.message.contains("Android emulator"));
+        }
+        assert!(check(json!({"platform":"android","kind":"emulator"})).is_ok());
+    }
+
+    /// Allow the listing and cancellation, but stop at a claim or attach.
+    async fn observe_apk(
+        listener: &tokio::net::TcpListener,
+        requests: &mut Vec<String>,
+        listing: Option<&str>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        loop {
+            let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+            let mut line = String::new();
+            assert!(socket.read_line(&mut line).await.unwrap() > 0);
+            let (status, body) = if line.starts_with("GET /api/v1/devices ") {
+                ("200 OK", listing.unwrap())
+            } else if line.starts_with("POST ") {
+                ("200 OK", "{}")
+            } else {
+                ("403 Forbidden", "{}")
+            };
+            requests.push(line);
+            let mut header = String::new();
+            loop {
+                header.clear();
+                assert!(socket.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+            }
+            let answer = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(answer.as_bytes()).await.unwrap();
+        }
+    }
+
+    #[test]
+    fn apk_direct_pins_are_checked_before_downloading_or_leaving_the_queue() {
+        use crate::download::{tests::Site, trusting};
+        use crate::fleet_mcp::Fleet;
+        use rmcp::model::{CallToolRequestParams, CallToolResponse};
+        use std::sync::atomic::Ordering;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let site = runtime.block_on(Site::start());
+        let access = FleetDeviceAccess {
+            installs: true,
+            private_downloads: true,
+            ..keyboard_access()
+        };
+        let mut devices = Devices::new(&origin, "test", false, access).unwrap();
+        devices.download_tls = Some(trusting(site.certificate.clone()));
+        let fleet = Fleet {
+            client: Arc::new(HttpClient::hub(&origin, "--hub", Some("test")).unwrap()),
+            devices: Some(Arc::new(devices)),
+            permits: Arc::new(tokio::sync::Semaphore::new(2)),
+            standing: Default::default(),
+            connecting: Default::default(),
+            agent: crate::caller::shared(None),
+            suffix: "test".into(),
+            physical: false,
+            screenshots: false,
+            save_flows: false,
+            run: None,
+            baseline: None,
+        };
+        runtime.block_on(async {
+            let (id, revision) = fetched::tests::held();
+            let (other, alt) = ("B".repeat(43), "v".repeat(43));
+            let primary = json!({"sessionId":id,"revision":revision,"platform":"Android","kind":"emulator"});
+            let secondary = json!({"sessionId":other,"revision":alt,"platform":"android","kind":"emulator"});
+            let ios = json!({"sessionId":other,"revision":alt,"platform":"ios","kind":"simulator"});
+            let choices = json!({"sessionId":id,"revision":revision,"waitSeconds":3,
+                "alternatives":[{"sessionId":other,"revision":alt}]});
+            let single = json!({"sessionId":id});
+            let queue = fleet.wait_for_test();
+            for (mut args, rows, code) in [
+                (json!({"sessionId":other,"revision":alt}), json!([ios]), "wrong_target"),
+                (json!({"sessionId":other,"revision":alt,"label":"Test"}), json!([ios]), "wrong_target"),
+                (single.clone(), json!([secondary]), "no_such_device"),
+                (single.clone(), json!([primary,primary]), "stale_revision"),
+                (single.clone(), json!([{"sessionId":id,"revision":revision,"kind":"emulator"}]), "wrong_target"),
+                (json!({"sessionId":id,"revision":alt}), json!([primary]), "stale_revision"),
+                (choices.clone(), json!([primary,ios]), "wrong_target"),
+                (choices.clone(), json!([primary,{"sessionId":other,"revision":revision,"kind":"emulator","platform":"Android"}]), "stale_revision"),
+                (single, json!([primary]), ""),
+                (choices, json!([primary,secondary]), ""),
+            ] {
+                args["installUrl"] = json!(site.address("/app.apk"));
+                let call = CallToolRequestParams::new("connect_device")
+                    .with_arguments(args.as_object().unwrap().clone());
+                let listing = json!({"items":rows}).to_string();
+                let mut requests = Vec::new();
+                let before = site.asked.load(Ordering::SeqCst);
+                let answer = timeout(Duration::from_secs(5), async {
+                    tokio::select! {
+                        reply = fleet.execute(call, CancellationToken::new()) => reply,
+                        () = observe_apk(&listener, &mut requests, Some(&listing)) => unreachable!(),
+                    }
+                }).await.unwrap().unwrap();
+                let CallToolResponse::Complete(answer) = answer else { panic!("missing answer") };
+                assert_eq!(answer.is_error, Some(true));
+                assert_eq!(queue.is_cancelled(), code.is_empty(), "{args}");
+                assert!(requests[0].starts_with("GET /api/v1/devices "));
+                if !code.is_empty() {
+                    assert_eq!(requests.len(), 1);
+                    assert_eq!(site.asked.load(Ordering::SeqCst), before);
+                    assert_eq!(answer.structured_content.unwrap()["code"], code, "{args}");
+                } else {
+                    assert_eq!(site.asked.load(Ordering::SeqCst), before + 1);
+                    assert_eq!(requests.len(), 2);
+                    if args.get("alternatives").is_some() {
+                        assert!(requests[1].contains(&format!("&candidate={id}.{revision}&candidate={other}.{alt} ")));
+                    } else {
+                        assert!(requests[1].starts_with(&format!("GET /api/v1/devices/{id}?revision={revision} ")));
+                    }
+                }
+            }
+
+            let queue = fleet.wait_for_test();
+            let before = site.asked.load(Ordering::SeqCst);
+            let cancelled = CancellationToken::new();
+            cancelled.cancel();
+            let args = json!({"sessionId":id,"installUrl":site.address("/app.apk")});
+            let call = CallToolRequestParams::new("connect_device")
+                .with_arguments(args.as_object().unwrap().clone());
+            let CallToolResponse::Complete(answer) = timeout(Duration::from_secs(5), fleet.execute(call, cancelled)).await.unwrap().unwrap() else {
+                panic!("missing cancellation");
+            };
+            assert_eq!(answer.structured_content.unwrap()["code"], "cancelled");
+            assert!(!queue.is_cancelled());
+            assert_eq!(site.asked.load(Ordering::SeqCst), before);
+        });
+    }
+
+    #[test]
+    fn apk_booking_requires_a_confirmed_emulator_before_attaching() {
+        use crate::download::{tests::Site, trusting};
+        use crate::fleet_mcp::booked;
+
+        // Drop the booking client's own runtime outside the test runtime.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let client = Arc::new(HttpClient::hub(&origin, "--hub", Some("test")).unwrap());
+        runtime.block_on(async {
+            let site = Site::start().await;
+            let access = FleetDeviceAccess {
+                installs: true,
+                private_downloads: true,
+                ..keyboard_access()
+            };
+            let mut devices = Devices::new(&origin, "test", false, access).unwrap();
+            devices.download_tls = Some(trusting(site.certificate.clone()));
+            let cancel = CancellationToken::new();
+            let (id, revision) = fetched::tests::held();
+            let ios = json!({"kind":"simulator","platform":"iOS"});
+            let android = json!({"kind":"emulator","platform":"Android"});
+            for (device, apk, made_here, can_attach) in [
+                (ios.clone(), true, false, false),
+                (
+                    json!({"kind":"physical","platform":"Android"}),
+                    true,
+                    true,
+                    false,
+                ),
+                (json!({"kind":"emulator"}), true, false, false),
+                (Value::Null, true, true, false),
+                (android, true, false, true),
+                (ios, false, false, true),
+            ] {
+                let booking = crate::library::booking_id();
+                let receipt = json!({"sessionId":id,"revision":revision,"device":device});
+                let mut fields = Map::new();
+                if apk {
+                    fields.insert("installUrl".into(), json!(site.address("/app.apk")));
+                }
+                let install = devices.fetch_install(&mut fields, &cancel).await.unwrap();
+                assert_eq!(install.is_some(), apk);
+                let how = booked::How {
+                    rest: fields,
+                    install,
+                    original: made_here.then(Arc::default),
+                };
+                let mut requests = Vec::new();
+                // A compatible receipt reaches the attach endpoint. Stop there, before any transfer.
+                let attach =
+                    booked::attach(&client, &devices, booking.clone(), &receipt, how, &cancel);
+                let result = timeout(Duration::from_secs(5), async {
+                    tokio::select! {
+                        reply = attach => reply,
+                        () = observe_apk(&listener, &mut requests, None) => unreachable!(),
+                    }
+                })
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(result.is_error, Some(true));
+                assert!(!devices.connected().await);
+                if can_attach {
+                    assert_eq!(requests.len(), 1);
+                    assert!(
+                        requests[0].starts_with(&format!("GET /api/v1/bookings/{booking}/attach?"))
+                    );
+                } else {
+                    let content = result.structured_content.unwrap();
+                    assert_eq!(content["code"], "wrong_target", "{content}");
+                    assert_eq!(requests.len(), usize::from(made_here));
+                    if made_here {
+                        assert!(
+                            requests[0]
+                                .starts_with(&format!("POST /api/v1/bookings/{booking}/cancel "))
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn preload_preserves_an_acknowledged_apk_when_watch_fails_or_is_cancelled() {
+        use crate::download::{tests::Site, trusting};
+        use tether_hub_link::agent::{SHARE, WATCHING_OFF};
+        use tether_hub_link::lease::{TOOL, server};
+
+        let site = Site::start().await;
+        for interrupt in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let access = FleetDeviceAccess {
+                installs: true,
+                private_downloads: true,
+                share_live: true,
+                ..keyboard_access()
+            };
+            let mut devices = Devices::new(&origin, "test", false, access).unwrap();
+            devices.download_tls = Some(trusting(site.certificate.clone()));
+            let cancel = CancellationToken::new();
+            let folder = tempfile::tempdir().unwrap();
+            let channel = fetched::tests::channel(folder.path(), Arc::default());
+            let hub = async {
+                let accept = async || {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap())
+                };
+                let mut circuit = accept().await;
+                send(&mut circuit, &Reply::Ready, MAX_REPLY).await.unwrap();
+                let lease: Request = receive(&mut circuit, MAX_REQUEST).await.unwrap();
+                assert_eq!(lease.tool, TOOL);
+                let grant = json!({"key":"k".repeat(43), "allow":channel.allow});
+                send(
+                    &mut circuit,
+                    &Reply::Done {
+                        text: grant.to_string(),
+                    },
+                    MAX_REPLY,
+                )
+                .await
+                .unwrap();
+                let files = async {
+                    let mut streams = tokio::task::JoinSet::new();
+                    server::serve(accept().await, channel, &mut streams).await;
+                    while streams.join_next().await.is_some() {}
+                };
+                let watch = async {
+                    let request: Request = receive(&mut circuit, MAX_REQUEST).await.unwrap();
+                    assert_eq!(request.tool, SHARE);
+                    if interrupt {
+                        cancel.cancel();
+                    } else {
+                        send(
+                            &mut circuit,
+                            &Reply::Failed {
+                                message: WATCHING_OFF.into(),
+                            },
+                            MAX_REPLY,
+                        )
+                        .await
+                        .unwrap();
+                    }
+                    // The connection ends without a second request or another install.
+                    assert!(receive::<Request>(&mut circuit, MAX_REQUEST).await.is_err());
+                };
+                tokio::join!(files, watch);
+            };
+            let (id, revision) = fetched::tests::held();
+            let args =
+                json!({"sessionId":id, "revision":revision, "installUrl":site.address("/app.apk")});
+            let connect =
+                devices.call("connect_device", args.as_object().unwrap().clone(), &cancel);
+            let (_, result) = timeout(Duration::from_secs(10), async {
+                tokio::join!(hub, connect)
+            })
+            .await
+            .unwrap();
+            let result = result.unwrap();
+            assert_eq!(result.is_error, Some(true));
+            let content = result.structured_content.unwrap();
+            assert_eq!(content["installed"], true, "{content}");
+            assert_eq!(content["installedFromUrl"], true);
+            assert_eq!(content["retryable"], false);
+            assert!(content.get("watchUrl").is_none());
+            assert!(!devices.connected().await);
+        }
+        assert_eq!(site.asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn preload_with_watch_waits_for_the_explicit_build_on_the_current_hold() {
+        use tether_hub_link::agent::{ACTIVITY, SHARE};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let access = FleetDeviceAccess {
+            installs: true,
+            share_live: true,
+            ..keyboard_access()
+        };
+        let devices = Devices::new(&origin, "test", false, access).unwrap();
+        let cancel = CancellationToken::new();
+        let call = |tool: &'static str, args: Value| {
+            devices.call(tool, args.as_object().unwrap().clone(), &cancel)
+        };
+        for (letter, build) in [("a", 17), ("b", 28)] {
+            let session = letter.repeat(43);
+            let watch = uuid::Uuid::new_v4().to_string();
+            let hub = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                let mut stream = WsByteStream::new(socket);
+                send(&mut stream, &Reply::Ready, MAX_REPLY).await.unwrap();
+                // Only the explicit install, bracketed by its Watch events, reaches the Mac.
+                for tool in [
+                    SHARE,
+                    ACTIVITY,
+                    ACTIVITY,
+                    "install_app",
+                    ACTIVITY,
+                    "disconnect_device",
+                ] {
+                    let request: Request = receive(&mut stream, MAX_REQUEST).await.unwrap();
+                    assert_eq!(request.tool, tool);
+                    if tool == "install_app" {
+                        assert_eq!(request.build_id(), Some(build));
+                    }
+                    let reply = match tool {
+                        SHARE => Reply::Watching {
+                            id: watch.clone(),
+                            origin: None,
+                        },
+                        "disconnect_device" => Reply::Released,
+                        _ => Reply::Done {
+                            text: "Done".into(),
+                        },
+                    };
+                    send(&mut stream, &reply, MAX_REPLY).await.unwrap();
+                }
+            };
+            let client = async {
+                let attach = json!({"sessionId":session,"revision":"r".repeat(43),
+                    "bookingId":crate::library::booking_id()});
+                let reply = call("connect_device", attach).await.unwrap();
+                let held: Value =
+                    serde_json::from_str(json!(reply)["content"][0]["text"].as_str().unwrap())
+                        .unwrap();
+                assert_eq!(held["sessionId"], session);
+                assert_eq!(held["watchUrl"], format!("{origin}/watch#{watch}"));
+                assert!(held.get("preloadedBuildId").is_none());
+                if letter == "b" {
+                    let previous = json!({"sessionId":"a".repeat(43),"buildId":17});
+                    let rejected = call("install_app", previous).await.unwrap();
+                    assert_eq!(rejected.is_error, Some(true));
+                }
+                let install = json!({"sessionId":held["sessionId"], "buildId":build});
+                assert_ne!(
+                    call("install_app", install).await.unwrap().is_error,
+                    Some(true)
+                );
+                let release = call("disconnect_device", json!({"sessionId":session}))
+                    .await
+                    .unwrap();
+                assert_ne!(release.is_error, Some(true));
+                assert!(!devices.connected().await);
+            };
+            timeout(Duration::from_secs(5), async { tokio::join!(hub, client) })
+                .await
+                .unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn preload_only_on_an_explicit_private_booking_and_never_retry() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2724,11 +3308,12 @@ mod tests {
                 .iter()
                 .find(|tool| tool.name == "connect_device")
                 .unwrap();
+            let fields = &spec.input_schema["properties"];
             let allowed = installs && !share_live;
-            assert_eq!(
-                spec.input_schema["properties"]["preloadBuildId"].is_object(),
-                allowed
-            );
+            assert_eq!(fields["preloadBuildId"].is_object(), allowed);
+            for field in ["installUrl", "installSha256"] {
+                assert_eq!(fields[field].is_object(), installs, "{field}");
+            }
             let connect = |fields: Value| {
                 devices.call(
                     "connect_device",
@@ -2740,14 +3325,18 @@ mod tests {
             if !allowed {
                 let error = connect(args).await.unwrap_err();
                 if share_live {
-                    for word in ["watchUrl", "install_app"] {
+                    let apk = fields["installUrl"]["description"].as_str().unwrap();
+                    assert!(apk.contains("before Watch"));
+                    let booking = fields["bookingId"]["description"].as_str().unwrap();
+                    for word in [
+                        "preloadBuildId",
+                        "watchUrl",
+                        "install_app",
+                        "sessionId",
+                        "library buildId",
+                    ] {
                         assert!(error.message.contains(word));
-                        assert!(
-                            spec.input_schema["properties"]["bookingId"]["description"]
-                                .as_str()
-                                .unwrap()
-                                .contains(word)
-                        );
+                        assert!(booking.contains(word));
                     }
                 }
                 continue;
@@ -3419,6 +4008,10 @@ mod tests {
             let save = json!({"sessionId":id,"name":"shop@2"});
             let refused = call(SAVE_BASELINE, save.clone()).await.unwrap();
             assert_eq!(refused.is_error, Some(true));
+            let problem = refused.structured_content.unwrap();
+            assert_eq!(problem["code"], "baseline_save_refused");
+            assert_eq!(problem["retryable"], false);
+            assert_eq!(problem["error"], SAVE_NAME);
             assert!(devices.state.lock().await.current.is_some());
             let began = json!(call(SAVE_BASELINE, save.clone()).await.unwrap());
             let began: Value =
@@ -3438,6 +4031,85 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lost_save_reply_points_to_the_original_booking() {
+        for interruption in ["lost", "timeout", "cancelled"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let access = FleetDeviceAccess {
+                save_baseline: true,
+                ..keyboard_access()
+            };
+            let devices = Devices::new(&origin, "test", false, access).unwrap();
+            let cancel = CancellationToken::new();
+            let (id, booking) = ("a".repeat(43), crate::library::booking_id());
+            let connect = json!({"sessionId":id,"revision":"b".repeat(43),"bookingId":booking});
+            let hub = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+                let mut stream = WsByteStream::new(ws);
+                send(&mut stream, &Reply::Ready, MAX_REPLY).await.unwrap();
+                stream
+            };
+            let attach = devices.call(
+                "connect_device",
+                connect.as_object().unwrap().clone(),
+                &cancel,
+            );
+            let (mut stream, connected) =
+                timeout(Duration::from_secs(5), async { tokio::join!(hub, attach) })
+                    .await
+                    .unwrap();
+            assert_ne!(connected.unwrap().is_error, Some(true));
+
+            let args = json!({"sessionId":id,"name":"shop@2"});
+            let mut save = std::pin::pin!(devices.call(
+                SAVE_BASELINE,
+                args.as_object().unwrap().clone(),
+                &cancel
+            ));
+            let request: Request = tokio::select! {
+                _ = &mut save => panic!("answered before the save reached the hub"),
+                received = receive(&mut stream, MAX_REQUEST) => received.unwrap(),
+            };
+            assert_eq!(request.tool, SAVE_BASELINE);
+            assert_eq!(json!(request.arguments), json!({"name":"shop@2"}));
+            match interruption {
+                "lost" => drop(stream),
+                "timeout" => {
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(201)).await;
+                    tokio::time::resume();
+                }
+                _ => cancel.cancel(),
+            }
+            let answer = tokio::select! {
+                _ = listener.accept() => panic!("reconnected after a save"),
+                answer = timeout(Duration::from_secs(5), save) => answer.unwrap().unwrap(),
+            };
+            assert_eq!(answer.is_error, Some(true));
+            let problem = answer.structured_content.unwrap();
+            assert_eq!(problem["code"], "outcome_unknown");
+            assert_eq!(problem["outcome"], "unknown");
+            assert_eq!(problem["retryable"], false);
+            let message = problem["error"].as_str().unwrap();
+            for hint in [
+                "get_booking",
+                &booking,
+                "baseline.asked",
+                "shop@2",
+                "baseline.digest",
+                "64 hexadecimal digits",
+                "confirm cleanup",
+                "Do not repeat the save",
+            ] {
+                assert!(message.contains(hint), "{message}");
+            }
+            assert!(!message.contains("connect_device"), "{message}");
+            assert!(!devices.connected().await);
+        }
     }
 
     #[test]

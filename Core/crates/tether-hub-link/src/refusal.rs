@@ -258,7 +258,7 @@ codes! {
     BaselineSaveRefused "baseline_save_refused" [] false
         "The held device was not saved, for the reason the message gives. Nothing changed, and the hold goes on.";
     BaselineSaveFailed "baseline_save_failed" [] false
-        "The save of the held device began and did not finish. There is no version of that name from it, and the device is deleted.";
+        "The hold ended and the save failed. Check the booking receipt for the reason. Ask the operator to check the requested version in the pool and confirm cleanup of the worker slot.";
     PreloadRefused "preload_refused" [] false
         "The build was refused before anything was installed. The hold has ended.";
     PreloadFailed "preload_failed" [] false

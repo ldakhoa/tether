@@ -16,10 +16,12 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use tether_hub_link::settings::Source;
 use tether_service::command::{Problem, check_private_file};
+use tether_service::environment::REQUIRE_DEVICE_POOLS;
 use tether_service::ops::quoted;
 
 use crate::accounts::{self, open_owner};
@@ -113,7 +115,10 @@ pub fn run(
 ) -> Result<(), Problem> {
     let mut terminal = Terminal::open();
     let ask = terminal.as_mut().map(|terminal| terminal as &mut dyn Ask);
-    let variable = |name: &str| std::env::var(name).ok();
+    let variable = |name: &str| match name {
+        REQUIRE_DEVICE_POOLS => crate::fleet::pools_required().then(String::new),
+        _ => std::env::var(name).ok(),
+    };
     run_with(init, settings, front, &variable, ask, out)
 }
 
@@ -132,22 +137,11 @@ struct Found {
 }
 
 impl Found {
-    fn look(folder: &Path) -> Result<Self, String> {
-        if let Err(error) = folder.symlink_metadata()
-            && error.kind() == std::io::ErrorKind::NotFound
-        {
-            return Ok(Self::default());
-        }
-        let state = StateDir::open_to_read(folder).map_err(|error| {
-            format!(
-                "Could not read the state folder {}: {error}",
-                folder.display()
-            )
-        })?;
+    fn look(folder: &Path, require_pools: bool) -> Result<Self, String> {
         settings::own_folder(folder)?;
-        let fleet: Fleet = state.load().map_err(|error| error.to_string())?;
+        let fleet: Fleet = crate::check_saved_state_for(folder, require_pools)?;
         Ok(Self {
-            settings: settings::path(folder).symlink_metadata().is_ok(),
+            settings: existing_settings(&settings::path(folder))?,
             admin: !open_owner::awaits_administrator(&fleet),
             lent: fleet.team.has_open_owner(),
             used: !fleet.hosts.is_empty() || !fleet.invites.is_empty(),
@@ -188,6 +182,9 @@ struct Administrator {
 struct Plan {
     folder: PathBuf,
     found: Found,
+    require_pools: bool,
+    /// A file replaced during confirmation can leave every flag in `found` unchanged.
+    previous: settings::Fingerprint,
     /// The settings the file will hold.
     values: BTreeMap<String, String>,
     /// Those and what the environment adds, as the hub will read them.
@@ -234,6 +231,9 @@ fn run_with(
     out.flush().map_err(written)?;
     if !init.yes && !yes(ask, "Go ahead? [y/N] ")? {
         return Err(Problem::Failed(NOTHING.to_owned()));
+    }
+    if plan.service {
+        plan.service_environment(variable)?;
     }
     let kept = plan.apply(out).map_err(|error| {
         Problem::Failed(format!(
@@ -296,10 +296,13 @@ fn decide(
         ));
     }
     let mut values = given(settings)?;
-    let found = Found::look(&folder)?;
+    let previous = settings::fingerprint(&folder);
+    let require_pools = variable(REQUIRE_DEVICE_POOLS).is_some();
+    let found = Found::look(&folder, require_pools)?;
     found.permit(init.force, &folder, front, named)?;
-    if found.lent {
-        // Its settings go on, apart from the ones given and answered now.
+    if found.lent || (found.unfinished && !init.force) {
+        // The administrator may already have replaced the open owner when setup stopped.
+        // Keep the existing settings unless the operator gives a replacement.
         for (key, value) in settings::read(&folder).map_err(Problem::Failed)? {
             values.entry(key).or_insert(value);
         }
@@ -345,7 +348,15 @@ fn decide(
     for (key, value) in &values {
         effective.set_option(key, value.clone());
     }
-    let needs_certificate = check(&effective, &folder)?;
+    let (needs_certificate, public) = check(&effective, &folder)?;
+    // The environment can make two limits agree for this shell even when the
+    // file alone would be refused by the writer after administrator setup.
+    (settings::SETTINGS.together)(&|key| {
+        values
+            .get(key)
+            .map(|value| (value.clone(), settings::SETTINGS.label(key)))
+    })
+    .map_err(|why| Problem::Usage(format!("{why} {NOTHING}")))?;
     if needs_certificate && init.service {
         // The import needs the state folder, which this refusal must not leave behind.
         return Err(Problem::Failed(format!(
@@ -389,6 +400,8 @@ fn decide(
     let plan = Plan {
         folder,
         found,
+        require_pools,
+        previous,
         values,
         settings: effective,
         administrator,
@@ -398,7 +411,10 @@ fn decide(
         reach,
     };
     if plan.service {
-        plan.check_service(front, variable)?;
+        plan.check_service(front, variable, public.as_ref())?;
+    } else {
+        crate::mail::from_environment(public.as_ref(), variable)
+            .map_err(|why| Problem::Failed(format!("{why} {NOTHING}")))?;
     }
     Ok(plan)
 }
@@ -755,23 +771,25 @@ fn password_in(file: &Path) -> Result<String, Problem> {
     Ok(password.to_owned())
 }
 
-/// Checks the settings as `serve` does before it takes an address. True when only the
-/// certificate of `--https` is missing.
-fn check(settings: &Settings, folder: &Path) -> Result<bool, Problem> {
-    let config = settings.hub_config(None).map_err(Problem::Usage)?;
-    crate::check_config(&config).map_err(|error| Problem::Usage(error.to_string()))?;
+/// Check the settings before taking an address. Return whether the hub still needs a
+/// certificate and the public origin used to prepare mail.
+fn check(settings: &Settings, folder: &Path) -> Result<(bool, Option<Origin>), Problem> {
+    let config = settings
+        .hub_config(std::env::current_exe().ok().as_deref())
+        .map_err(Problem::Usage)?;
+    let public = crate::check_setup(&config).map_err(Problem::Usage)?;
     crate::access::tunnel::check_files(settings)?;
     if crate::access::listener::place(settings, &config)
         .map_err(Problem::Usage)?
         .is_none()
     {
-        return Ok(false);
+        return Ok((false, public));
     }
     if !crate::access::has_certificate(folder) {
-        return Ok(true);
+        return Ok((true, public));
     }
     crate::access::listener::ready(settings, &config)?;
-    Ok(false)
+    Ok((false, public))
 }
 
 fn import_command(front: &Front, settings: &Settings, named: &str) -> String {
@@ -808,22 +826,65 @@ fn absolute(path: &Path) -> PathBuf {
 }
 
 impl Plan {
+    /// Installation gets the folder, not the options that `init` will put in the file.
+    /// Check both the shell used at install time and the variables saved in the unit.
+    fn service_environment(
+        &self,
+        variable: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<tether_service::environment::Environment, Problem> {
+        let unit = crate::service::new_environment(variable)
+            .map_err(|why| Problem::Failed(format!("{why} {NOTHING}")))?;
+        if self.require_pools != unit.kept.iter().any(|(key, _)| key == REQUIRE_DEVICE_POOLS) {
+            return Err(Problem::Failed(format!(
+                "{REQUIRE_DEVICE_POOLS} changed during setup. Review the service settings again. {NOTHING}"
+            )));
+        }
+        let file = Settings::for_folder(&self.folder).with_file_values(self.values.clone());
+        let install = file.clone().with_environment(variable);
+        let saved = file.with_environment(|name| {
+            unit.kept
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        });
+        for setting in settings::TABLE {
+            let Some(name) = setting.variable else {
+                continue;
+            };
+            if setting.key == "state-dir" {
+                continue;
+            }
+            let expected = self.settings.get(setting.key);
+            for actual in [install.get(setting.key), saved.get(setting.key)] {
+                if actual == expected
+                    || setting.path
+                        && actual.map(|path| absolute(Path::new(path)))
+                            == expected.map(|path| absolute(Path::new(path)))
+                {
+                    continue;
+                }
+                return Err(Problem::Failed(format!(
+                    "{name} would change the service's {} setting. Unset {name} or make it match the setup. {NOTHING}",
+                    setting.key
+                )));
+            }
+        }
+        Ok(unit)
+    }
+
     /// What would stop the service, found before anything is written.
     fn check_service(
         &self,
         front: &Front,
         variable: &dyn Fn(&str) -> Option<String>,
+        public: Option<&Origin>,
     ) -> Result<(), Problem> {
         let nothing = |why: String| Problem::Failed(format!("{why} {NOTHING}"));
         tether_service::refuse_root(variable, &format!("{} init", front.program))
             .map_err(nothing)?;
-        tether_service::environment::for_unit(
-            tether_service::Kind::Hub,
-            &[],
-            variable,
-            Path::new("/"),
-        )
-        .map_err(nothing)?;
+        crate::service::check_health_port(&self.settings).map_err(nothing)?;
+        let unit = self.service_environment(variable)?;
+        crate::service::check_mail(public, Some(&unit.kept), variable).map_err(nothing)?;
         // The hub that runs on a folder with an administrator may be the service itself, which
         // its own command replaces in order.
         if !self.found.admin
@@ -949,11 +1010,18 @@ impl Plan {
     fn apply(&self, out: &mut impl Write) -> Result<Option<PathBuf>, String> {
         let state = self.settings.open_state()?;
         settings::own_folder(state.path())?;
+        let _claim = if self.service && !self.found.admin && !self.found.lent {
+            Some(crate::service::claim_folder(state.path())?)
+        } else {
+            None
+        };
         let marker = state.path().join(MARKER);
         {
             let _lock = state.lock().map_err(|error| error.to_string())?;
             // Another setup may have run while this one asked.
-            if Found::look(state.path())? != self.found {
+            if Found::look(state.path(), self.require_pools)? != self.found
+                || settings::fingerprint(state.path()) != self.previous
+            {
                 return Err(format!(
                     "Something else changed {} meanwhile.",
                     state.path().display()
@@ -971,7 +1039,7 @@ impl Plan {
             writeln!(out, "Created the administrator {}.", administrator.email)
                 .map_err(|error| error.to_string())?;
         }
-        let kept = write_settings(&state, &self.values)?;
+        let kept = write_settings(&state, self.previous, &self.values)?;
         // For the links and commands that `host add` prints before the hub has run.
         state
             .update(|fleet| {
@@ -1079,14 +1147,41 @@ impl Plan {
     }
 }
 
+/// A damaged file of our own may be backed up and replaced with `--force`. Refuse other
+/// files and links before assigning an administrator, even for a forced setup.
+fn existing_settings(path: &Path) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(file) if !file.is_file() => Err(format!(
+            "{} is not a regular file. Move it away first.",
+            path.display()
+        )),
+        Ok(file) if file.uid() != tether_service::files::current_user() => {
+            Err(format!("{} belongs to another user.", path.display()))
+        }
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(crate::store::failed("check", path, error).to_string()),
+    }
+}
+
 /// Makes `values` the settings file, through the code and the checks of `config set`. A file with
 /// other settings is kept beside it first; returns where.
 fn write_settings(
     state: &StateDir,
+    previous: settings::Fingerprint,
     values: &BTreeMap<String, String>,
 ) -> Result<Option<PathBuf>, String> {
+    // Administrator setup took its own lock. Recheck the version before making a backup
+    // and keep the same lock through the replacement.
+    settings::own_folder(state.path())?;
+    let lock = state.lock().map_err(|error| error.to_string())?;
+    if settings::fingerprint(state.path()) != previous {
+        return Err(format!(
+            "{FILE} changed during setup. Review the new settings first."
+        ));
+    }
     let path = settings::path(state.path());
-    let exists = path.symlink_metadata().is_ok();
+    let exists = existing_settings(&path)?;
     // An `init` that was stopped after this step wrote the same file.
     if exists && settings::read(state.path()).is_ok_and(|now| now == *values) {
         return Ok(None);
@@ -1097,11 +1192,16 @@ fn write_settings(
         std::fs::remove_file(&path)
             .map_err(|error| format!("Could not replace {}: {error}.", path.display()))?;
     }
-    settings::update(state, |now| {
-        now.clear();
-        now.extend(values.clone());
-        Ok(())
-    })?;
+    settings::update_locked(
+        state,
+        &lock,
+        |now| {
+            now.clear();
+            now.extend(values.clone());
+            Ok(())
+        },
+        write_json,
+    )?;
     Ok(kept)
 }
 
@@ -1109,18 +1209,20 @@ fn write_settings(
 fn keep(path: &Path) -> Result<PathBuf, String> {
     let failed =
         |error: std::io::Error| crate::store::failed("keep a copy of", path, error).to_string();
-    if !path.symlink_metadata().map_err(failed)?.is_file() {
-        return Err(format!(
-            "{} is not a regular file. Move it away first.",
-            path.display()
-        ));
-    }
     let folder = path.parent().unwrap_or(Path::new("."));
     let mut copy = tempfile::Builder::new()
         .prefix(&format!(".{FILE}."))
         .tempfile_in(folder)
         .map_err(failed)?;
-    let mut from = std::fs::File::open(path).map_err(failed)?;
+    let mut from = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(failed)?;
+    let file = from.metadata().map_err(failed)?;
+    if !file.is_file() || file.uid() != tether_service::files::current_user() {
+        return Err(format!("{} changed during setup.", path.display()));
+    }
     std::io::copy(&mut from, copy.as_file_mut()).map_err(failed)?;
     copy.as_file().sync_all().map_err(failed)?;
     let time = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");

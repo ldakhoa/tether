@@ -74,6 +74,65 @@ It includes the lazy YAML comparison module, license notices and compressed asse
 The hub supplies the page shell, so the dashboard distribution alone has no index page.
 Run `make test-web` to check both browser clients and the middleware together.
 
+### Check the dashboard on Linux or macOS
+
+Install `/usr/bin/zip` and put `agent-browser` on PATH with its browser
+installed. Set `AGENT_BROWSER_EXECUTABLE_PATH` to select a local Chrome.
+Run from the repository root.
+
+```sh
+make test-fleet-dashboard JOBS=4
+```
+
+Each test starts a fresh hub on loopback with synthetic accounts. The checks
+cover tablet insets, phone navigation, workspace branding, removed contributors
+and conflicting team changes at desktop and phone widths. This run serves the
+built dashboard without Web Remote, a device daemon or a connected device.
+
+### Check a staged Release build
+
+Run the **Fleet simulator frame** workflow manually on the branch under review.
+The job prints the product and check commit IDs before it builds.
+
+| Suite | Release source | Simulator selection |
+| --- | --- | --- |
+| `installed-current` | Selected commit | Available iPhone 17 runtimes on macOS 26 |
+| `installed-current-27` | Selected commit | iPhone 17 on iOS 27.0 with Xcode 27.2 |
+| `installed` | Original candidate at `473c632b9` | Same selection as `installed-current` |
+
+The Xcode 27 check uses the same developer directory for runtime selection,
+the build and both installed daemons. It stops before building if iOS 27.0
+is missing. The macOS 26 checks prefer iOS 26.3.1 and 27.0. If neither is
+installed, they report the missing versions and exercise the latest
+compatible installed runtime.
+
+The hosted Mac stages the CLI, daemon and dashboard in a temporary directory.
+Every suite checks tablet and phone layouts in Chrome. Both current builds
+run three more checks with local demo hosts. They cover a Mac going offline, starting
+and releasing a stopped device, and two browser accounts competing with an MCP
+client and a queued CI job. The stopped tablet check waits for an unobstructed
+Start button in the same position across two animation frames. It clicks once,
+checks the session and shutdown marker through reload, then ends that session.
+On failure, the picture check reports whether the click reached Start, the page
+showed a start failure and the active device still had its marker.
+
+All three suites exercise keyboard input on disposable iOS simulators. After
+boot, the Mac must have a spare CPU across five consecutive five-second
+intervals before the guest check and again after the guest responds. Both waits
+share 20 minutes. The job reports the host and guest timings separately.
+
+The guest check has seven minutes from its first listing. If a listing times
+out, the check discards the partial response and allows one fresh listing
+within the same deadline. It verifies the same guest and requires three new
+quick responses. A second timeout stops the check. It never repeats a boot
+or an edit.
+
+The approved profile taps the code field by identifier, as in
+the native delegate test. Both profiles wait for three readings of the same
+focused, nonsecure field. The test checks each result before typing again and stops if
+an edit cannot be verified. Check the job log for the runtimes exercised.
+The job does not publish a release.
+
 ### Check browser ownership and tablet layout on a demo Mac
 
 With `agent-browser` on PATH and its browser installed, build both CLIs and the

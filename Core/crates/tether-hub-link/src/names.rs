@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::device_filter::{Version, version};
-use crate::device_traits::slug;
+use crate::device_traits::{slug, valid_model_key};
 use crate::refusal::Code;
 
 /// The word for the newest system there is for what else was asked for.
@@ -340,6 +340,15 @@ impl Names {
 
 /// The keys of the models `name` means.
 fn keys(name: &str, all: &[Model<'_>]) -> Result<BTreeSet<String>, Unfound> {
+    // Only a reported key or a catalog entry has the slash. A label goes through
+    // slug, even when it spells the requested key.
+    if valid_model_key(name) {
+        return all
+            .iter()
+            .any(|model| model.key == name)
+            .then(|| BTreeSet::from([name.to_owned()]))
+            .ok_or_else(|| Unfound::Model(nearest(&slug(name), all)));
+    }
     let asked = slug(name);
     let one_word = !asked.contains('-');
     let family = one_word && !asked.bytes().any(|b| b.is_ascii_digit());

@@ -215,16 +215,22 @@ struct BrowserRequestsTests {
     @Test func aCodeIsSentOnceAndSaysWhetherItWasKept() async throws {
         let list = List([Self.passcode()])
         let requests = Self.requests(list)
-        let arguments = #"{"action":"enter","id":"\#(Self.id.uuidString)","code":"pass-4321","remember":true}"#
+        // The reply includes a decimal revision based on the current time.
+        // A digits-only suffix can match that revision by chance.
+        let suffix = "q7z2"
+        let arguments = #"{"action":"enter","id":"\#(Self.id.uuidString)","code":"pass-\#(suffix)","remember":true}"#
         var output = try await requests.run(Self.call(arguments))
         #expect(try Self.object(output)["result"] as? String == "accepted")
-        #expect(!output.text.contains("4321"))
+        #expect(!output.text.contains(suffix))
         #expect(list.state.withLock { $0.typed.map(\.count) } == [9])
         #expect(list.state.withLock { $0.typed.map(\.remembering) } == [true])
 
         list.state.withLock { $0.outcome = .doneNotSaved }
         output = try await requests.run(Self.call(arguments))
         #expect(try Self.object(output)["result"] as? String == "accepted_not_saved")
+        #expect(!output.text.contains(suffix))
+        #expect(list.state.withLock { $0.typed.map(\.count) } == [9, 9])
+        #expect(list.state.withLock { $0.typed.map(\.remembering) } == [true, true])
 
         list.state.withLock { $0.outcome = .failed("That passcode didn’t work.") }
         #expect(await Self.refusal(requests, arguments) == "That passcode didn’t work.")

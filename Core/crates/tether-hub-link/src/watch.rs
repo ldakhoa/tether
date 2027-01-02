@@ -85,6 +85,8 @@ enum Action {
     Screenshot,
     Query,
     Tap,
+    TurnOn,
+    TurnOff,
     DoubleTap,
     LongPress,
     Pinch,
@@ -148,6 +150,8 @@ impl Activity {
                 || matches!(
                     activity.action,
                     Action::Tap
+                        | Action::TurnOn
+                        | Action::TurnOff
                         | Action::DoubleTap
                         | Action::LongPress
                         | Action::Pinch
@@ -244,6 +248,31 @@ mod tests {
             let mut invalid = valid.clone();
             invalid[field] = value;
             assert!(Activity::parse(&invalid.to_string()).is_none());
+        }
+    }
+
+    #[test]
+    fn switch_activity_allows_only_canonical_names_and_an_optional_touch_point() {
+        for action in ["turn_on", "turn_off"] {
+            let mut event = json!({"flow":1,"step":2,"action":action,"status":"running"});
+            assert!(Activity::parse(&event.to_string()).is_some());
+            event["point"] = json!([0, 1]);
+            event["status"] = json!("passed");
+            let parsed = Activity::parse(&event.to_string()).unwrap();
+            assert_eq!(json!(parsed)["action"], action);
+            for (key, value) in [
+                ("action", json!("turnOn")),
+                ("action", json!("turnOff")),
+                ("point", json!([0.5, 1.01])),
+                ("end", json!([0.5, 0.5])),
+                ("characters", json!(1)),
+                ("id", json!("private")),
+                ("checked", json!(false)),
+            ] {
+                let mut invalid = event.clone();
+                invalid[key] = value;
+                assert!(Activity::parse(&invalid.to_string()).is_none());
+            }
         }
     }
 

@@ -1,6 +1,8 @@
 import io
+import re
 import unittest
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 from check_fleet_slots import CLIPBOARD, EMULATOR, IDENTITY, LEASES, LINK, REQUIRED, SIMULATOR, SLOTS, check
 
@@ -15,6 +17,25 @@ class SlotEvidenceTests(unittest.TestCase):
 
     def report(self):
         return io.BytesIO(ET.tostring(self.root))
+
+    def test_required_cases_still_exist_in_the_test_targets(self):
+        # Fail before booting a simulator when a filtered test was renamed or removed.
+        # Only the actual xUnit reports can prove that it ran once and passed.
+        packages = Path(__file__).resolve().parents[2] / "Packages"
+        functions = {}
+        for group in (SIMULATOR, SLOTS, EMULATOR, IDENTITY, LINK, LEASES):
+            for suite, names in group.items():
+                target = suite.split(".")[0]
+                if target not in functions:
+                    sources = packages / target.removesuffix("Tests") / "Tests" / target
+                    functions[target] = {
+                        name
+                        for path in sources.rglob("*.swift")
+                        for name in re.findall(r"\bfunc\s+(\w+)\s*\(", path.read_text(encoding="utf-8"))
+                    }
+                for case in names:
+                    with self.subTest(suite=suite, case=case):
+                        self.assertTrue(case.split("(")[0] in functions[target], f"Missing {suite}.{case}")
 
     def test_complete_with_unrelated_skipped_suite(self):
         ET.SubElement(ET.SubElement(self.root, "testcase", classname="Android"), "skipped")

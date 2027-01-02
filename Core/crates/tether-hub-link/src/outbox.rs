@@ -3,13 +3,14 @@
 //! The embedding program reports events whether or not the link is up; they wait here, at most
 //! [`EVENT_OUTBOX_LIMIT`] of them, and go to the hub once it is connected and takes them. Events
 //! that do not fit are counted, and the count goes with the next report. A report taken for the
-//! link counts as waiting until the link has written it; if the link drops first, its events go
+//! link waits for a write, and for a negotiated receipt if it carries a save result.
+//! If the link drops first, its events go
 //! back to the front of the queue. The Mac's last memory level is sent again on every connection,
 //! so the hub always knows it.
 //!
 //! The outbox also takes along what waits in files of programs without a link
 //! ([`EventOutbox::carry`]): one process at a time reads a [`Spool`], sends its events a few at a
-//! time, and removes them from the file once the link has written them.
+//! time, and removes them from the file only when delivery completes.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -29,7 +30,7 @@ const SPOOL_INTERVAL: Duration = Duration::from_secs(2);
 /// bounded number of events a minute, and those of the Mac itself come first.
 const SPOOL_BURST: u64 = 16;
 
-/// A report taken for the link and not yet written.
+/// A report still waiting for a write or a save receipt.
 struct Flight {
     events: Vec<HostEvent>,
     dropped: u32,
@@ -37,7 +38,13 @@ struct Flight {
     from: Option<Spool>,
 }
 
-/// Events of a file that the link has written, to be removed from it.
+impl Flight {
+    fn saving(&self) -> bool {
+        self.events.iter().any(HostEvent::ends_save)
+    }
+}
+
+/// Delivered events of a file, to be removed from it.
 #[derive(Clone)]
 struct Written {
     from: Spool,
@@ -49,7 +56,7 @@ struct Written {
 struct Waiting {
     events: VecDeque<HostEvent>,
     dropped: u32,
-    /// The reports taken for the link and not yet written, oldest first.
+    /// The reports still in flight, oldest first. At most one can carry a save.
     flight: VecDeque<Flight>,
     /// The files whose events this outbox takes along.
     spools: Vec<Spool>,
@@ -116,43 +123,65 @@ impl EventOutbox {
         self.ready.notify_one();
     }
 
-    /// Notes that the link wrote the oldest report taken.
-    pub(crate) fn written(&self) {
+    /// Ordinary reports can still go out while a save waits for the hub.
+    /// Finish only the oldest report of the right kind.
+    pub(crate) fn delivered(&self, save: bool) {
         {
             let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(Flight {
-                events,
-                dropped,
-                from: Some(from),
-            }) = waiting.flight.pop_front()
+            let Some(index) = waiting
+                .flight
+                .iter()
+                .position(|report| report.saving() == save)
             else {
                 return;
             };
-            waiting.written.push(Written {
-                from,
-                ids: events.iter().filter_map(spool::id).cloned().collect(),
+            if let Some(Flight {
+                events,
                 dropped,
-            });
+                from: Some(from),
+            }) = waiting.flight.remove(index)
+            {
+                waiting.written.push(Written {
+                    from,
+                    ids: events.iter().filter_map(spool::id).cloned().collect(),
+                    dropped,
+                });
+            }
         }
         self.ready.notify_one();
     }
 
-    /// Queues a report of events that stay in `from` until the link has written them.
+    /// Queues a report of events that stay in `from` until delivery.
     fn take_along(&self, from: Spool, events: Vec<HostEvent>, dropped: u32) -> HostMessage {
+        // A count has no ID to deduplicate. Keep it in the file for the first
+        // ordinary report instead of replaying it on every missing receipt.
+        let dropped = if events.iter().any(HostEvent::ends_save) {
+            0
+        } else {
+            dropped
+        };
         let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
         waiting.flight.push_back(Flight {
             events: events.clone(),
             dropped,
             from: Some(from),
         });
-        HostMessage::Events { events, dropped }
+        HostMessage::Events {
+            events,
+            dropped,
+            receipt: None,
+        }
     }
 
     /// The spools to read, unless events of one are on their way already, and what to remove
     /// from them first.
     fn spools(&self) -> (Vec<Spool>, Vec<Written>) {
         let waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-        if waiting.flight.iter().any(|flight| flight.from.is_some()) {
+        if waiting
+            .flight
+            .iter()
+            .any(|flight| flight.from.is_some() || flight.saving())
+        {
             return Default::default();
         }
         (waiting.spools.clone(), waiting.written.clone())
@@ -163,7 +192,7 @@ impl EventOutbox {
         !waiting.spools.is_empty()
     }
 
-    /// Puts the events of reports taken but not written back at the front of the queue, oldest
+    /// Puts the events of undelivered reports back at the front of the queue, oldest
     /// first, within the limit, and their counts of dropped events back on the count: the link
     /// that took them has ended.
     fn restore(&self) {
@@ -185,7 +214,7 @@ impl EventOutbox {
         }
     }
 
-    /// Waits until every queued event has been written to the link, or `within` has passed;
+    /// Waits until every queued event has been delivered, or `within` has passed;
     /// returns whether nothing waits. Returns at once when no link is sending, such as to a hub
     /// from before event reports.
     pub async fn drained(&self, within: Duration) -> bool {
@@ -208,18 +237,40 @@ impl EventOutbox {
         if waiting.events.is_empty() && waiting.dropped == 0 {
             return None;
         }
-        let count = waiting.events.len().min(EVENTS_PER_MESSAGE);
+        let mut count = waiting.events.len().min(EVENTS_PER_MESSAGE);
+        // A pending save has its own place in flight. Send other events up to the
+        // next save without allowing a second batch to claim that receipt.
+        if waiting.flight.iter().any(Flight::saving)
+            && let Some(next) = waiting
+                .events
+                .iter()
+                .take(count)
+                .position(HostEvent::ends_save)
+        {
+            if next == 0 {
+                return None;
+            }
+            count = next;
+        }
         let events: Vec<HostEvent> = waiting.events.drain(..count).collect();
-        let dropped = std::mem::take(&mut waiting.dropped);
+        let dropped = if events.iter().any(HostEvent::ends_save) {
+            0
+        } else {
+            std::mem::take(&mut waiting.dropped)
+        };
         waiting.flight.push_back(Flight {
             events: events.clone(),
             dropped,
             from: None,
         });
-        Some(HostMessage::Events { events, dropped })
+        Some(HostMessage::Events {
+            events,
+            dropped,
+            receipt: None,
+        })
     }
 
-    /// Whether every event has been written to a link, and what was taken from a file is out of
+    /// Whether every event has been delivered, and what was taken from a file is out of
     /// it. What still waits in a file does not count: another process can take it.
     fn settled(&self) -> bool {
         let waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
@@ -416,14 +467,20 @@ mod tests {
             outbox.push(event(n));
         }
         assert_eq!(outbox.len(), EVENT_OUTBOX_LIMIT);
-        let Some(HostMessage::Events { events, dropped }) = outbox.take() else {
+        let Some(HostMessage::Events {
+            events, dropped, ..
+        }) = outbox.take()
+        else {
             panic!("a report")
         };
         assert_eq!((events.len(), dropped), (EVENTS_PER_MESSAGE, 7));
         // The oldest made room for the newest.
         assert_eq!(events[0].count, Some(7));
         let mut rest = 0;
-        while let Some(HostMessage::Events { events, dropped }) = outbox.take() {
+        while let Some(HostMessage::Events {
+            events, dropped, ..
+        }) = outbox.take()
+        {
             assert_eq!(dropped, 0);
             rest += events.len();
         }
@@ -487,7 +544,7 @@ mod tests {
             assert!(outbox.is_empty());
             // Taken, not written.
             assert!(!outbox.drained(Duration::from_millis(100)).await);
-            outbox.written();
+            outbox.delivered(false);
             assert!(outbox.drained(Duration::from_millis(100)).await);
             session.cancel();
             task.await.unwrap();
@@ -512,7 +569,10 @@ mod tests {
             session.cancel();
             task.await.unwrap();
             outbox.push(event(3));
-            let Some(HostMessage::Events { events, dropped }) = outbox.take() else {
+            let Some(HostMessage::Events {
+                events, dropped, ..
+            }) = outbox.take()
+            else {
                 panic!("a report")
             };
             assert_eq!(dropped, 7);
@@ -563,16 +623,16 @@ mod tests {
             let session = CancellationToken::new();
             let task = tokio::spawn(send_events(outbox.clone(), outgoing, session.clone()));
             assert_eq!(carried(&mut queue).await, [100]);
-            outbox.written();
+            outbox.delivered(false);
             assert_eq!(carried(&mut queue).await, [0, 1, 2]);
             // Taken, not written: still in the file, and not sent twice.
             assert_eq!(spool.oldest(9).0.len(), 3);
             outbox.push(event(101));
             assert_eq!(carried(&mut queue).await, [101]);
             assert!(!outbox.drained(Duration::from_millis(100)).await);
-            outbox.written();
+            outbox.delivered(false);
             until("the file is empty", || spool.oldest(9).0.is_empty()).await;
-            outbox.written();
+            outbox.delivered(false);
             assert!(outbox.drained(Duration::from_secs(30)).await);
             // What comes later goes without a push.
             spool.add(&[event(7)]).unwrap();
@@ -603,7 +663,7 @@ mod tests {
             assert!(none.is_err(), "{none:?}");
             tokio::time::resume();
             // Written right before the link ends: the event is out before the turn is.
-            first.written();
+            first.delivered(false);
             first_session.cancel();
             first_task.await.unwrap();
             until("the file is empty", || spool.oldest(9).0.is_empty()).await;
@@ -631,7 +691,7 @@ mod tests {
                 let next = tokio::time::timeout(Duration::from_secs(1), queue.recv()).await;
                 if let Ok(Some(HostMessage::Events { events, .. })) = next {
                     sent += events.len() as u64;
-                    outbox.written();
+                    outbox.delivered(false);
                 }
             }
             let most = SPOOL_BURST + began.elapsed().as_secs();
@@ -661,7 +721,7 @@ mod tests {
                 assert_eq!(events.len(), 1);
                 assert_eq!(events[0].event, HostEventKind::WorkerPressure);
                 assert_eq!(events[0].reason.as_deref(), Some("warning"));
-                outbox.written();
+                outbox.delivered(false);
                 session.cancel();
                 task.await.unwrap();
             }

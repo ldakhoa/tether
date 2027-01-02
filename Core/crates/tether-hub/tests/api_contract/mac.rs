@@ -30,6 +30,36 @@ use tokio_util::sync::CancellationToken;
 use super::fixtures::png;
 use super::support::StandIn;
 
+/// A Linux host reports an Android emulator. Keep this separate from the Mac
+/// that lends phones, so the guide observes both the system and the lab fields.
+pub struct LinuxWorker;
+
+#[async_trait]
+impl HostActions for LinuxWorker {
+    fn allows_agents(&self) -> bool {
+        true
+    }
+
+    fn agents_only(&self) -> bool {
+        true
+    }
+
+    async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+        Err("No browser on this worker.".into())
+    }
+
+    async fn devices(&self) -> Vec<DeviceSummary> {
+        let mut row = StandIn::new("Worker emulator").devices[0].clone();
+        row.id = "worker-emulator".into();
+        row.platform = "Android".into();
+        row.kind = "emulator".into();
+        row.os_version = Some("35".into());
+        row.state = "unavailable".into();
+        row.unavailable_reason = Some("The image is not installed.".into());
+        vec![row]
+    }
+}
+
 #[derive(Clone)]
 pub struct ScriptedMac {
     base: Arc<StandIn>,

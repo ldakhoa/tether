@@ -2,7 +2,7 @@
 // Each process has a new home, a synthetic token and a loopback device. No local host or agent is needed.
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -21,20 +21,66 @@ const sessionId = pins[0].sessionId;
 const launch = { bundle_id: bundle, environment: { QA_MODE: variable } };
 const clear = 'version: 1\nsteps:\n  - clear_state: ' + bundle + '\n  - launch: ' + bundle + '\n  - visible: Save\n';
 
+const containsPrivateValue = text => text.includes(token) || text.includes(variable);
+const privateMessage = 'A private value appeared in the output.';
+
 function privateOutput(line) {
-  assert(!line.includes(token) && !line.includes(variable), 'A private value appeared in the output.');
+  assert(!containsPrivateValue(line), privateMessage);
+}
+
+// Register before the handshake. A child's close event follows both exit and the last
+// bytes on its pipes. Keep only enough of each stream to catch a value split across writes.
+export function watchMcpExit(child, deadline = 5000) {
+  const closed = new Promise(resolve => child.once('close', resolve));
+  let failed = false;
+  let leaked = false;
+  const overlap = Math.max(token.length, variable.length) - 1;
+  for (const stream of [child.stdout, child.stderr]) {
+    let tail = '';
+    stream.on('data', bytes => {
+      const text = tail + bytes.toString();
+      leaked ||= containsPrivateValue(text);
+      tail = text.slice(-overlap);
+    });
+  }
+  for (const stream of [child, child.stdin, child.stdout, child.stderr]) {
+    stream.on('error', () => { failed = true; });
+  }
+  return async () => {
+    let timer;
+    try {
+      assert(child.exitCode === null && child.signalCode === null, 'MCP exited before EOF.');
+      child.stdin.end();
+      const code = await Promise.race([closed, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('MCP exit deadline expired after EOF.')), deadline);
+      })]);
+      assert(!leaked, privateMessage);
+      assert(!failed, 'MCP process or pipe failed.');
+      assert.equal(code, 0, 'MCP did not exit successfully.');
+    } finally {
+      clearTimeout(timer);
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
+      // Give a killed child time to exit before its temporary home goes away.
+      if (child.exitCode === null && child.signalCode === null) {
+        await Promise.race([closed, new Promise(resolve => { timer = setTimeout(resolve, 1000); })]);
+        clearTimeout(timer);
+      }
+    }
+  };
 }
 
 async function start(t, binary, origin, flags) {
   const cwd = mkdtempSync(join(tmpdir(), 'fleet-client-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  let stop;
+  t.after(async () => {
+    try { await stop?.(); } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
   const env = { HOME: cwd, TETHER_HUB_API_TOKEN: token, TETHER_MCP_NO_LAUNCH: '1' };
   const command = basename(binary) === 'tether' ? ['mcp', 'fleet', origin] : ['mcp', '--hub', origin];
   const child = spawn(binary, [...command, ...flags], { cwd, env });
+  stop = watchMcpExit(child);
   const output = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  let errors = '';
-  child.stderr.setEncoding('utf8').on('data', data => { errors += data; });
-  t.after(() => { child.kill(); privateOutput(errors); });
   let id = 0;
   function send(method, params, notify = false) {
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...(notify ? {} : { id: ++id }), method, params }) + '\n');
@@ -281,16 +327,18 @@ async function commands(t, binary) {
   ]);
 }
 
-assert(process.argv[2], 'Supply the path to a built tether or tether-fleet binary.');
-for (const executable of process.argv.slice(2)) {
-  const binary = resolve(executable);
-  if (basename(binary) === 'tether-fleet') {
-    test('standalone device commands', { timeout: 30000 }, t => commands(t, binary));
-  }
-  for (const flag of Object.keys(optIn)) {
-    test(basename(binary) + ' with only device control and ' + flag, { timeout: 10000 }, t => isolated(t, binary, flag));
-  }
-  for (const [name, flags] of Object.entries(profiles)) {
-    test(basename(binary) + ' MCP ' + name, { timeout: 20000 }, t => exercise(t, binary, flags));
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename)) {
+  assert(process.argv[2], 'Supply the path to a built tether or tether-fleet binary.');
+  for (const executable of process.argv.slice(2)) {
+    const binary = resolve(executable);
+    if (basename(binary) === 'tether-fleet') {
+      test('standalone device commands', { timeout: 30000 }, t => commands(t, binary));
+    }
+    for (const flag of Object.keys(optIn)) {
+      test(basename(binary) + ' with only device control and ' + flag, { timeout: 10000 }, t => isolated(t, binary, flag));
+    }
+    for (const [name, flags] of Object.entries(profiles)) {
+      test(basename(binary) + ' MCP ' + name, { timeout: 20000 }, t => exercise(t, binary, flags));
+    }
   }
 }

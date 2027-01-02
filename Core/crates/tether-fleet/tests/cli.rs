@@ -570,6 +570,10 @@ fn server(status: &str, body: &str, authorized: bool) -> (String, thread::JoinHa
 }
 
 fn exchange(listener: &TcpListener, reply: &str) -> Request {
+    before_ack(listener, reply, |_| {})
+}
+
+fn before_ack(listener: &TcpListener, reply: &str, received: impl FnOnce(&Request)) -> Request {
     let start = Instant::now();
     let mut socket = loop {
         if let Ok((stream, _)) = listener.accept() {
@@ -596,8 +600,10 @@ fn exchange(listener: &TcpListener, reply: &str) -> Request {
     assert!(length < 512 * 1024);
     let mut body = vec![0; length];
     input.read_exact(&mut body).unwrap();
+    let request = Request { headers, body };
+    received(&request);
     let _ = socket.write_all(reply.as_bytes());
-    Request { headers, body }
+    request
 }
 
 #[test]
@@ -2312,10 +2318,22 @@ fn explain_asks_about_a_build_and_about_lab_phones() {
     let answer = explain(&origin, &["--build", "7"], 10);
     assert!(answer.contains("Update it"), "{answer}");
     server.join().unwrap();
-    let (origin, server) = hub("200 OK", r#"{"items":[{"kind":"simulator"}]}"#);
-    let answer = explain(&origin, &["--physical"], 10);
-    assert!(answer.contains("does not lend lab phones"), "{answer}");
-    server.join().unwrap();
+    for action in ["list", "explain"] {
+        let (origin, server) = hub("200 OK", r#"{"items":[{"kind":"simulator"}]}"#);
+        let answer = invoke(
+            cli(home.path())
+                .env("TETHER_HUB_URL", origin)
+                .args(["devices", action, "--physical"]),
+            10,
+        );
+        assert!(
+            answer.contains("does not lend lab phones. Update the hub."),
+            "{answer}"
+        );
+        assert!(!answer.contains("leave out --physical"), "{answer}");
+        let headers = server.join().unwrap().headers.to_ascii_lowercase();
+        assert!(headers.contains("x-tether-real-devices: 1"), "{headers}");
+    }
 
     for args in [&["--build", "0"][..], &["--build", "x"]] {
         explain("http://127.0.0.1:9", args, 2);
@@ -3091,6 +3109,10 @@ fn the_catalog_lists_what_macs_could_make_and_an_older_hub_is_explained() {
         args.extend(wrong);
         let output = at("http://127.0.0.1:1".into(), &args, 2);
         assert!(output.contains(wrong[0]), "{output}");
+        if wrong[0] == "--physical" {
+            assert!(output.contains("devices list --physical"), "{output}");
+            assert!(!output.contains("Leave out --physical"), "{output}");
+        }
     }
 }
 

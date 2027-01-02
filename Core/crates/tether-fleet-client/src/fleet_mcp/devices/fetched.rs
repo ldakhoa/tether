@@ -22,7 +22,7 @@ use crate::lease_channel::{ChannelError, LeaseChannel, OPEN_LIMIT, request_grant
 pub(super) fn schema(fields: &mut Value) {
     fields["installUrl"] = json!({
         "type":"string","minLength":1,"maxLength":download::MAX_ADDRESS,
-        "description":"Only with explicit install permission, for an Android emulator that runs. Not with device or os. An https address of an .apk, which this computer downloads before it claims the device, then installs once, subject to Mac approval. The Mac must allow files of held devices. Never retry an uncertain install."
+        "description":"HTTPS URL of an .apk explicitly approved for a running Android emulator. A match is limited to Android emulators. A booking must confirm one before attachment. Omit device and os. This computer downloads it before claiming the device and installs it once with Mac approval, before Watch starts. The Mac must allow files of held devices. Never substitute a URL for an approved library buildId. Never retry an uncertain install."
     });
     fields["installSha256"] = json!({
         "type":"string","pattern":"^[0-9a-fA-F]{64}$",
@@ -37,6 +37,69 @@ pub(crate) struct Install(tempfile::NamedTempFile);
 pub(crate) type Answer = Result<CallToolResult, McpError>;
 
 impl Devices {
+    fn offers_apk(&self) -> bool {
+        self.tools.iter().any(|tool| {
+            tool.name == "connect_device"
+                && tool.input_schema["properties"]["installUrl"].is_object()
+        })
+    }
+
+    /// Check what the caller already knows before changing a place in line or downloading.
+    pub(super) fn check_apk<'a>(
+        &self,
+        arguments: &'a Map<String, Value>,
+    ) -> Result<Option<(&'a str, Option<&'a str>)>, McpError> {
+        let Some(address) = arguments.get("installUrl") else {
+            if arguments.contains_key("installSha256") {
+                return Err(McpError::invalid_params(
+                    "installSha256 goes with installUrl.",
+                    None,
+                ));
+            }
+            return Ok(None);
+        };
+        if !self.offers_apk() {
+            return Err(McpError::invalid_params(
+                "installUrl needs --allow-installs on a server for virtual devices.",
+                None,
+            ));
+        }
+        if ["device", "os", "reset", "buildId", "preloadBuildId"]
+            .iter()
+            .any(|key| arguments.contains_key(*key))
+        {
+            return Err(McpError::invalid_params(
+                "Omit device, os, reset and buildId with installUrl. Nothing was downloaded.",
+                None,
+            ));
+        }
+        if let Some(wanted) = arguments.get("match")
+            && (wanted.get("kind").is_some_and(|kind| kind != "emulator")
+                || wanted
+                    .get("platform")
+                    .is_some_and(|platform| platform != "android"))
+        {
+            return Err(McpError::invalid_params(
+                "installUrl needs a running Android emulator. Check match.kind and match.platform. Nothing was downloaded.",
+                None,
+            ));
+        }
+        let address = address
+            .as_str()
+            .ok_or_else(|| McpError::invalid_params("installUrl takes text.", None))?;
+        let digest = arguments
+            .get("installSha256")
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| McpError::invalid_params("installSha256 takes text.", None))
+            })
+            .transpose()?;
+        download::check(address, digest)
+            .map_err(|problem| McpError::invalid_params(problem.to_string(), None))?;
+        Ok(Some((address, digest)))
+    }
+
     /// Takes `installUrl` and `installSha256` out of a `connect_device` request and downloads
     /// the package they name. Nothing is claimed here, and nothing is downloaded for a request
     /// that could not install it. An `Err` is the answer of the whole call.
@@ -45,46 +108,22 @@ impl Devices {
         arguments: &mut Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<Option<Install>, Box<Answer>> {
-        let refused = |message: &str| -> Box<Answer> {
-            Box::new(Err(McpError::invalid_params(message.to_owned(), None)))
-        };
-        let (address, sha256) = (
-            arguments.remove("installUrl"),
-            arguments.remove("installSha256"),
-        );
-        let Some(address) = address else {
-            return match sha256 {
-                None => Ok(None),
-                Some(_) => Err(refused("installSha256 goes with installUrl.")),
-            };
-        };
-        // Offered to a server that may install on virtual devices, and to no other.
-        let offered = self.tools.iter().any(|tool| {
-            tool.name == "connect_device"
-                && tool.input_schema["properties"]["installUrl"].is_object()
-        });
-        if !offered
-            || ["preloadBuildId", "reset"]
-                .iter()
-                .any(|key| arguments.contains_key(*key))
-        {
-            return Err(refused("Check the sessionId, enabled tools and arguments."));
-        }
-        let text = |value: Value| value.as_str().map(str::to_owned);
-        let (Some(address), sha256) = (
-            text(address),
-            sha256
-                .map(|digest| text(digest).ok_or_else(|| refused("installSha256 takes text.")))
-                .transpose()?,
-        ) else {
-            return Err(refused("installUrl takes text."));
+        let Some((address, sha256)) = self
+            .check_apk(arguments)
+            .map_err(|error| Box::new(Err(error)))?
+        else {
+            return Ok(None);
         };
         if let Some(occupied) = self.occupied() {
             return Err(Box::new(Ok(occupied)));
         }
         let rules = self.download_rules(Rules::apk);
-        match download::fetch(&address, sha256.as_deref(), &rules, cancel).await {
-            Ok(file) => Ok(Some(Install(file))),
+        match download::fetch(address, sha256, &rules, cancel).await {
+            Ok(file) => {
+                arguments.remove("installUrl");
+                arguments.remove("installSha256");
+                Ok(Some(Install(file)))
+            }
             Err(problem) => Err(Box::new(Ok(coded(
                 &format!("{problem} No device was claimed."),
                 &problem.code().into(),
@@ -114,6 +153,7 @@ pub(super) async fn install(
     dialer: &Dialer,
     token: &str,
     install: Install,
+    installed: &mut bool,
 ) -> Result<(), CallToolResult> {
     let before = |error: ChannelError| not_installed(&error, false);
     let grant = request_grant(&mut connection.stream)
@@ -138,9 +178,25 @@ pub(super) async fn install(
         .install(&name)
         .await
         .map_err(|error| not_installed(&error, true))?;
+    *installed = true;
     // The room is wanted back now. The hold's files go with it anyway.
     let _ = channel.delete(&name).await;
     Ok(())
+}
+
+/// The Mac acknowledged the APK. Losing the hold afterwards must not suggest another install.
+pub(super) fn installed_then_disconnected(message: &str) -> CallToolResult {
+    let mut result = coded(
+        &format!(
+            "The APK was installed, then the hold ended. Do not repeat the install. {message}"
+        ),
+        &super::sentence_code(message).into(),
+    );
+    if let Some(content) = &mut result.structured_content {
+        content["installed"] = json!(true);
+        content["installedFromUrl"] = json!(true);
+    }
+    result
 }
 
 /// What a connect hears whose package could not be installed, `installing` once the Mac was

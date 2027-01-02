@@ -1,6 +1,6 @@
 // What a container worker can offer and what happens to the device after a crash.
 import assert from 'node:assert/strict'
-import { APP } from '../fleet-linux-worker/fleet.mjs'
+import { checkPackages } from '../fleet-linux-worker/fleet.mjs'
 
 export async function checkNoScreen(fleet, items) {
     // The operator enabled the channel. A container has still pictures and input,
@@ -31,13 +31,7 @@ async function checkGuest(fleet, slot, installed) {
     assert.ok(slot.device && slot.generation, 'the lease needs a device and generation')
     const kept = await fleet.kept()
     for (const kind of resources) assert.ok(kept[kind].includes(slot.device), `missing guest in ${kind}`)
-    // A failed launch or an unavailable package manager cannot prove a clean guest.
-    const serial = await fleet.serial(slot.slot)
-    const { status, stdout } = await fleet.adb(slot.slot, ['-s', serial, 'shell', 'pm', 'list', 'packages'])
-    assert.equal(status, 0, 'could not list the packages')
-    const packages = stdout.split(/\r?\n/)
-    assert.ok(packages.includes('package:android'), 'missing Android system package')
-    assert.equal(packages.includes(`package:${APP}`), installed, 'unexpected sample app installation')
+    await checkPackages(fleet, slot, installed)
 }
 
 export async function markLease(fleet) {

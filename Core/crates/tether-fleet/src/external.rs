@@ -20,7 +20,7 @@ pub const OPTIONS: &[Opt] = &[
     ),
     Opt::flag(
         "timings",
-        "Print local device grant and boot timings to stderr as JSON.",
+        "Print local grant, boot, simulator lookup and ownership timings to stderr as JSON.",
     ),
     Opt::value("mac", "name", "Fleet name of the local Mac."),
     Opt::value("device", "name", "Exact Fleet device name."),
@@ -36,7 +36,11 @@ pub const OPTIONS: &[Opt] = &[
 ];
 
 /// Fleet identity and driver address. Only the latter goes into the command environment.
-pub fn devices(android: bool, shutdown: bool) -> Result<Vec<(String, String)>, String> {
+pub fn devices(
+    android: bool,
+    shutdown: bool,
+    active: &mut dyn FnMut(Duration) -> bool,
+) -> Result<Vec<(String, String)>, String> {
     if android {
         let tools = Sdk::locate();
         if shutdown {
@@ -85,12 +89,16 @@ pub fn devices(android: bool, shutdown: bool) -> Result<Vec<(String, String)>, S
             command.env("DEVELOPER_DIR", path);
         }
         let set = std::env::var_os("TETHER_SIM_DEVICE_SET");
-        simulator_inventory(&mut command, set.as_deref().map(std::path::Path::new))?;
+        simulator_inventory(
+            &mut command,
+            set.as_deref().map(std::path::Path::new),
+            shutdown,
+        )?;
         // A newly booted CoreSimulator set may still be busy servicing
         // launch requests. Bound one read, then require the exact native
         // identity and a fresh lease proof before dispatch as usual.
         let limit = if shutdown { 12 } else { 60 };
-        read_simulators(&mut command, shutdown, Duration::from_secs(limit))
+        read_simulators(&mut command, shutdown, Duration::from_secs(limit), active)
     }
 }
 
@@ -156,12 +164,27 @@ fn read_simulators(
     command: &mut std::process::Command,
     shutdown: bool,
     limit: Duration,
+    active: &mut dyn FnMut(Duration) -> bool,
 ) -> Result<Vec<(String, String)>, String> {
-    let start = std::time::Instant::now();
-    match probe::read(command, limit, 8 * 1024 * 1024) {
+    let start = Instant::now();
+    let reply = probe::read_while(command, limit, 8 * 1024 * 1024, active);
+    inventory_result(reply, shutdown, start.elapsed(), limit)
+}
+
+fn inventory_result(
+    reply: Option<(bool, String)>,
+    shutdown: bool,
+    elapsed: Duration,
+    limit: Duration,
+) -> Result<Vec<(String, String)>, String> {
+    // A successful exit can become visible after the last poll. Never
+    // use a late listing as evidence for dispatch.
+    if elapsed >= limit {
+        return Err("Simulator inventory deadline exceeded.".into());
+    }
+    match reply {
         Some((true, json)) => simulators(&json, shutdown),
         Some((false, _)) => Err("Cannot list available simulators with simctl.".into()),
-        None if start.elapsed() >= limit => Err("Simulator inventory deadline exceeded.".into()),
         None => Err("Cannot read simulator inventory.".into()),
     }
 }
@@ -183,15 +206,25 @@ fn configured(folder: &std::path::Path) -> Result<Vec<(String, String)>, String>
 fn simulator_inventory(
     command: &mut std::process::Command,
     set: Option<&std::path::Path>,
+    shutdown: bool,
 ) -> Result<(), String> {
     command.arg("simctl");
-    if let Some(path) = set.filter(|p| !p.as_os_str().is_empty()) {
+    let set = set.filter(|p| !p.as_os_str().is_empty());
+    if let Some(path) = set {
         if !path.is_absolute() || !path.is_dir() {
             return Err("TETHER_SIM_DEVICE_SET must name an existing absolute directory.".into());
         }
         command.arg("--set").arg(path);
     }
-    command.args(["list", "devices", "available", "--json"]);
+    // On shared Macs the default set can contain many stopped simulators.
+    // Request only running rows when matching a live local identity. Keep
+    // explicit sets scoped and still check state, availability and ID below.
+    let filter = if shutdown || set.is_some() {
+        "available"
+    } else {
+        "booted"
+    };
+    command.args(["list", "devices", filter, "--json"]);
     Ok(())
 }
 
@@ -255,6 +288,28 @@ fn emulators(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_complete_inventory_still_has_to_arrive_before_the_deadline() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        let limit = Duration::from_secs(60);
+        let payload = serde_json::json!({
+            "devices": {"ios": [{"udid": id, "state": "Booted"}]}
+        });
+        let read =
+            |elapsed| inventory_result(Some((true, payload.to_string())), false, elapsed, limit);
+        assert_eq!(
+            read(limit - Duration::from_millis(1)).unwrap(),
+            vec![(id.to_owned(), id.to_owned())]
+        );
+        for elapsed in [limit, limit + Duration::from_millis(1)] {
+            assert_eq!(
+                read(elapsed),
+                Err("Simulator inventory deadline exceeded.".into())
+            );
+        }
+    }
+
     #[test]
     fn inventory_errors_do_not_expose_output_or_retry() {
         let root = tempfile::tempdir().unwrap();
@@ -263,7 +318,9 @@ mod tests {
             .current_dir(root.path())
             .args(["-c", "echo started >> attempts; exec /bin/sleep 10"]);
         assert_eq!(
-            read_simulators(&mut command, false, Duration::from_millis(500)),
+            read_simulators(&mut command, false, Duration::from_millis(500), &mut |_| {
+                true
+            }),
             Err("Simulator inventory deadline exceeded.".into())
         );
         assert_eq!(
@@ -273,13 +330,13 @@ mod tests {
         let mut failed = probe::command("/bin/sh");
         failed.args(["-c", "echo private; exit 1"]);
         assert_eq!(
-            read_simulators(&mut failed, false, Duration::from_secs(2)),
+            read_simulators(&mut failed, false, Duration::from_secs(2), &mut |_| true),
             Err("Cannot list available simulators with simctl.".into())
         );
         let mut malformed = probe::command("/bin/echo");
         malformed.arg("private");
         assert_eq!(
-            read_simulators(&mut malformed, false, Duration::from_secs(2)),
+            read_simulators(&mut malformed, false, Duration::from_secs(2), &mut |_| true),
             Err("Invalid simctl JSON.".into())
         );
     }
@@ -289,11 +346,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let set = root.path().join("Fleet devices");
         let mut command = std::process::Command::new("xcrun");
-        assert!(simulator_inventory(&mut command, Some(&set)).is_err());
-        assert!(simulator_inventory(&mut command, Some(std::path::Path::new("."))).is_err());
+        assert!(simulator_inventory(&mut command, Some(&set), false).is_err());
+        assert!(simulator_inventory(&mut command, Some(std::path::Path::new(".")), false).is_err());
         std::fs::create_dir(&set).unwrap();
         let mut command = std::process::Command::new("xcrun");
-        simulator_inventory(&mut command, Some(&set)).unwrap();
+        simulator_inventory(&mut command, Some(&set), false).unwrap();
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             [
@@ -306,9 +363,20 @@ mod tests {
                 "--json"
             ]
         );
-        let mut command = std::process::Command::new("xcrun");
-        simulator_inventory(&mut command, None).unwrap();
-        assert_eq!(command.get_args().nth(1).unwrap(), "list");
+    }
+
+    #[test]
+    fn only_a_running_shared_match_asks_for_the_booted_subset() {
+        for (shutdown, filter) in [(true, "available"), (false, "booted")] {
+            for set in [None, Some(Path::new(""))] {
+                let mut command = std::process::Command::new("xcrun");
+                simulator_inventory(&mut command, set, shutdown).unwrap();
+                assert_eq!(
+                    command.get_args().collect::<Vec<_>>(),
+                    ["simctl", "list", "devices", filter, "--json"]
+                );
+            }
+        }
     }
 
     #[test]

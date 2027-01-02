@@ -17,14 +17,14 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { cpus } from 'node:os'
+import { cpus, totalmem } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { checkDisplay, decodeMotion, describeChanges, scrollReport } from './timing.mjs'
+import { checkCodec, checkDisplay, decodeMotion, describeChanges, scrollReport } from './timing.mjs'
 import { attach } from '../../../Fleet/Client/device.ts'
 import { bookingId, fleetClient } from '../../../Fleet/Client/fleet.ts'
 import { compare, jpegSize, pause, picture, readAndroid, Screen, units } from './screen.mjs'
-import { dashboard } from './browser.mjs'
+import { dashboard, pinEmulator } from './browser.mjs'
 import { compareClients } from '../fleet-linux-worker/clients.mjs'
 
 const run = promisify(execFile)
@@ -107,22 +107,31 @@ function emulator() {
     }
     throw new Error('no emulator of this check runs')
 }
+let guest
+let holding = false
 const adb = (...args) => {
-    const { port } = emulator()
+    const { port } = guest()
     return [join(sdk, 'platform-tools/adb'), '-L', `localfilesystem:${join(state, 'slots/1/daemon/FleetWorld/adb.sock')}`,
         '-s', `emulator-${port}`, ...args]
 }
+// A failed command can include its arguments and the partial response.
+const activity = async (query, remaining) => {
+    const [program, ...args] = adb('exec-out', query)
+    const { stdout } = await run(program, args, { env, timeout: remaining ? remaining() : 120_000 })
+        .catch(() => { throw Error('activity unavailable') })
+    guest()
+    return stdout
+}
 /// The activity in front, without the numbers that Android gives it.
-const resumed = async () => {
-    const [program, ...args] = adb('exec-out', 'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity')
-    const said = await command(program, ...args)
-    return said.match(/ u0 (\S+)/)?.[1] ?? assert.fail(`no activity in front: ${said}`)
+const resumed = async remaining => {
+    const said = await activity('dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity', remaining)
+    return said.match(/ u0 (\S+)/)?.[1] ?? assert.fail('no activity in front')
 }
 /// What Android has in front and how it holds the screen, for the log of a failed step.
 const front = async () => {
-    const [program, ...args] = adb('exec-out', 'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity; ' +
+    const said = await activity('dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity; ' +
         "dumpsys window displays | grep -E 'Display: |mCurrentRotation|mUserRotation|mLastOrientation|mCurrentFocus|mDisplayFrozen'")
-    return (await command(program, ...args)).trim().replace(/\s+/g, ' ')
+    return said.trim().replace(/\s+/g, ' ')
 }
 /// Seconds of processor time a process has used.
 const processor = pid => {
@@ -154,7 +163,14 @@ function shown(screen, name) {
 /// gives a device that was turned to the left as the person holds it.
 function screencap() {
     const [program, ...args] = adb('exec-out', 'screencap -p')
-    return checkedPng(execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 }))
+    let png
+    try {
+        png = execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000, stdio: 'pipe' })
+    } catch {
+        throw Error('Android screenshot unavailable')
+    }
+    guest()
+    return checkedPng(png)
 }
 function checkedPng(png) {
     assert.ok(png.subarray(1, 4).toString() === 'PNG' && png.subarray(-8, -4).toString() === 'IEND', 'incomplete Android screenshot')
@@ -174,10 +190,13 @@ async function decode(data, codec, remaining, turn = '') {
     assert.equal(stdout.length, WIDE * HIGH, 'expected one complete picture')
     return stdout
 }
+const readDevice = remaining => readAndroid(adb, env, remaining)
 async function captureAndroid(remaining, turn = '') {
     // Keep PNG compression on a busy emulator out of the 15 s comparison.
-    const { input, pixels } = await readAndroid(adb, env, remaining)
-    return decode(pixels, input, remaining, turn)
+    const { input, pixels } = await readDevice(remaining)
+    const image = await decode(pixels, input, remaining, turn)
+    guest()
+    return image
 }
 /// Until the screen stands still.
 const still = async screen => {
@@ -195,6 +214,7 @@ let device
 let screen
 let failure
 try {
+    if (measure) say(`      runner has ${cpus().length} logical processors and ${Math.floor(totalmem() / 2 ** 20)} MiB of memory`)
     // --- A hub and one worker ---
     const password = secret(randomBytes(18).toString('hex'))
     let cookie = ''
@@ -256,6 +276,10 @@ try {
         for (const [tool, args] of [['boot_device'], ['launch_app', { bundle_id: 'com.android.settings' }]]) {
             const done = await device.call(tool, args)
             assert.equal(done.status, 'done', `${tool}: ${JSON.stringify(done)}`)
+            if (tool === 'boot_device') {
+                guest = pinEmulator(emulator(), emulator, 'held')
+                holding = true
+            } else guest()
         }
     })
 
@@ -284,10 +308,10 @@ try {
 
     if (measure || profile === 'phone-live') {
         const display = await command(...adb('exec-out', 'wm size; wm density'))
-        checkDisplay(profile, display, emulator().gpu)
+        checkDisplay(profile, display, guest().gpu)
     }
-    const scroll = async sample => {
-        const { pid, gpu } = emulator()
+    const scroll = async (sample, query = '') => {
+        const { pid, gpu } = guest()
         if (measure) await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings reset'))
         const [began, used, from] = [performance.now(), processor(pid), screen.pictures.length]
         const answers = []
@@ -302,15 +326,21 @@ try {
             await screen.until('a picture of the scroll', 10, () => screen.pictures.length > seen)
             delays.push(screen.pictures[seen].at - started)
             await pause(400)
-            swipes.push({ started, ended: performance.now(), begin: replies[0].at, move: replies[1].at })
+            swipes.push({
+                started, ended: performance.now(), begin: replies[0].at,
+                moveSent: replies[1].sentAt, move: replies[1].at,
+            })
         }
         const seconds = (performance.now() - began) / 1000
         const during = screen.pictures.slice(from)
         const emulatorCpu = (processor(pid) - used) / seconds
+        guest()
         let changes = ''
         if (measure) {
             const stats = await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings'))
-            const visible = decodeMotion(screen.pictures.slice(0, from + during.length), from, swipes, WIDE, HIGH)
+            guest()
+            const pictures = screen.pictures.slice(0, from + during.length)
+            const visible = decodeMotion({ query, hello: screen.hello, pictures }, from, swipes, WIDE, HIGH)
             const report = scrollReport({
                 sample, codec: screen.hello.codec, profile, gpu, seconds, emulatorCpu, stats,
                 pictures: during, swipes, visible,
@@ -412,10 +442,11 @@ try {
         await until('the socket to close', 10, () => screen.closed)
         screen = await until('the next socket', 20, () => Screen.open(origin, token, id, query))
         await screen.until('a picture', 15, () => screen.pictures.length)
+        checkCodec(query, screen)
     }
     await step('JPEG shows the same as H.264, turned and upright', async () => {
         await reopen('?codec=jpeg&fps=10')
-        assert.deepEqual([screen.hello.codec, screen.hello.orientation], ['jpeg', 'landscape_left'])
+        assert.equal(screen.hello.orientation, 'landscape_left')
         await still(screen)
         assert.deepEqual(jpegSize(screen.pictures.at(-1).data), [screen.hello.width, screen.hello.height])
         const sideways = compare(shown(screen, 'turned'), turned).apart
@@ -448,31 +479,37 @@ try {
             await reopen(query)
             await still(screen)
             for (let i = 1; i <= 3; i++) {
-                await step('repeat the scroll with ' + screen.hello.codec, () => scroll(`warm-${i}`))
+                await step('repeat the scroll with ' + screen.hello.codec, () => scroll(`warm-${i}`, query))
             }
+            checkCodec(query, screen)
         }
     }
 
     // --- The end of the hold ---
     await step('the hold ends in the middle of a drag, and the next device is a new one', async () => {
-        const before = emulator().pid
+        const before = guest().pid
         await screen.touch('begin', [0.5, 0.5])
+        guest()
+        holding = false
         await device.close()
         await until('the end of the screen', 20, () => screen.ended && screen.closed)
         assert.equal(screen.ended.code, 'hold_ended')
         await assert.rejects(Screen.open(origin, token, id))
         await until('the old emulator to end', 60, () => !existsSync(`/proc/${before}`))
         await until('the next device', 600, async () => (await client.devices({ platform: 'android', capabilities: 'screen' })).length)
-        assert.notEqual(emulator().pid, before)
+        const next = emulator()
+        assert.notEqual(next.pid, before)
+        guest = pinEmulator(next, emulator)
     })
     await step('the signed-in dashboard holds the new emulator and swipes on its screen', async () => {
         const account = await fetch(origin + '/api/account', { headers: { cookie } })
         assert.equal(account.status, 200)
         const tokenId = (await account.json()).tokens.find(one => one.name === 'Watcher').id
         const web = process.env.CHECK_WEB
-        const id = web ? await dashboard({ origin, password, until, captured, small }) : bookingId()
+        const id = web ? await dashboard({ origin, password, until, readDevice, decode, resumed, guest, say }) : bookingId()
         const booking = new URL('/api/account/bookings/' + id, origin)
         if (!web) {
+            guest()
             const response = await fetch(booking, {
                 method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
                 body: JSON.stringify({ platform: 'android', baseline: 'pixel@1', tokenId, capabilities: 'screen',
@@ -540,8 +577,12 @@ try {
 } catch (error) {
     failure = error
     say(`FAIL  ${error.stack}${error.cause ? `\n${error.cause}` : ''}`)
-    say(`      in front: ${await front().catch(({ message }) => message)}`)
-    say(`      messages: ${JSON.stringify(screen?.messages.filter(one => one.type !== 'accepted').slice(-8))}`)
+    // The original socket belongs to the first hold. After Chrome closes,
+    // Android may already be retiring the second device.
+    if (holding) {
+        say(`      in front: ${await front().catch(() => 'activity unavailable')}`)
+        say(`      messages: ${JSON.stringify(screen?.messages.filter(one => one.type !== 'accepted').slice(-8))}`)
+    }
 }
 screen?.close()
 await device?.close().catch(() => undefined)

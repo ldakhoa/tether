@@ -19,11 +19,13 @@ use hyper_util::rt::TokioIo;
 use tether_components::Platform;
 use tether_hub_link::admission;
 use tether_hub_link::capacity::{MacCapacity, StartLimit};
+use tether_hub_link::device_filter::DeviceFilter;
 use tether_hub_link::protocol::{
     CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HOLDER_AGENT, HOLDER_MEMBER, HubMessage, LOAD_INTERVAL,
     LoadReport, MemberRef, WorkerBackend, WorkerPreparation,
 };
 use tether_hub_link::refusal::Code;
+use tether_service::environment::REQUIRE_DEVICE_POOLS;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_util::sync::CancellationToken;
@@ -188,7 +190,8 @@ pub struct HostFeatures {
 /// Whether a Mac that said `features` in its hello offers lab phones the hub accepts: only a
 /// Mac that serves agents and nobody else, and never a single-use guest.
 pub fn lab_devices(features: &HostFeatures) -> bool {
-    features.lab_devices
+    features.system.is_mac()
+        && features.lab_devices
         && features.sessions
         && features.admission
         && features.device_agent
@@ -340,6 +343,8 @@ pub struct LiveHost {
     removals: ControlReplies<tether_hub_link::baseline::removal::Answer>,
     pending_circuits: usize,
     agent_leases: HashMap<String, AgentSlot>,
+    /// No longer connected, but still listed by this Mac under the original session ID.
+    cleaning: HashMap<String, Cleaning>,
     queue: queue::Queue,
     agent_revisions: HashMap<String, String>,
     /// What a hold's lease channel can do on this Mac: only on a Mac that serves agents.
@@ -355,6 +360,24 @@ enum AgentPhase {
     Observed(Option<String>),
 }
 
+impl AgentPhase {
+    /// Follow the first agent session after dispatch. Once it changes, a later
+    /// appearance of the same identifier cannot establish continuity.
+    fn follows(&mut self, row: &DeviceSummary) -> bool {
+        match (&*self, &row.session) {
+            (Self::Reserved, _) | (Self::Dispatched, None) => true,
+            (Self::Dispatched, Some(session)) if session.holder == HOLDER_AGENT => {
+                *self = Self::Observed(session.id.clone());
+                true
+            }
+            (Self::Observed(id), Some(session)) => {
+                session.holder == HOLDER_AGENT && *id == session.id
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AgentPurpose {
     Automation,
@@ -362,9 +385,35 @@ enum AgentPurpose {
 }
 
 /// Keep the platform at grant. A worker can withdraw its inventory during cleanup.
+#[derive(Clone)]
 struct SlotOwner {
     principal: String,
     platform: Option<Platform>,
+}
+
+/// Only the account charge survives the relay. This grants no access to the device.
+struct Cleaning {
+    owner: SlotOwner,
+    revision: String,
+    session: String,
+}
+
+impl Cleaning {
+    fn listed(
+        &self,
+        device: &str,
+        revisions: &HashMap<String, String>,
+        devices: &[DeviceSummary],
+    ) -> bool {
+        revisions.get(device) == Some(&self.revision)
+            && devices
+                .iter()
+                .find(|row| row.id == device)
+                .and_then(|row| row.session.as_ref())
+                .is_some_and(|hold| {
+                    hold.holder == HOLDER_AGENT && hold.id.as_ref() == Some(&self.session)
+                })
+    }
 }
 
 #[derive(Default)]
@@ -414,7 +463,13 @@ enum AgentSlot {
         rules: Arc<pools::Pools>,
     },
     /// Being let go: the Mac has not yet released the device, so it still counts for its account.
-    Releasing { owner: Option<SlotOwner> },
+    Releasing {
+        owner: Option<SlotOwner>,
+        /// Keep the first observation for the release receipt, even if that session ends.
+        phase: AgentPhase,
+        /// Losing the session ends attribution, never the terminal exchange.
+        continuous: bool,
+    },
     /// A device that is being made for a booking and has no id yet (see [`creation`]).
     Making { owner: Option<SlotOwner> },
 }
@@ -426,7 +481,7 @@ impl AgentSlot {
 
     fn claim(&self) -> Option<&SlotOwner> {
         match self {
-            Self::Active { owner, .. } | Self::Releasing { owner } | Self::Making { owner } => {
+            Self::Active { owner, .. } | Self::Releasing { owner, .. } | Self::Making { owner } => {
                 owner.as_ref()
             }
         }
@@ -436,16 +491,19 @@ impl AgentSlot {
 /// The accounts that held devices on a Mac whose connection is `gone` have room again: their
 /// requests waiting for any other Mac try again.
 fn wake_owners(hosts: &HashMap<String, LiveHost>, gone: &LiveHost) {
-    let owners: HashSet<&String> = gone
-        .agent_leases
-        .values()
-        .filter_map(AgentSlot::owner)
-        .collect();
+    let owners: HashSet<_> = gone.claims().map(|owner| &owner.principal).collect();
     for owner in owners {
         for host in hosts.values() {
             host.queue.wake_owner(owner);
         }
     }
+}
+
+/// What a direct claim needs at dispatch. A device revision alone does not pin its labels.
+#[derive(Default)]
+pub(crate) struct DirectGrant<'a> {
+    pub limit: Option<Duration>,
+    pub filter: Option<(&'a str, &'a DeviceFilter)>,
 }
 
 /// Exclusive for the lifetime of one authenticated request, including the wait
@@ -486,7 +544,7 @@ pub(crate) struct KeptLease {
 impl Drop for KeptLease {
     fn drop(&mut self) {
         self.shared
-            .end_agent_lease(&self.host, self.connection, &self.device);
+            .end_agent_lease(&self.host, self.connection, &self.device, None);
     }
 }
 
@@ -610,13 +668,14 @@ impl<'a> AgentLease<'a> {
             .map(MacCapacity::longest_start)
     }
 
+    fn expiry(&self) -> Option<tokio::time::Instant> {
+        let booking = self.booking_deadline.as_ref().map(|until| *until.borrow());
+        self.expires_at.into_iter().chain(booking).min()
+    }
+
     pub(crate) fn expired(&self) -> bool {
-        self.expires_at
+        self.expiry()
             .is_some_and(|until| tokio::time::Instant::now() >= until)
-            || self
-                .booking_deadline
-                .as_ref()
-                .is_some_and(|deadline| tokio::time::Instant::now() >= *deadline.borrow())
     }
 
     /// A single-use Mac may withdraw its inventory before acknowledging
@@ -634,7 +693,10 @@ impl<'a> AgentLease<'a> {
             return false;
         };
         let AgentSlot::Active {
-            revision, owner, ..
+            revision,
+            owner,
+            phase,
+            ..
         } = slot
         else {
             return false;
@@ -642,9 +704,12 @@ impl<'a> AgentLease<'a> {
         if revision != &self.revision {
             return false;
         }
-        let owner = owner.take();
-        self.note_hold(Some(slot));
-        *slot = AgentSlot::Releasing { owner };
+        self.note_hold(phase);
+        *slot = AgentSlot::Releasing {
+            owner: owner.take(),
+            phase: std::mem::replace(phase, AgentPhase::Reserved),
+            continuous: true,
+        };
         true
     }
 
@@ -694,6 +759,93 @@ impl<'a> AgentLease<'a> {
     }
 }
 
+/// The capabilities of one listed device or grant. Only handshake flags and the
+/// pool's current channel permissions can add capabilities beyond the device report.
+pub(crate) fn device_capabilities<'a>(
+    host: &'a serde_json::Value,
+    entry: &'a serde_json::Value,
+    real: bool,
+) -> Vec<&'a str> {
+    use serde_json::Value;
+    use tether_hub_link::device_filter::{HOST_CAPABILITIES, SCREEN_H264};
+    use tether_hub_link::lease::Feature;
+
+    let mut capabilities: Vec<_> = HOST_CAPABILITIES
+        .iter()
+        .filter_map(|&(flag, name)| (host[flag] == true).then_some(name))
+        .collect();
+    if let Some(confirmed) = entry["capabilities"].as_array() {
+        // Lease features come from the hub's own view below, never from the Mac's row.
+        capabilities.extend(
+            confirmed
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|name| !tether_hub_link::device_filter::LEASE_CAPABILITIES.contains(name)),
+        );
+    }
+    // What a lease channel can do here: the Mac's offer narrowed by the token's pool.
+    // Adb, commands and egress are Android's alone, and a lab phone's hold has no channel.
+    capabilities.extend(
+        host["lease_allow"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|_| !real)
+            .filter(|&name| {
+                !Feature::parse(name).is_some_and(Feature::is_android_only)
+                    || entry["platform"]
+                        .as_str()
+                        .is_some_and(|p| p.eq_ignore_ascii_case("android"))
+            }),
+    );
+    // Every device of a Mac gives H.264; another machine says it of its own.
+    let shown = capabilities.contains(&Feature::Screen.name());
+    let encodes = capabilities.contains(&SCREEN_H264);
+    if !shown {
+        capabilities.retain(|name| *name != SCREEN_H264);
+    } else if !encodes && host.get("system").is_none() {
+        capabilities.push(SCREEN_H264);
+    }
+    capabilities
+}
+
+/// The traits of a listing's device under the names the API uses.
+pub(crate) fn measured_traits(traits: &serde_json::Value) -> Option<serde_json::Value> {
+    let mut shown = serde_json::Map::new();
+    for (stored, name) in [
+        ("abi", "abi"),
+        ("gpu", "gpu"),
+        ("form", "form"),
+        ("model_key", "modelKey"),
+        ("retention", "retention"),
+    ] {
+        if let Some(value) = traits.get(stored) {
+            shown.insert(name.to_owned(), value.clone());
+        }
+    }
+    (!shown.is_empty()).then_some(serde_json::Value::Object(shown))
+}
+
+/// Location belongs to the pool. It supplements any device profile, even when the
+/// operator declared no other traits for this device.
+pub(crate) fn declare_location(
+    row: &mut serde_json::Value,
+    location: Option<impl serde::Serialize>,
+) {
+    if let Some(location) = location {
+        row["declared"]["device_location"] = serde_json::json!(location);
+    }
+}
+
+/// Keep the rules for this statement fixed until the booking commits or the direct open is sent.
+struct GrantSnapshot<'a> {
+    statement: serde_json::Value,
+    limit: Option<Duration>,
+    pools: MutexGuard<'a, pools::live::Live>,
+    _settings: Option<MutexGuard<'a, crate::settings::Live>>,
+}
+
 impl AgentLease<'_> {
     /// Bind the deletion notice to this reservation before the Mac can receive the open.
     pub(crate) fn deletion_scope(&self) -> DeletionScope {
@@ -716,16 +868,180 @@ impl AgentLease<'_> {
         }
     }
 
-    /// Notes which hold the Mac reported for this lease, before its slot forgets it.
-    fn note_hold(&self, slot: Option<&AgentSlot>) {
+    /// Check this one reservation against the same rules and statements as discovery. The
+    /// caller holds the registry and hosts locks until the grant, in that order.
+    fn grant_snapshot(
+        &self,
+        fleet: &Fleet,
+        host: &LiveHost,
+        hash: &str,
+    ) -> Option<GrantSnapshot<'_>> {
+        let AgentSlot::Active {
+            revision,
+            owner,
+            cancelled,
+            purpose: AgentPurpose::Automation,
+            phase: AgentPhase::Reserved,
+            ..
+        } = host.agent_leases.get(self.device)?
+        else {
+            return None;
+        };
+        let owner = owner.as_ref()?;
+        // Only this lease can relinquish its slot, unless it handed it to a KeptLease.
+        if self.kept.load(Ordering::Relaxed)
+            || self.disconnected.is_cancelled()
+            || cancelled.is_cancelled()
+            || self.connection != host.connection
+            || revision != &self.revision
+            || !host.matches_agent(self.device, revision)
+            || self.owner.as_ref() != Some(&owner.principal)
+            || owner.principal != secrets::member_id(fleet.team.device_key(hash)?)
+            || owner.platform != host.device_platform(self.device)
+            || host.takes_no_grants()
+            || !fleet.team.host_allowed(&host.token_hash)
+            || (host.creates && !host.made_for(self.device, hash))
+        {
+            return None;
+        }
+        host.agent_cold(self.device)?;
+        let record = fleet
+            .hosts
+            .iter()
+            .find(|record| record.id == self.host && record.token_hash == host.token_hash)?;
+        let mut row = host
+            .devices
+            .iter()
+            .find(|row| row.id == self.device)?
+            .clone();
+        if let Some(joined) = record
+            .device_tags
+            .get(self.device)
+            .and_then(|given| given.joined(&row))
+        {
+            row.tags = joined.tags;
+        }
+        let mac = Shared::mac_id(fleet, host);
+        let token = fleet.team.device_token_id(hash)?;
+        let mode = host.pool_mode();
+        let settings = (mode == pools::Mode::Shared).then(|| lock(&self.shared.settings));
+        let pools = lock(&self.shared.pools);
+        let rules = pools.rules();
+        if settings
+            .as_ref()
+            .is_some_and(|settings| settings.limits().agents_only_macs)
+            || !rules.allows(mac, token, mode)
+            || !rules.allows_tags(mac, &row)
+            || (row.lab.is_some() && !rules.allows_lab(mac, token, &row))
+        {
+            return None;
+        }
+        // Project only the selected device and its authenticated host while the same
+        // locks still protect the inventory and the pool's port and feature rules.
+        let mut offered = serde_json::json!({
+            "agents_only": host.agents_only,
+            "single_use": host.single_use && host.devices.len() == 1,
+            "manages_devices": host.manage_devices,
+            "ends_sessions": host.end_session,
+            "transfers_sessions": host.transfer_session,
+            "disconnect_grace": host.disconnect_grace,
+            "lease_allow": Shared::lease_allow(rules, mac, host),
+        });
+        if let Some(system) = host.system.word() {
+            offered["system"] = system.into();
+        }
+        let entry = serde_json::json!({"capabilities": row.capabilities, "platform":row.platform});
+        let capabilities = device_capabilities(&offered, &entry, row.lab.is_some());
+        let names = rules.names_of(mac);
+        let mut statement = serde_json::json!({
+            "revision": revision, "capabilities": capabilities,
+            "state": row.state, "serviceTier": row.service_tier, "model": row.model,
+            "keepsNothing": host.single_use && host.devices.len() == 1 && host.keeps_nothing,
+            "baseline": host.baselines.as_ref().filter(|_| host.single_use && host.devices.len() == 1)
+                .and_then(|report| report.device.as_ref()),
+            "tags": row.tags, "lab": row.lab,
+            "traits": measured_traits(&serde_json::json!(row.traits)),
+            "pools": (!names.is_empty()).then_some(names),
+            "declared": rules.profile(mac, self.host, &row),
+            "workerImage": row.worker_image.as_ref().filter(|_| host.single_use),
+        });
+        declare_location(&mut statement, rules.device_location(mac));
+        let limit = rules
+            .max_lease_seconds(mac)
+            .map(|s| Duration::from_secs(s.get().into()));
+        Some(GrantSnapshot {
+            statement,
+            limit,
+            pools,
+            _settings: settings,
+        })
+    }
+
+    /// Commit an accepted booking under the registry, hosts, settings and pool locks. The
+    /// callback may mark its Holding granted (a leaf lock), but must not reenter Shared or do I/O.
+    /// A refusal keeps the provisional rules and releases no other reservation.
+    pub(crate) fn commit_grant<T>(
+        &self,
+        hash: &str,
+        commit: impl FnOnce(&serde_json::Value, Option<Duration>) -> Result<T, Code>,
+    ) -> Result<T, Code> {
+        let registry = lock(&self.shared.registry);
+        let mut hosts = lock(&self.shared.hosts);
+        let host = hosts.get_mut(self.host).ok_or(Code::PoolRefused)?;
+        let snapshot = self
+            .grant_snapshot(&registry.fleet, host, hash)
+            .ok_or(Code::PoolRefused)?;
+        // The host may have reported pressure while the booking checked its build.
+        if host.pressure_blocks_grant(self.shared.load_limit) {
+            return Err(Code::HostPressure);
+        }
+        let Some(AgentSlot::Active { rules, .. }) = host.agent_leases.get_mut(self.device) else {
+            return Err(Code::PoolRefused);
+        };
+        let result = commit(&snapshot.statement, snapshot.limit)?;
+        *rules = snapshot.pools.rules().clone();
+        Ok(result)
+    }
+
+    /// Remember the original hold for the release receipt even if it ends before the reply.
+    fn note_hold(&self, phase: &AgentPhase) {
         if let Some(release) = &self.release
-            && let Some(AgentSlot::Active {
-                phase: AgentPhase::Observed(grant),
-                ..
-            }) = slot
+            && let AgentPhase::Observed(grant) = phase
         {
             let _ = release.hold.set(grant.clone());
         }
+    }
+
+    /// A lost reply or interrupted relay may leave the Mac cleaning up. A pending
+    /// receipt alone cannot identify a session, especially on an older Mac.
+    fn cleanup(&self, host: &LiveHost, slot: &AgentSlot) -> Option<Cleaning> {
+        let release = self.release.as_ref()?;
+        match slot {
+            AgentSlot::Active { phase, .. } => self.note_hold(phase),
+            AgentSlot::Releasing {
+                phase, continuous, ..
+            } if host.matches_agent(self.device, &self.revision) => {
+                self.note_hold(phase);
+                if !*continuous {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        if self.disconnected.is_cancelled()
+            || release.confirmed.load(Ordering::Acquire)
+            || release.connection.get() != Some(&self.connection)
+        {
+            return None;
+        }
+        let cleaning = Cleaning {
+            session: release.hold.get()?.clone()?,
+            owner: slot.claim()?.clone(),
+            revision: self.revision.clone(),
+        };
+        cleaning
+            .listed(self.device, &host.agent_revisions, &host.devices)
+            .then_some(cleaning)
     }
 
     /// Notes that the circuit to the Mac was opened: from here on, only the Mac knows whether
@@ -758,20 +1074,21 @@ pub(crate) struct Release {
 
 impl Drop for AgentLease<'_> {
     fn drop(&mut self) {
-        if self.release.is_some()
-            && let Some(host) = lock(&self.shared.hosts).get(self.host)
-            && host.connection == self.connection
-        {
-            self.note_hold(host.agent_leases.get(self.device));
-        }
         if !*self.kept.get_mut() {
             self.shared
-                .end_agent_lease(self.host, self.connection, self.device);
+                .end_agent_lease(self.host, self.connection, self.device, Some(self));
         }
     }
 }
 
 impl LiveHost {
+    fn claims(&self) -> impl Iterator<Item = &SlotOwner> {
+        self.agent_leases
+            .values()
+            .filter_map(AgentSlot::claim)
+            .chain(self.cleaning.values().map(|pending| &pending.owner))
+    }
+
     /// An agent cannot take even a booted device under memory pressure.
     /// Match Mac admission, including its CPU exception during boot. A stale
     /// sample must not strand a ticket if the next report never arrives.
@@ -784,6 +1101,11 @@ impl LiveHost {
         admission::overload(&report, limit?).any().then_some(
             load.received + tether_hub_link::load::LOAD_FRESH_FOR + Duration::from_nanos(1),
         )
+    }
+
+    /// A device made for this booking runs already, and starting it is what the load is.
+    fn pressure_blocks_grant(&self, limit: Option<u32>) -> bool {
+        !self.creates && self.overloaded_until(limit).is_some()
     }
 
     fn device_platform(&self, device: &str) -> Option<Platform> {
@@ -1447,6 +1769,26 @@ pub(crate) fn environment_value(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+pub(crate) fn pools_required() -> bool {
+    std::env::var_os(REQUIRE_DEVICE_POOLS).is_some()
+}
+
+/// Use the same parser as the running hub before setup or a database upgrade.
+pub(crate) fn check_pools(folder: &std::path::Path, required: bool) -> Result<(), String> {
+    use std::io::ErrorKind;
+
+    pools::Pools::load(folder, required)
+        .map(|_| ())
+        .map_err(|error| match error.kind() {
+            ErrorKind::NotFound if required => format!(
+                "{REQUIRE_DEVICE_POOLS} is set. Restore {} in the hub's state folder.",
+                pools::FILE
+            ),
+            ErrorKind::InvalidData => error.to_string(),
+            _ => crate::store::failed("read", &folder.join(pools::FILE), error).to_string(),
+        })
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -1525,10 +1867,7 @@ impl Shared {
             updates: Default::default(),
             build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
             inspections: crate::inspections::Inspections::new(INSPECTIONS_EACH_MAC, INSPECTIONS),
-            pools: Mutex::new(pools::live::Live::start(
-                state.path(),
-                std::env::var_os("TETHER_HUB_REQUIRE_DEVICE_POOLS").is_some(),
-            )?),
+            pools: Mutex::new(pools::live::Live::start(state.path(), pools_required())?),
             looks: Mutex::new(retiring::Looks::starting(
                 history.last_seen().into_values(),
                 now(),
@@ -1698,13 +2037,6 @@ impl Shared {
         }
     }
 
-    /// Reads `launch-defaults.json` as the hub starts.
-    pub(crate) fn start_launch_defaults(&self) -> Result<(), String> {
-        *lock(&self.launch_defaults) =
-            crate::launch_defaults::Live::start(self.state.path(), environment_value)?;
-        Ok(())
-    }
-
     /// The launch defaults in force.
     pub(crate) fn launch_defaults(&self) -> Arc<crate::launch_defaults::Defaults> {
         lock(&self.launch_defaults).current()
@@ -1746,6 +2078,33 @@ impl Shared {
     }
 
     // MARK: The fleet file
+
+    /// The last step before serving. Publish the origin and, if requested, the first
+    /// administrator together under the lock held since startup checked the roster.
+    pub(crate) fn publish_startup(
+        &mut self,
+        guard: crate::store::Lock,
+        fleet: Fleet,
+        defaults: crate::launch_defaults::Live,
+    ) -> std::io::Result<()> {
+        self.state.save_locked(&guard, &fleet)?;
+        let fingerprint = self.state.fingerprint();
+        drop(guard);
+        self.launch_defaults = Mutex::new(defaults);
+
+        // No connections yet. Keep only sessions the final roster permits: assigning the
+        // first administrator disables the old invite links.
+        let invites: Vec<&str> = fleet.identities().map(|(key, _)| key).collect();
+        lock(&self.sessions).retain(|_, session| invites.contains(&session.invite.as_str()));
+        self.disconnect_grace
+            .send_replace(fleet.team.disconnect_grace());
+        *lock(&self.registry) = Registry {
+            fleet,
+            fingerprint,
+            refused: false,
+        };
+        Ok(())
+    }
 
     /// Reads `hub.json` again if it changed, then ends what it no longer allows: Macs removed or
     /// given a new token, and sessions whose invite was removed.
@@ -2180,6 +2539,7 @@ impl Shared {
             removals: HashMap::new(),
             pending_circuits: 0,
             agent_leases: HashMap::new(),
+            cleaning: HashMap::new(),
             queue: queue::Queue::default(),
             agent_revisions: HashMap::new(),
             lease_features: if device_agent {
@@ -2528,7 +2888,8 @@ impl Shared {
         });
         let mut devices = tether_hub_link::protocol::bounded_inventory(devices, single_use);
         let mut ended = Vec::new();
-        if let Some(host) = lock(&self.hosts).get_mut(id)
+        let mut hosts = lock(&self.hosts);
+        if let Some(host) = hosts.get_mut(id)
             && host.connection == connection
         {
             host.requires_session_id |= host.sessions && exact;
@@ -2558,6 +2919,14 @@ impl Shared {
             }
             lock(&self.away).listed(id, host, &devices);
             host.refresh_agent_revisions(&devices);
+            let mut freed = HashSet::new();
+            host.cleaning.retain(|device, pending| {
+                let listed = pending.listed(device, &host.agent_revisions, &devices);
+                if !listed {
+                    freed.insert(pending.owner.principal.clone());
+                }
+                listed
+            });
             // Stop live agent and inspection traffic on identity loss, even
             // when the Mac stays online. Keep the slot until the request
             // drops its lease so teardown cannot release a successor.
@@ -2576,14 +2945,23 @@ impl Shared {
             // observed, the original Mac hold must also keep its session ID.
             // A pre-dispatch conflict still goes through candidate selection.
             for row in &devices {
-                let Some(AgentSlot::Active {
-                    phase,
-                    cancelled,
-                    purpose,
-                    ..
-                }) = host.agent_leases.get_mut(&row.id)
-                else {
-                    continue;
+                let (phase, cancelled, purpose) = match host.agent_leases.get_mut(&row.id) {
+                    Some(AgentSlot::Active {
+                        phase,
+                        cancelled,
+                        purpose,
+                        ..
+                    }) => (phase, cancelled, purpose),
+                    Some(AgentSlot::Releasing {
+                        phase, continuous, ..
+                    }) => {
+                        // The first inventory may arrive after the request to disconnect.
+                        if *continuous {
+                            *continuous = phase.follows(row);
+                        }
+                        continue;
+                    }
+                    _ => continue,
                 };
                 // Inspection cannot boot a guest. Cancel an outstanding open
                 // even when the device revision survives a state transition.
@@ -2596,14 +2974,8 @@ impl Shared {
                     cancelled.cancel();
                     continue;
                 }
-                match (&*phase, &row.session) {
-                    (AgentPhase::Reserved, _) | (AgentPhase::Dispatched, None) => {}
-                    (AgentPhase::Dispatched, Some(session)) if session.holder == HOLDER_AGENT => {
-                        *phase = AgentPhase::Observed(session.id.clone());
-                    }
-                    (AgentPhase::Observed(id), Some(session))
-                        if session.holder == HOLDER_AGENT && *id == session.id => {}
-                    _ => cancelled.cancel(),
+                if !phase.follows(row) {
+                    cancelled.cancel();
                 }
             }
             host.qa.observe(&host.devices, &devices);
@@ -2678,7 +3050,13 @@ impl Shared {
             self.note_platforms(id, connection, host);
             host.queue.inventory_changed(&host.agent_revisions);
             self.settle_previews(id, Some(host));
+            for owner in freed {
+                for other in hosts.values() {
+                    other.queue.wake_owner(&owner);
+                }
+            }
         }
+        drop(hosts);
         self.record_sessions(ended);
     }
 
@@ -2922,8 +3300,7 @@ impl Shared {
                         }
                     }
                 }
-                // The one place where the hub's own tags join the Mac's: filters, pools and
-                // bookings all read them from here.
+                // Join the hub's tags to the Mac's for filters, pools and bookings, as at dispatch.
                 let mut sources = Vec::new();
                 for (index, device) in devices.iter_mut().enumerate() {
                     let given = record.device_tags.get(&device.id);
@@ -3387,7 +3764,13 @@ impl Shared {
         })
     }
 
-    fn end_agent_lease(&self, id: &str, connection: u64, device: &str) {
+    fn end_agent_lease(
+        &self,
+        id: &str,
+        connection: u64,
+        device: &str,
+        lease: Option<&AgentLease<'_>>,
+    ) {
         let mut hosts = lock(&self.hosts);
         let mut owner = None;
         if let Some(host) = hosts.get_mut(id)
@@ -3399,7 +3782,11 @@ impl Shared {
                     Some(connection),
                     crate::journal::Detail::mac(id, Some(&host.label)).device(device),
                 );
-                owner = slot.owner().cloned();
+                if let Some(pending) = lease.and_then(|lease| lease.cleanup(host, &slot)) {
+                    host.cleaning.insert(device.to_owned(), pending);
+                } else {
+                    owner = slot.owner().cloned();
+                }
             }
             host.made_ended(device);
             if host.capacity.is_some() {
@@ -3574,7 +3961,7 @@ impl Shared {
         {
             for host in hosts.values() {
                 // Only automation has a principal. Making and releasing a device both count.
-                for owner in host.agent_leases.values().filter_map(AgentSlot::claim) {
+                for owner in host.claims() {
                     let counts = held.entry(owner.principal.clone()).or_default();
                     counts.total += 1;
                     match owner.platform {
@@ -3649,6 +4036,16 @@ impl Shared {
         agent: Option<&AgentLease<'_>>,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<CircuitWait<'a>, CircuitError> {
+        self.dispatch_grant(id, agent, deadline, DirectGrant::default())
+    }
+
+    fn dispatch_grant<'a>(
+        &'a self,
+        id: &'a str,
+        agent: Option<&AgentLease<'_>>,
+        deadline: Option<tokio::time::Instant>,
+        grant: DirectGrant<'_>,
+    ) -> Result<CircuitWait<'a>, CircuitError> {
         let circuit = secrets::random_secret();
         if let Some(lease) = agent {
             *lock(&lease.agent_circuit) = Some(circuit.clone());
@@ -3669,6 +4066,11 @@ impl Shared {
         };
         let mut cold = false;
         let (connection, claim_by) = {
+            // Filtered claims take the registry before hosts, then settings and pools. No listing or file
+            // reads here. Unfiltered claims and bookings retain their existing lock scope.
+            let checked = grant
+                .filter
+                .map(|(hash, filter)| (hash, filter, lock(&self.registry)));
             let mut hosts = lock(&self.hosts);
             let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
             // The idle limit in force at the grant: a hold that runs keeps it, so lowering the
@@ -3689,8 +4091,7 @@ impl Shared {
                 if host.takes_no_grants() {
                     return Err(CircuitError::Busy);
                 }
-                // A device made for the booking runs already, and starting it is what the load is.
-                if !host.creates && host.overloaded_until(self.load_limit).is_some() {
+                if host.pressure_blocks_grant(self.load_limit) {
                     return Err(CircuitError::Overloaded);
                 }
                 cold = host.agent_cold(device).ok_or(CircuitError::Busy)?;
@@ -3701,6 +4102,18 @@ impl Shared {
             if host.pending_circuits >= MAX_PENDING_CIRCUITS {
                 return Err(CircuitError::Busy);
             }
+            let snapshot = if let Some((hash, filter, registry)) = &checked {
+                let lease = agent.ok_or(CircuitError::NotConnected)?;
+                let current = lease
+                    .grant_snapshot(&registry.fleet, host, hash)
+                    .ok_or(CircuitError::NotConnected)?;
+                if current.limit != grant.limit || !filter.matches(&current.statement) {
+                    return Err(CircuitError::NotConnected);
+                }
+                Some(current)
+            } else {
+                None
+            };
             // Dispatch under the same lock as identity, ownership and load
             // checks. claim_circuit takes this lock before reading circuits,
             // so even an immediate response sees the registered request.
@@ -3709,6 +4122,7 @@ impl Shared {
                     phase,
                     cancelled,
                     purpose,
+                    rules,
                     ..
                 }) = host.agent_leases.get_mut(lease.device)
                 else {
@@ -3720,7 +4134,7 @@ impl Shared {
                 if cold && *purpose == AgentPurpose::Inspection {
                     return Err(CircuitError::Unavailable);
                 }
-                Some(phase)
+                Some((phase, rules))
             } else {
                 None
             };
@@ -3728,8 +4142,10 @@ impl Shared {
             if deadline.is_some_and(|until| now >= until) {
                 return Err(CircuitError::QueueExpired);
             }
+            // Only an attached booking can renew. Its Mac must claim the
+            // circuit within the initial lease, even if the expiry task is late.
             let mut claim_by = now + CIRCUIT_CLAIM_TIMEOUT;
-            if let Some(expiry) = agent.and_then(|lease| lease.expires_at) {
+            if let Some(expiry) = agent.and_then(AgentLease::expiry) {
                 claim_by = claim_by.min(expiry);
                 if now >= claim_by {
                     return Err(CircuitError::TimedOut);
@@ -3738,10 +4154,17 @@ impl Shared {
             host.sender
                 .try_send(message)
                 .map_err(|_| CircuitError::Busy)?;
-            if let Some(phase) = dispatch {
+            if let Some((phase, rules)) = dispatch {
+                if let Some(current) = snapshot {
+                    *rules = current.pools.rules().clone();
+                }
+                drop(checked);
                 *phase = AgentPhase::Dispatched;
                 let mut detail = crate::journal::Detail::mac(id, Some(&host.label));
                 if let Some(lease) = agent {
+                    // A booking supplies release evidence before dispatch. Direct claims
+                    // supply it in their sent callback. Only a sent open needs cleanup.
+                    lease.opening();
                     if let Some(release) = &lease.release
                         && let Some(worker) = host.worker_at_dispatch(lease.device, cold)
                     {

@@ -45,6 +45,8 @@ fn version(text: &str) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     program: PathBuf,
+    #[cfg(test)]
+    fixture: Option<PathBuf>,
     model: String,
     os: Option<String>,
 }
@@ -65,6 +67,8 @@ impl Config {
         }
         Ok(Self {
             program,
+            #[cfg(test)]
+            fixture: None,
             model: model.into(),
             os: os.map(str::to_owned),
         })

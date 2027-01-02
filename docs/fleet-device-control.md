@@ -102,7 +102,13 @@ group. A Mac can be in several.
 A name has 1 to 32 letters, digits, dots, hyphens or underscores and lists only Macs that have a
 row. It chooses among the Macs a token may use and never lets a token use another one. The tokens of
 those Macs see the names as `pools` of a device, and `--pool mobile` keeps the devices of that group.
-Bookings take it too.
+Bookings take it too. When you name a simulator or emulator with `device connect`, the hub
+rechecks the requested pool and channel capabilities before granting the booking. If the Mac
+reconnects while the booking waits, it must still offer every requested host capability, such
+as `agents_only`. A direct `--physical` claim cannot recheck a pool, a measured model key
+or channel capabilities. Keep the named phone if the job requires it. Only when the job
+accepts any matching phone can you let a hub that books lab phones choose one by leaving
+out `--session` and `--device`.
 
 ### Apply a change
 
@@ -231,6 +237,9 @@ beside `device` narrows the choice, and `"create": false` in it keeps Macs from 
 [install a system](fleet-macs.md#for-a-booking) that no Mac has: the `stage` is then `installing`, and
 `system` names it. It needs a hub with the feature `booking-borrow`, and the download one with
 `booking-download`.
+
+Use `{"device":"apple/iphone-17"}` to require that exact model key in the Mac's report or
+catalog. A display label alone cannot satisfy a key. A name such as `iPad` matches a family.
 
 For one certain device, call `list_devices`. Choose a free simulator or emulator and
 pass its `sessionId` to `connect_device` and all subsequent device calls. When the list
@@ -388,7 +397,8 @@ or when one goes unanswered for up to 20 seconds. A read waits for its check bef
 contents leave the Mac. A browser user can take control from an
 agent, but agents cannot take over a person's or another agent's device. Normal load, start
 and cleanup rules apply: a device started during the session may shut down on release. After
-a dropped connection, reconnect explicitly and inspect the screen before retrying any input.
+a dropped connection, confirm release and the original device's identity before reconnecting.
+Inspect the screen and stop if you cannot tell whether the last input took effect.
 
 The hub reserves a virtual device while an agent connects and throughout its
 connection. One-off HTTP inspections use the same reservation. A second agent,
@@ -397,7 +407,7 @@ reports `busy: true` during this interval, including while the Mac is deciding
 whether to grant control. The Mac still checks ownership, permissions and load.
 If the device stops by itself during the hold, the next call says so: the reply has the code
 [`device_stopped`](fleet-api.md#codes), the step did not run or did not finish, and the hold has
-ended. Nothing is tried again. Connect to a device again and check what the last step left behind.
+ended. Nothing is tried again. Verify the same device before checking what the last step left behind.
 Without another call the hold ends five minutes after the device stopped. A Mac from before this
 answers with the step's own error instead.
 
@@ -781,9 +791,14 @@ keeps its original audience.
 
 The hub checks Watch credentials every second, even while a publisher is idle.
 Revoking a device token or the linked run's writer token ends its Watch for all
-viewers. Signing out closes only that browser session's view. Watch checks
-for sign-out on reconnect, at the end of a session and when returning to an ended
-tab. If signed out, it clears the picture, activity and exports in that tab.
+viewers. Signing out closes only that browser session's view. Watch checks the
+account before connecting, when the session ends and when you return to the tab.
+An open Watch link can keep receiving steps in the background. Watch hides the
+picture, activity and exports until it confirms the same member and retries if
+the hub is temporarily unavailable. A sign-out or account change clears them.
+The same member can still see the last picture after a normal end. Returning
+to an ended tab never restarts the stream.
+
 After 30 seconds of silence from the source, Watch and Live Grid show **Waiting
 for updates**. They can resume on the same connection. A stalled connection
 may close before the page receives the end notice. Ending a feed cannot recall
@@ -903,11 +918,12 @@ happens to the device when the hold ends during one is in
 
 ### Choosing by tag
 
-A Mac's owner can give its devices [tags](fleet-macs.md#tags), and an administrator can add some [from
-the hub](fleet-macs.md#tags-from-the-hub). `--tag ci,office` on `devices list`,
-`devices explain`, `connect` and `flow run` keeps the devices that carry all of them, and `require` takes
-`tag=ci,tag=office` beside the traits below. A tag never stands in for a profile. To limit a token to tagged devices of a Mac, add `"tags": ["ci"]` to that Mac's entry in
-`device-pools.json`: it narrows the grant and never widens it.
+A Mac's owner can give its devices [tags](fleet-macs.md#tags), and an administrator can add some
+[from the hub](fleet-macs.md#tags-from-the-hub). `--tag ci,office` on `devices list`,
+`devices explain`, `device connect` and `flow run` filters the list to devices that carry both
+tags. A booking's `require` takes `tag=ci,tag=office` alongside the traits below. A tag never
+stands in for a profile. To limit a token to tagged devices of a Mac, add `"tags": ["ci"]` to
+that Mac's entry in `device-pools.json`. This narrows the grant and never widens it.
 
 ### What the Mac measures
 
@@ -948,6 +964,19 @@ Keep the same `require` when booking a particular device or use `match.require` 
 chooses one. The hub checks the declaration again before granting the booking. A missing value
 is unknown and a different value is incompatible. Neither satisfies a location requirement.
 Tags, pool names, GPS settings and network labels never establish the location.
+
+`tether-fleet device connect` combines `--tag ci,office` and `--require device_location=eu`
+into one booking requirement. Give each tag once. The hub checks all three conditions when
+it chooses a device and when you name a simulator or emulator with `--session` or `--device`.
+If a required tag or location no longer matches while you wait, the pinned booking fails
+even when the device revision stays the same. You cannot add filters later with `--booking`.
+
+A direct claim of a lab phone cannot recheck `--tag` or `--require`, so the command refuses
+either option. If any matching lab phone is acceptable, use the filters with `--physical`
+without `--session` or `--device` on a hub that supports lab phone bookings.
+To check available lab phones, run `tether-fleet devices list --physical`. If an older hub
+returns virtual devices instead, update the hub and retry with `--physical`. Keep your
+session or device ID if you need a particular phone.
 
 Device location says nothing about where data is kept or where traffic leaves the network.
 Use `egress=system_proxy` to require that a disposable Android emulator offers

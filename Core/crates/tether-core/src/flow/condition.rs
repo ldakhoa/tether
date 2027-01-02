@@ -294,6 +294,24 @@ impl Changes {
 }
 
 impl Condition {
+    /// The whole condition held. No touch went out, so every entry belongs
+    /// in the diagnosis. Keep selectors and private positions out of JUnit.
+    pub(super) fn already_true(&self, private: bool) -> Problem {
+        let mut reason = String::from("the expected change was already true before the touch");
+        if let Self::Changes(changes) = self
+            && !private
+        {
+            let positions = [("appear", &changes.appear), ("gone", &changes.gone)]
+                .into_iter()
+                .flat_map(|(group, items)| {
+                    (1..=items.len()).map(move |entry| format!("{group} #{entry}"))
+                })
+                .collect::<Vec<_>>();
+            reason.push_str(&format!(" ({})", positions.join(", ")));
+        }
+        Problem::product(reason)
+    }
+
     pub(super) fn failure_positions(&self, unmet: Option<&[usize]>) -> Vec<Value> {
         let Self::Changes(changes) = self else {
             return Vec::new();
@@ -450,6 +468,14 @@ mod tests {
                 json!({"group":"appear","entry":2,"before":false,"numeric":true}),
                 json!({"group":"gone","entry":1,"before":false,"numeric":false})
             ]
+        );
+        assert_eq!(
+            checks.already_true(false).message,
+            "the expected change was already true before the touch (appear #1, appear #2, gone #1, gone #2)"
+        );
+        assert_eq!(
+            checks.already_true(true).message,
+            "the expected change was already true before the touch"
         );
         let before = checks.failure_positions(None);
         assert_eq!(before.len(), 4);

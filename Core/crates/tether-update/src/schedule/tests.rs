@@ -454,13 +454,88 @@ fn preview_explains_each_refusal_and_downgrade_consent_is_version_specific() {
 }
 
 #[test]
+fn resume_cannot_reuse_the_pilots_last_useful_sample() {
+    let mut model = planner();
+    let fleet = fleet();
+    model.tick(&clock(0), &fleet);
+    let work = observation("one", 0, 1, true);
+    model.observe(&work);
+    model.pause();
+    let mut check = restored(&model);
+    assert_eq!(check.resume(work.observed_at), Err(Reason::DuplicateTick));
+    assert_eq!(check, model);
+    assert_eq!(
+        check.preview(&clock(2), &fleet).blocked,
+        Some(Reason::Paused)
+    );
+
+    let mut check = restored(&check);
+    check.resume(clock(2).now).unwrap();
+    assert_eq!(check.active(), model.active());
+    let mut resumed = restored(&check);
+    resumed.observe(&work);
+    assert_eq!(resumed, check);
+    for second in (2..=602).step_by(60) {
+        resumed.observe(&observation("one", 0, second, false));
+    }
+    assert!(resumed.active().is_some());
+    resumed.observe(&observation("one", 0, 603, true));
+    assert!(resumed.active().is_none());
+}
+
+#[test]
+fn paused_observations_set_the_resume_boundary_without_counting_as_work() {
+    let (mut model, _) = after_pilot();
+    model.pause();
+    let paused = observation("two", 601, 640, true);
+    model.observe(&paused);
+    // A different operation cannot advance the clock, nor can older samples move it back.
+    model.observe(&observation("three", 601, 610, true));
+    model.observe(&observation("three", 600, 700, true));
+    model.observe(&observation("one", 601, 700, true));
+    let mut resumed = restored(&model);
+    assert_eq!(resumed.resume(clock(639).now), Err(Reason::InvalidClock));
+    assert_eq!(
+        resumed.resume(paused.observed_at),
+        Err(Reason::DuplicateTick)
+    );
+    assert_eq!(resumed, model);
+    resumed.resume(clock(641).now).unwrap();
+    assert_eq!(resumed.active(), model.active());
+    resumed.observe(&paused);
+    resumed.observe(&observation("three", 601, 641, true));
+    assert!(resumed.active().is_some());
+    resumed.observe(&observation("two", 601, 641, true));
+    assert!(resumed.active().is_none());
+}
+
+#[test]
+fn a_paused_sample_cannot_move_the_deadline() {
+    let mut model = planner();
+    model.tick(&clock(0), &fleet());
+    model.pause();
+    let deadline = model.active().unwrap().deadline;
+    let mut sample = observation("one", 0, 0, true);
+    sample.observed_at = deadline;
+    model.observe(&sample);
+    assert_eq!(model.resume(deadline), Err(Reason::DuplicateTick));
+    assert_eq!(model.active().unwrap().deadline, deadline);
+    let mut resumed = restored(&model);
+    assert_eq!(resumed.resume(deadline + 1), Err(Reason::TimedOut));
+    sample.observed_at += 1;
+    model.observe(&sample);
+    assert_eq!(restored(&model), resumed);
+}
+
+#[test]
 fn pause_never_extends_the_deadline_or_counts_old_samples_received_after_resume() {
     let mut model = planner();
     model.tick(&clock(0), &fleet());
     model.pause();
     model.tick(&clock(1000), &fleet());
     let mut resumed = restored(&model);
-    resumed.resume(clock(1000).now).unwrap();
+    assert_eq!(resumed.resume(clock(1000).now), Err(Reason::DuplicateTick));
+    resumed.resume(clock(1001).now).unwrap();
     for seconds in (360..=960).step_by(60) {
         resumed.observe(&observation("one", 0, seconds, true));
     }
@@ -583,6 +658,7 @@ fn resumed_batches_need_fresh_work_from_every_member() {
     model.observe(&observation("two", 601, 620, true));
     model.pause();
     assert_eq!(model.resume(clock(619).now), Err(Reason::InvalidClock));
+    assert_eq!(model.resume(clock(620).now), Err(Reason::DuplicateTick));
     assert_eq!(
         model.preview(&clock(621), &machines).blocked,
         Some(Reason::Paused)

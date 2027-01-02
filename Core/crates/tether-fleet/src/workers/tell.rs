@@ -17,8 +17,15 @@ const TRIES: usize = 5;
 pub struct Teller {
     spool: Spool,
     waiting: VecDeque<HostEvent>,
-    /// How many made room for later ones.
+    /// How many could not be kept since the last successful write.
     lost: u32,
+}
+
+fn save_id(event: &HostEvent) -> Option<&str> {
+    if event.event != HostEventKind::BaselineSaveEnded {
+        return None;
+    }
+    event.more.as_ref()?.id.as_deref()
 }
 
 impl Teller {
@@ -32,19 +39,42 @@ impl Teller {
 
     /// Keeps `event` for the next [`Self::pass_on`].
     pub fn tell(&mut self, event: HostEvent) {
+        // As in the spool, keep the first answer for each save.
+        if let Some(id) = save_id(&event)
+            && self.waiting.iter().any(|old| save_id(old) == Some(id))
+        {
+            return;
+        }
         if self.waiting.len() >= EVENTS {
-            self.waiting.pop_front();
             self.lost = self.lost.saturating_add(1);
+            // If only answers remain, lose the incoming event instead.
+            let Some(oldest) = self
+                .waiting
+                .iter()
+                .position(|old| old.event != HostEventKind::BaselineSaveEnded)
+            else {
+                return;
+            };
+            self.waiting.remove(oldest);
         }
         self.waiting.push_back(event);
     }
 
     /// Writes what waits to the spool, or keeps it when the spool cannot take it now.
     pub fn pass_on(&mut self) {
-        let events = self.waiting.make_contiguous();
-        if self.spool.add_after(self.lost, events).is_ok() {
-            self.waiting.clear();
+        // A full batch of ordinary events must not immediately displace the answers
+        // to saves. Retry earlier answers even if this supervisor has nothing new.
+        let (saves, events): (Vec<_>, Vec<_>) = self
+            .waiting
+            .drain(..)
+            .partition(|e| e.event == HostEventKind::BaselineSaveEnded);
+        if self.spool.add_after(self.lost, &events).is_ok() {
             self.lost = 0;
+        } else {
+            self.waiting.extend(events);
+        }
+        if self.spool.keep_save_ends(&saves).is_err() {
+            self.waiting.extend(saves);
         }
     }
 }
@@ -52,6 +82,11 @@ impl Teller {
 /// Writes `events` for a command that ends right after. False when the spool did not take them.
 pub fn at_once(file: &WorkersFile, events: &[HostEvent]) -> bool {
     let spool = Spool::of_pool(&file.pool);
+    if let [event] = events
+        && event.event == HostEventKind::BaselineSaveEnded
+    {
+        return spool.keep_save_ends(events).is_ok();
+    }
     (0..TRIES).any(|_| spool.add(events).is_ok())
 }
 

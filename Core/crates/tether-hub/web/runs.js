@@ -221,6 +221,20 @@ runHistory = (() => {
     return notes;
   }
 
+  function switchEvidence(step) {
+    if (step.name !== 'turn_on' && step.name !== 'turn_off') return null;
+    const state = step.name === 'turn_on' ? 'on' : 'off';
+    if (step.status === 'passed') {
+      if (step.stateChange === 'already_satisfied') return `Already ${state} · No press needed`;
+      if (step.stateChange === 'changed') return `Turned ${state}`;
+    } else if (step.status === 'failed') {
+      if (step.stateChange === 'refused') return 'Press refused · No input sent';
+      if (step.stateChange === 'failed') return `Did not turn ${state}`;
+      if (step.stateChange === 'uncertain') return 'Switch state uncertain';
+    }
+    return null;
+  }
+
   function prepareFlow(run, flow) {
     const path = assetPath(run, flow);
     flow.preview = preview(path, flow);
@@ -232,7 +246,7 @@ runHistory = (() => {
         : step.reach === 'unchecked' ? 'Target not verified' : null;
       const effect = step.effect === 'confirmed' ? 'Expected change confirmed' : step.effect === 'failed' ? 'Expected change failed' : null;
       step.checkNotes = failedChecks(step);
-      step.evidence = [reach, effect].filter(Boolean).join(' · ');
+      step.evidence = [reach, switchEvidence(step) ?? effect].filter(Boolean).join(' · ');
     }
   }
 

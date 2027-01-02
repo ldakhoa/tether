@@ -37,10 +37,10 @@ export function browser({ measureWire = false } = {}) {
 
 // Direct Fleet links hide the device list. Only the person controlling the
 // selected device sees End Session in the bar above its screen.
-export function showsOwnedScreen(doc) {
-    const screen = doc.querySelector('canvas#screen')
+export function showsOwnedScreen(doc, selector = 'canvas#screen') {
+    const target = doc.querySelector(selector)
     const action = doc.querySelector('#session-bar')?.querySelector('button')
-    return Boolean(screen?.offsetWidth && screen.offsetHeight && action?.offsetWidth && action.offsetHeight
+    return Boolean(target?.offsetWidth && target.offsetHeight && !target.disabled && action?.offsetWidth && action.offsetHeight
         && !action.disabled && action.innerText.trim() === 'End Session')
 }
 
@@ -246,6 +246,38 @@ export function parseFleetDeviceRoute(href, { origin, hostId, deviceId, requireS
     return { hostId: decodedHost, deviceId: devices[0], sessionId: sessions[0] }
 }
 
+// Runs inside the disposable demo page. The session bar and the device frame
+// can move Start after it becomes visible. Never dispatch a second click.
+async function tabletStart(selector, owned) {
+    const href = location.href
+    if (location.pathname !== '/h/demo/' || document.readyState !== 'complete'
+        || !new URL(href).searchParams.has('session')) return false
+    const button = document.querySelector(selector)
+    const ready = () => location.href === href && document.querySelectorAll(selector).length === 1
+        && document.querySelector(selector) === button && owned(document, selector)
+    function position() {
+        if (!ready()) return
+        const { x, y, width, height } = button.getBoundingClientRect()
+        if (width > 0 && height > 0 && button.contains(document.elementFromPoint(x + width / 2, y + height / 2))) {
+            return [x, y, width, height].join(',')
+        }
+    }
+    const before = position()
+    if (!before) return false
+    for (let frame = 0; frame < 2; frame++) {
+        await new Promise(done => requestAnimationFrame(done))
+        if (position() !== before) return false
+    }
+    document.addEventListener('click', event => {
+        document.__fleetStart = event.isTrusted && button.contains(event.target) && ready()
+        if (!document.__fleetStart) {
+            event.preventDefault()
+            event.stopImmediatePropagation()
+        }
+    }, { capture: true, once: true })
+    return href
+}
+
 export async function checkBrowserBoot({ origin, invite, until, active, released, liveName, hostId, deviceId, interrupt }) {
     const name = liveName ?? 'Fake iPad'
     let expectedOrigin = origin
@@ -284,6 +316,7 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
         }
         const start = '#stage-button[title="Start ' + name + '"]'
         const readLocation = () => qa.evaluate('location.href')
+        let readyLocation
         try {
             await until('target start control', () => {
                 if (interrupt) {
@@ -300,7 +333,9 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
                     parseFleetDeviceRoute(href, { origin: expectedOrigin, hostId, deviceId, requireSession: false })
                     return qa.evaluate('!!document.querySelector(' + JSON.stringify(start) + ')') ? true : undefined
                 }
-                return qa.evaluate('location.pathname.startsWith("/h/") && !!document.querySelector(' + JSON.stringify(start) + ')')
+                readyLocation = qa.evaluate(`(${tabletStart.toString()})(
+                    ${JSON.stringify(start)}, ${showsOwnedScreen.toString()})`)
+                return Boolean(readyLocation)
             })
         } catch (error) {
             if (interrupt && /^(unexpected|ambiguous|invalid) browser boot/.test(error?.message ?? '')) throw error
@@ -314,7 +349,10 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             })`)
             throw new Error('Browser boot state ' + JSON.stringify(flags), { cause: error })
         }
-        let memberId
+        const demoSession = (href = readLocation()) => parseFleetDeviceRoute(href, {
+            origin, hostId: 'demo', deviceId: 'FAKE-IPAD',
+        }).sessionId
+        let memberId, startingSession
         if (interrupt) {
             // The Mac associates a hold with the Fleet member, whose ID differs from the account record.
             memberId = qa.evaluate(`(async () => {
@@ -329,6 +367,10 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             if (!qa.evaluate('!!document.querySelector(' + JSON.stringify(start) + ')')) {
                 throw new Error('unexpected browser boot device')
             }
+        } else {
+            startingSession = demoSession()
+            assert.ok(startingSession && demoSession(readyLocation) === startingSession,
+                'Lost the demo tablet session before Start')
         }
         qa.run(['click', start])
         if (interrupt) {
@@ -345,18 +387,72 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             return await interrupt({ hostId, deviceId, memberId, sessionId, readSessionId })
         }
         const picture = () => qa.evaluate(ownedScreen)
-        await until('QA boot and picture', picture)
+        let clicked = false, busy = false, refused = false
+        try {
+            await until('QA boot and picture', () => {
+                // The failure toast disappears before the picture timeout.
+                const state = qa.evaluate(`({
+                    clicked: document.__fleetStart === true,
+                    busy: !!document.querySelector('#stage-message')?.querySelector('.placeholder-spinner'),
+                    refused: document.querySelector('#toast')?.innerText.startsWith('Fake iPad did not start.') === true,
+                    picture: ${ownedScreen},
+                })`)
+                clicked = state.clicked
+                busy ||= state.busy
+                refused ||= state.refused
+                if (!clicked || refused) throw new Error('The demo tablet did not accept Start')
+                return state.picture
+            })
+        } catch (cause) {
+            // Do not retry Start. Record only fixed flags, never the URL, the
+            // session identifier or page text.
+            const flags = qa.evaluate(`({
+                session: new URL(location.href).searchParams.has('session'),
+                canvas: !!document.querySelector('canvas#screen')?.offsetWidth,
+                bar: !!document.querySelector('#session-bar')?.offsetWidth,
+                start: !!document.querySelector(${JSON.stringify(start)}),
+            })`)
+            let heldWithMarker = null, sameSession = false
+            try { sameSession = demoSession() === startingSession } catch { /* invalid route */ }
+            try { heldWithMarker = Boolean(await active()) } catch { /* keep the picture failure */ }
+            throw new Error('Tablet picture state ' + JSON.stringify({
+                ...flags, clicked, busy, refused, sameSession, heldWithMarker,
+            }), { cause })
+        }
         await until('active marker and hold', active)
-        const session = qa.evaluate('new URL(location.href).searchParams.get("session")')
-        assert.ok(session)
+        const session = demoSession()
+        assert.ok(session === startingSession, 'Lost the demo tablet session during boot')
         qa.run(['reload'])
         await until('resumed tablet picture', picture)
-        assert.equal(qa.evaluate('new URL(location.href).searchParams.get("session")'), session)
+        assert.ok(demoSession() === session, 'Lost the demo tablet session on reload')
         assert.ok(await active(), 'reloading lost the hold or shutdown marker')
         qa.run(['find', 'role', 'button', 'click', '--name', 'End Session'])
         await until('released tablet with no marker', released)
     } finally {
         qa.run(['close'])
+    }
+}
+
+export async function checkMissingDevice(qa, until) {
+    // The toolbar is present while the Mac is still connecting. Wait for the
+    // linked device to be refused before opening the connected layout's picker.
+    try {
+        await until('missing target', () => qa.evaluate('document.querySelector("#stage-title")?.innerText === "Device Unavailable"'))
+        qa.run(['click', '#sidebar-show'])
+        await until('inventory after missing device link', () => qa.evaluate(`
+            document.querySelector('#sidebar-show')?.getAttribute('aria-expanded') === 'true'
+            && document.querySelector('#sidebar')?.innerText.includes('Fake iPhone') === true
+        `))
+        assert.ok(qa.evaluate('document.body.innerText.includes("Device Unavailable")'), 'missing device did not stay pinned')
+    } catch (cause) {
+        // Report only fixed flags. The page and its address can contain private data.
+        const flags = qa.evaluate(`({
+            missing: document.body.innerText.includes('Device Unavailable'),
+            expired: document.body.innerText.includes('No Longer Available'),
+            expanded: document.querySelector('#sidebar-show')?.getAttribute('aria-expanded') === 'true',
+            listed: document.querySelector('#sidebar')?.innerText.includes('Fake iPhone') === true,
+        })`)
+        throw new Error('Missing device link state ' + JSON.stringify(flags), { cause })
     }
 }
 
@@ -457,9 +553,7 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
             missing.search = '?device=removed-device' + (canvas ? '&build=12' : '')
             qa.evaluate('localStorage.setItem("tether.remote.canvasActive", "' + canvas + '"), true')
             qa.run(['open', missing.href])
-            qa.run(['click', '#sidebar-show'])
-            await until('inventory after missing device link', () => qa.evaluate('document.querySelector("#sidebar")?.innerText.includes("Fake iPhone") === true'))
-            assert.ok(qa.evaluate('document.body.innerText.includes("Device Unavailable")'), 'missing device did not stay pinned')
+            await checkMissingDevice(qa, until)
             assert.equal(qa.evaluate('localStorage.getItem("tether.remote.canvasActive")'), String(canvas))
             assert.equal(picture(), false)
             assert.equal(await busy(), false)

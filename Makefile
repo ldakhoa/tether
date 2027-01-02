@@ -248,7 +248,7 @@ test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore,
 	done; \
 	if (( $${#failed[@]} )); then echo "error: tests failed in: $${failed[*]}" >&2; exit 1; fi
 
-.PHONY: fleet-web fleet-docs test-fleet-web test-web test-web-dependencies
+.PHONY: fleet-web fleet-docs test-fleet-web test-fleet-dashboard test-web test-web-dependencies
 fleet-web: ## Build only the Fleet dashboard
 	$(FLEET_HEAVY) pnpm --dir Fleet/Web install --frozen-lockfile
 	$(FLEET_HEAVY) pnpm --dir Fleet/Web run build
@@ -262,6 +262,10 @@ test-web-dependencies: ## Check browser dependencies across branch switches
 
 test-fleet-web: fleet-web test-web-dependencies ## Check the dashboard without a device or WebAssembly
 	$(FLEET_HEAVY) pnpm --dir Fleet/Web run test
+
+test-fleet-dashboard: fleet-web ## Check the dashboard in Chrome against a temporary loopback hub
+	$(FLEET_HEAVY) cargo build --manifest-path Core/Cargo.toml --locked -j $(JOBS) -p tether-hub --bin tether-hub
+	TETHER_TEST_FLEET_BROWSER=dashboard $(FLEET_HEAVY) node --test --test-name-pattern='^Loopback dashboard' Scripts/test-flow-fleet.mjs
 
 test-web: web-client test-web-dependencies ## Build and test both browser clients
 	$(HEAVY) pnpm --dir $(WEB) run test

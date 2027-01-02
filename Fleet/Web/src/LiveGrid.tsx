@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Choice, SearchField } from './Filters.tsx';
 import { GridPreview } from './GridPreview.tsx';
 import { directory, matching, visibleFeeds, type Feed } from './grid.ts';
@@ -77,6 +77,12 @@ export function LiveGrid({ refresh }: { refresh: number }) {
   const [now, tick] = useState(Date.now);
   const root = useRef<HTMLDivElement>(null);
   const tiles = useRef<HTMLDivElement>(null);
+  const lostFocus = useRef(false);
+  const trackDetail = useCallback((item: HTMLElement | null) => {
+    if (!item) return;
+    // Ref cleanup runs while the disappearing preview still contains the focused control.
+    return () => { lostFocus.current = item.contains(document.activeElement); };
+  }, []);
   const detail = feeds.find(feed => feed.id === selected);
   const platforms = [...new Set(feeds.map(feed => feed.platform).concat(platform).filter(Boolean))].sort();
   const shown = detail ? [detail] : feeds.filter(feed => matching(feed, words, platform, state));
@@ -92,7 +98,9 @@ export function LiveGrid({ refresh }: { refresh: number }) {
   useLayoutEffect(() => {
     if (selected && !detail) {
       inspect(null);
-      root.current?.focus();
+      if (lostFocus.current && document.activeElement === document.body && !document.querySelector('dialog[open], [role="menu"]')) {
+        root.current?.focus({ preventScroll: true });
+      }
     }
   }, [selected, detail]);
   useLayoutEffect(() => {
@@ -132,7 +140,8 @@ export function LiveGrid({ refresh }: { refresh: number }) {
       : !shown.length ? 'No matching shared sessions.' : detail ? 'Read-only Watch · Press Escape to return to the grid.'
       : shown.length + ' shared · Up to four visible previews at once. Open a device to see its activity.')}</p>
     <div ref={tiles} role="list" className={'grid gap-4 ' + (detail ? 'grid-cols-1' : 'grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))]')}>
-      {shown.map(feed => <section key={feed.id} role="listitem" className="fleet-card min-w-0 overflow-hidden" data-preview={feed.id}>
+      {shown.map(feed => <section key={feed.id} ref={detail ? trackDetail : undefined}
+        role="listitem" className="fleet-card min-w-0 overflow-hidden" data-preview={feed.id}>
         <div className="flex items-center justify-between gap-2 p-3">
           <div className="min-w-0 wrap-anywhere">
             <h2 className="font-medium">{feed.device}</h2>

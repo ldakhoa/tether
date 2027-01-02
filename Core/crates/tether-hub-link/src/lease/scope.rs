@@ -58,6 +58,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -384,6 +385,7 @@ impl Registry {
             .write(true)
             .create(true)
             .truncate(false)
+            .mode(0o600)
             .open(config.folder.join(ROOT_LOCK))?;
         rustix::fs::flock(&root_lock, rustix::fs::FlockOperation::LockExclusive)?;
         let leftovers_kept = remove_leftovers(&config.folder, &quarantine);
@@ -397,6 +399,7 @@ impl Registry {
         let lock_file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(session.join(LOCK))?;
         rustix::fs::flock(
             &lock_file,

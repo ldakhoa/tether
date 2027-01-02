@@ -169,6 +169,9 @@ struct Fleet {
     permits: Arc<Semaphore>,
     screenshots: bool,
     devices: Option<Arc<devices::Devices>>,
+    /// Covers the gap between giving up a wait and starting its replacement.
+    /// Polls of an established request wait without this lock.
+    connecting: tokio::sync::Mutex<()>,
     /// The request for a device that waits for its turn between two calls.
     standing: std::sync::Mutex<Option<Arc<standing::Standing>>>,
     save_flows: bool,
@@ -642,25 +645,62 @@ impl Fleet {
                     | "explain_devices"
             )
         {
-            if call.name == "connect_device" {
+            let connecting = if call.name == "connect_device" {
                 devices.check_preload(&arguments)?;
+                let busy = || {
+                    Ok(CallToolResponse::Complete(devices::coded(
+                        devices::RUNNING,
+                        &Code::SessionBusy.into(),
+                    )))
+                };
+                let Ok(connecting) = self.connecting.try_lock() else {
+                    return busy();
+                };
                 let waits = self
                     .waits_for(&arguments)
                     .map_err(|message| McpError::invalid_params(message, None))?;
                 if let Some((standing, look)) = waits {
+                    drop(connecting);
                     return self
                         .join_line(devices, &standing, look, &cancel)
                         .await
                         .map(CallToolResponse::Complete);
                 }
-                if booked::reads(&arguments, self.physical) {
-                    self.leave_line(devices).await;
+                let cancelled = || {
+                    Ok(CallToolResponse::Complete(devices::coded(
+                        "Cancelled before requesting the next device.",
+                        &Code::Cancelled.into(),
+                    )))
+                };
+                if cancel.is_cancelled() {
+                    return cancelled();
                 }
-            }
-            return if call.name == "connect_device" && booked::needed(&arguments) {
-                self.connect_booked(devices, arguments, &cancel).await
+                if booked::reads(&arguments, self.physical)
+                    && devices.replaces_booking(&arguments)?
+                {
+                    if let Err(problem) = self.pin_apk(&mut arguments, &cancel).await {
+                        return Ok(CallToolResponse::Complete(devices::coded(
+                            problem.message(),
+                            &problem.refusal,
+                        )));
+                    }
+                    if !self.leave_line(devices).await {
+                        return busy();
+                    }
+                    if cancel.is_cancelled() {
+                        return cancelled();
+                    }
+                }
+                Some(connecting)
             } else {
-                devices.call(&call.name, arguments, &cancel).await
+                None
+            };
+            return match connecting {
+                Some(guard) if booked::needed(&arguments) => {
+                    self.connect_booked(devices, arguments, &cancel, guard)
+                        .await
+                }
+                _ => devices.call(&call.name, arguments, &cancel).await,
             }
             .map(CallToolResponse::Complete);
         }
@@ -748,6 +788,7 @@ pub fn run(
         permits: Arc::new(Semaphore::new(2)),
         screenshots,
         devices,
+        connecting: Default::default(),
         standing: Default::default(),
         save_flows,
         physical,

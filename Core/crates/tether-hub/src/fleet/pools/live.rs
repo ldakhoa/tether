@@ -40,6 +40,11 @@ pub(super) enum Followed {
 }
 
 impl Live {
+    /// The active rules while a grant holds the pool lock through dispatch.
+    pub(in crate::fleet) fn rules(&self) -> &Arc<Pools> {
+        &self.current
+    }
+
     /// The rules a hub starts with. A file it cannot use stops the start.
     pub(in crate::fleet) fn start(folder: &Path, required: bool) -> io::Result<Self> {
         let seen = stamp(&folder.join(FILE));

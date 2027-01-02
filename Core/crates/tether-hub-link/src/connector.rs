@@ -869,6 +869,7 @@ impl Link {
         }
         if self.reports_events {
             capabilities.push(crate::protocol::FEATURE_EVENTS.to_owned());
+            capabilities.push(crate::protocol::FEATURE_SAVE_RECEIPTS.to_owned());
         }
         if self.components.is_some() {
             capabilities.push(crate::protocol::FEATURE_COMPONENTS.to_owned());
@@ -1037,11 +1038,17 @@ impl Link {
             }))
         });
         // Events go only to a hub that takes them, for the same reason as load below.
-        let _events = (self.reports_events
+        let reports = self.reports_events
             && features
                 .iter()
-                .any(|feature| feature == crate::protocol::FEATURE_EVENTS))
-        .then(|| {
+                .any(|feature| feature == crate::protocol::FEATURE_EVENTS);
+        let mut receipts = SaveReceipts::new(
+            reports
+                && features
+                    .iter()
+                    .any(|feature| feature == crate::protocol::FEATURE_SAVE_RECEIPTS),
+        );
+        let _events = reports.then(|| {
             AbortOnDrop(tokio::spawn(crate::outbox::send_events(
                 self.events.clone(),
                 outgoing.clone(),
@@ -1096,11 +1103,10 @@ impl Link {
                     let events = &self.events;
                     let flush = async {
                         while let Ok(message) = queue.try_recv() {
-                            if send_control(&mut sink, control_text(&message)).await.is_err() {
+                            // A final save report can still reach the hub. Without its
+                            // receipt the next worker must take it along again.
+                            if receipts.send(&mut sink, message, events).await.is_err() {
                                 return;
-                            }
-                            if matches!(message, HostMessage::Events { .. }) {
-                                events.written();
                             }
                         }
                     };
@@ -1111,16 +1117,20 @@ impl Link {
                 Some(()) = changes.next() => {}
                 Some(()) = stills.next() => {}
                 Some(message) = queue.recv() => {
-                    if let Err(error) = send_control(&mut sink, control_text(&message)).await {
+                    if let Err(error) = receipts.send(&mut sink, message, &self.events).await {
                         return dropped(format!("The link to the hub failed: {error}"), true);
-                    }
-                    if matches!(message, HostMessage::Events { .. }) {
-                        self.events.written();
                     }
                 }
                 _ = heartbeat.tick() => {
                     if heard.elapsed() > HEARTBEAT_TIMEOUT {
                         return dropped("The hub stopped answering.".into(), true);
+                    }
+                    // A busy database can delay a receipt. Resend that one batch
+                    // without interrupting other traffic or the device's session.
+                    if let Some(frame) = receipts.retry()
+                        && let Err(error) = send_control(&mut sink, frame).await
+                    {
+                        return dropped(format!("The link to the hub failed: {error}"), true);
                     }
                     if let Err(error) = send_control(&mut sink, Message::Ping(Default::default())).await {
                         return dropped(format!("The link to the hub failed: {error}"), true);
@@ -1137,6 +1147,9 @@ impl Link {
                     };
                     match message {
                         Message::Text(text) => match serde_json::from_str::<HubMessage>(&text) {
+                            Ok(HubMessage::SaveReceipt { receipt }) => {
+                                receipts.confirm(receipt, &self.events);
+                            }
                             Ok(HubMessage::Rescan) => {
                                 if rescan && last_scan.is_none_or(|last| last.elapsed() >= crate::protocol::RESCAN_INTERVAL) {
                                     last_scan = Some(Instant::now());
@@ -1885,6 +1898,66 @@ impl Readings {
     }
 }
 
+/// One outstanding save report per connection. The outbox holds the events,
+/// and this connection keeps the exact frame to retry with the same receipt.
+struct SaveReceipts {
+    enabled: bool,
+    number: u64,
+    pending: Option<(Instant, Message)>,
+}
+
+impl SaveReceipts {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            number: 0,
+            pending: None,
+        }
+    }
+
+    async fn send(
+        &mut self,
+        sink: &mut (impl Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+        mut message: HostMessage,
+        outbox: &crate::outbox::EventOutbox,
+    ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+        let HostMessage::Events {
+            events, receipt, ..
+        } = &mut message
+        else {
+            return send_control(sink, control_text(&message)).await;
+        };
+        let save = events.iter().any(crate::protocol::HostEvent::ends_save);
+        if save && self.enabled {
+            debug_assert!(self.pending.is_none());
+            self.number += 1;
+            *receipt = Some(self.number);
+            let frame = control_text(&message);
+            send_control(sink, frame.clone()).await?;
+            self.pending = Some((Instant::now(), frame));
+        } else {
+            send_control(sink, control_text(&message)).await?;
+            outbox.delivered(save);
+        }
+        Ok(())
+    }
+
+    fn confirm(&mut self, receipt: u64, outbox: &crate::outbox::EventOutbox) {
+        if receipt == self.number && self.pending.take().is_some() {
+            outbox.delivered(true);
+        }
+    }
+
+    fn retry(&mut self) -> Option<Message> {
+        let (sent, frame) = self.pending.as_mut()?;
+        if sent.elapsed() < HEARTBEAT_TIMEOUT {
+            return None;
+        }
+        *sent = Instant::now();
+        Some(frame.clone())
+    }
+}
+
 fn control_text(message: &HostMessage) -> Message {
     Message::text(serde_json::to_string(message).expect("messages serialize"))
 }
@@ -2033,6 +2106,9 @@ impl Drop for AbortOnDrop {
         self.0.abort();
     }
 }
+
+#[cfg(test)]
+mod save_receipt_tests;
 
 #[cfg(test)]
 mod tests {

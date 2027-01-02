@@ -310,10 +310,15 @@ fn without_a_terminal_it_names_every_option_it_misses() {
 fn options_and_the_address_variables_go_into_the_file_and_other_variables_do_not() {
     let bench = Bench::new();
     let options = bench.unattended();
+    let page = tempfile::tempdir().unwrap();
+    std::fs::write(page.path().join("index.html"), "device page").unwrap();
     let settings = bench
         .settings()
         .with_option("lease-max", "2h")
-        .with_option("web-root", "web");
+        .with_option("web-root", page.path().to_str().unwrap());
+    // The folder option must keep working from another directory.
+    let relative = given(&bench.settings().with_option("web-root", "web")).unwrap();
+    assert!(Path::new(&relative["web-root"]).is_absolute());
     let variables = [
         ("TETHER_HUB_PUBLIC_ORIGIN", "https://fleet.example.com"),
         ("TETHER_HUB_USAGE_DAYS", "10"),
@@ -482,6 +487,13 @@ fn a_settings_file_that_is_a_link_is_left_alone() {
         ran.failure()
     );
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "{}");
+    assert_eq!(
+        std::fs::read_link(settings::path(state.path())).unwrap(),
+        elsewhere
+    );
+    assert!(!state.path().join("hub.json").exists());
+    assert!(!bench.unfinished());
+    assert!(bench.copies().is_empty());
 }
 
 #[test]
@@ -562,6 +574,367 @@ fn a_setup_that_was_stopped_after_the_administrator_continues_without_a_new_one(
 }
 
 #[test]
+fn an_interrupted_lent_conversion_keeps_the_original_settings() {
+    let bench = Bench::new();
+    crate::lend::make(&bench.state(), 48_699).unwrap();
+    let file = bench.file();
+    let state = StateDir::open(bench.state()).unwrap();
+    write_json(&state.path().join(MARKER), &"begun").unwrap();
+    open_owner::set_up(&state, EMAIL, PASSWORD).unwrap();
+    let team = bench.fleet().team;
+    bench
+        .run_with(&["--yes"], &bench.settings(), &[], None)
+        .done();
+    assert_eq!(bench.fleet().team, team);
+    assert_eq!(bench.file(), file);
+    assert_eq!(file["listen"], "127.0.0.1:48699");
+    assert_eq!(file["lease-idle"], "15m");
+    assert!(!bench.unfinished());
+    assert!(bench.copies().is_empty());
+}
+
+#[test]
+fn init_refuses_a_newer_database_before_creating_the_administrator() {
+    let bench = Bench::new();
+    let state = StateDir::open(bench.state()).unwrap();
+    let path = state.path().join(crate::history::DATABASE_FILE);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("PRAGMA user_version=9999")
+        .unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let ran = bench.run_with(&words(&bench.unattended()), &bench.settings(), &[], None);
+    assert!(ran.failure().contains("newer version"), "{}", ran.failure());
+    assert!(std::fs::read(&path).unwrap() == saved);
+    assert!(!bench.unfinished());
+    assert!(!state.path().join("hub.json").exists());
+    assert!(!settings::path(state.path()).exists());
+    assert!(bench.installed.borrow().is_empty());
+}
+
+#[test]
+fn restore_preflight_checks_saved_files_before_setup() {
+    for name in [
+        "hub.json",
+        "sessions.json",
+        "launch-defaults.json",
+        "sign-in-proxy.json",
+        "device-pools.json",
+        "review-hooks.json",
+    ] {
+        let bench = Bench::new();
+        let state = StateDir::open(bench.state()).unwrap();
+        let path = state.path().join(name);
+        std::fs::write(&path, b"invalid").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let ran = bench.run_with(&words(&bench.unattended()), &bench.settings(), &[], None);
+        assert!(ran.failure().contains(name), "{}", ran.failure());
+        assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
+        assert!(!bench.unfinished());
+        assert!(!settings::path(state.path()).exists());
+        if name != "hub.json" {
+            assert!(!state.path().join("hub.json").exists());
+        }
+    }
+}
+
+#[test]
+fn pool_preflight_before_setup_or_service_installation() {
+    for service in [false, true] {
+        if service && root() {
+            continue;
+        }
+        let bench = Bench::new();
+        let options = bench.unattended();
+        let mut args = words(&options);
+        if service {
+            args.push("--service");
+        }
+        let settings = bench.settings().with_option("listen", free_address());
+        let required = [("TETHER_HUB_REQUIRE_DEVICE_POOLS", "")];
+        let ran = bench.run_with(&args, &settings, &required, None);
+        assert!(
+            ran.failure().contains("device-pools.json"),
+            "{}",
+            ran.failure()
+        );
+        assert!(!bench.state().exists());
+        assert!(bench.installed.borrow().is_empty());
+
+        let state = StateDir::open(bench.state()).unwrap();
+        std::fs::write(state.path().join("device-pools.json"), "[]").unwrap();
+        bench.run_with(&args, &settings, &required, None).done();
+        assert!(state.path().join("hub.json").is_file());
+        assert_eq!(bench.installed.borrow().len(), usize::from(service));
+    }
+}
+
+#[test]
+fn restore_preflight_keeps_a_dangling_review_hooks_link_for_repair() {
+    let bench = Bench::new();
+    let state = StateDir::open(bench.state()).unwrap();
+    let hooks = state.path().join("review-hooks.json");
+    std::os::unix::fs::symlink("unavailable", &hooks).unwrap();
+    let ran = bench.run_with(&words(&bench.unattended()), &bench.settings(), &[], None);
+    assert!(
+        ran.failure().contains("review-hooks.json"),
+        "{}",
+        ran.failure()
+    );
+    assert_eq!(
+        std::fs::read_link(&hooks).unwrap(),
+        Path::new("unavailable")
+    );
+    assert!(!bench.unfinished());
+    assert!(!state.path().join("hub.json").exists());
+    assert!(!settings::path(state.path()).exists());
+}
+
+#[test]
+fn restore_preflight_never_claims_a_hub_with_a_dangling_roster_link() {
+    let bench = Bench::new();
+    let state = StateDir::open(bench.state()).unwrap();
+    let roster = state.path().join("hub.json");
+    std::os::unix::fs::symlink("unavailable", &roster).unwrap();
+    let ran = bench.run_with(&words(&bench.unattended()), &bench.settings(), &[], None);
+    assert!(ran.failure().contains("hub.json"), "{}", ran.failure());
+    assert_eq!(
+        std::fs::read_link(&roster).unwrap(),
+        Path::new("unavailable")
+    );
+    assert!(!bench.unfinished());
+    assert!(!settings::path(state.path()).exists());
+}
+
+#[test]
+fn setup_preflight_checks_saved_limits_without_the_current_shell() {
+    for service in [false, true] {
+        if service && root() {
+            continue;
+        }
+        let bench = Bench::new();
+        let options = bench.unattended();
+        let mut args = words(&options);
+        if service {
+            args.push("--service");
+        }
+        let settings = bench
+            .settings()
+            .with_option("listen", free_address())
+            .with_option("lease-default", "2h");
+        let variables = [("TETHER_HUB_LEASE_MAX", "3h")];
+        let ran = bench.run_with(&args, &settings, &variables, None);
+        assert!(ran.failure().contains("lease-default"), "{}", ran.failure());
+        assert!(!bench.state().exists());
+        assert!(bench.installed.borrow().is_empty());
+
+        let saved = settings.with_option("lease-max", "3h");
+        bench.run_with(&args, &saved, &variables, None).done();
+        assert_eq!(bench.file()["lease-default"], "2h");
+        assert_eq!(bench.file()["lease-max"], "3h");
+        assert!(bench.fleet().has_accounts());
+        assert_eq!(bench.installed.borrow().len(), usize::from(service));
+    }
+}
+
+#[test]
+fn setup_preflight_checks_the_browser_page_before_assigning_the_owner() {
+    for service in [false, true] {
+        if service && root() {
+            continue;
+        }
+        let bench = Bench::new();
+        let options = bench.unattended();
+        let mut args = words(&options);
+        if service {
+            args.push("--service");
+        }
+        let page = bench.folder.path().join("web");
+        let settings = bench
+            .settings()
+            .with_option("listen", free_address())
+            .with_option("web-root", page.to_str().unwrap());
+        for reason in ["page folder", "index.html"] {
+            let ran = bench.run_with(&args, &settings, &[], None);
+            assert!(ran.failure().contains(reason), "{}", ran.failure());
+            assert!(!bench.state().exists());
+            assert!(bench.installed.borrow().is_empty());
+            std::fs::create_dir_all(&page).unwrap();
+        }
+        std::fs::write(page.join("index.html"), "device page").unwrap();
+        bench.run_with(&args, &settings, &[], None).done();
+        assert!(bench.fleet().has_accounts());
+        assert_eq!(bench.installed.borrow().len(), usize::from(service));
+    }
+}
+
+#[test]
+fn init_checks_the_mail_settings_before_creating_a_folder_or_service() {
+    for service in [false, true] {
+        if service && root() {
+            continue;
+        }
+        let bench = Bench::new();
+        let options = bench.unattended();
+        let mut args = words(&options);
+        if service {
+            args.push("--service");
+        }
+        let settings = bench
+            .settings()
+            .with_option("listen", free_address())
+            .with_option("public-origin", "https://fleet.example.com");
+        let invalid = [("TETHER_HUB_SMTP_HOST", "relay.example.test")];
+        let ran = bench.run_with(&args, &settings, &invalid, None);
+        assert!(ran.failure().contains("SMTP"), "{}", ran.failure());
+        assert!(!bench.state().exists());
+        assert!(bench.installed.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_service_variable_cannot_override_the_setup_plan() {
+    if root() {
+        return;
+    }
+    let bench = Bench::new();
+    let options = bench.unattended();
+    let mut args = words(&options);
+    args.push("--service");
+    let public = "https://fleet.example.test";
+    let page = tempfile::tempdir().unwrap();
+    std::fs::write(page.path().join("index.html"), "device page").unwrap();
+    let web = page.path().to_str().unwrap();
+    let settings = bench
+        .settings()
+        .with_option("listen", free_address())
+        .with_option("public-origin", public)
+        .with_option("lease-max", "2h")
+        .with_option("web-root", web);
+    for (name, value) in [
+        ("TETHER_HUB_PUBLIC_ORIGIN", "invalid-origin-test-marker"),
+        ("TETHER_HUB_PUBLIC_ORIGIN", "https://other.example.test"),
+        ("TETHER_HUB_LEASE_MAX", "3h"),
+    ] {
+        let ran = bench.run_with(&args, &settings, &[(name, value)], None);
+        let why = ran.failure();
+        assert!(why.contains(name) && why.contains(NOTHING), "{why}");
+        assert!(!why.contains(value));
+        assert!(!bench.state().exists());
+        assert!(bench.installed.borrow().is_empty());
+    }
+
+    let same = [
+        ("TETHER_HUB_PUBLIC_ORIGIN", public),
+        ("TETHER_HUB_LEASE_MAX", "2h"),
+        ("TETHER_HUB_WEB_ROOT", web),
+        ("TETHER_HUB_USAGE_DAYS", "10"),
+    ];
+    bench.run_with(&args, &settings, &same, None).done();
+    assert_eq!(bench.installed.borrow().len(), 1);
+    assert_eq!(bench.file()["public-origin"], public);
+    assert!(!bench.file().contains_key("usage-days"));
+}
+
+#[test]
+fn service_variables_are_checked_again_before_writing() {
+    if root() {
+        return;
+    }
+    let bench = Bench::new();
+    let mut options = bench.unattended();
+    options.push("--service".into());
+    let settings = bench
+        .settings()
+        .with_option("listen", free_address())
+        .with_option("lease-max", "2h");
+    let front = Front {
+        program: "tether hub",
+        joins: false,
+        install: &|_| panic!("no service"),
+    };
+    let displayed = std::cell::Cell::new(false);
+    struct Show<'a>(&'a std::cell::Cell<bool>);
+    impl Write for Show<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.set(true);
+            Ok(())
+        }
+    }
+    for (name, value) in [
+        ("TETHER_HUB_LEASE_MAX", "3h"),
+        ("TETHER_HUB_REQUIRE_DEVICE_POOLS", ""),
+    ] {
+        displayed.set(false);
+        let variable = |key: &str| (displayed.get() && key == name).then(|| value.into());
+        let refusal = run_with(
+            &Init::parse(&options).unwrap(),
+            &settings,
+            &front,
+            &variable,
+            None,
+            &mut Show(&displayed),
+        )
+        .unwrap_err();
+        assert!(refusal.message().contains(name));
+        assert!(!bench.state().exists());
+    }
+}
+
+#[test]
+fn ordinary_init_keeps_its_option_over_a_shell_variable() {
+    let bench = Bench::new();
+    let settings = bench.settings().with_option("lease-max", "2h");
+    let variables = [("TETHER_HUB_LEASE_MAX", "3h")];
+    bench
+        .run_with(&words(&bench.unattended()), &settings, &variables, None)
+        .done();
+    assert_eq!(bench.file()["lease-max"], "2h");
+    assert!(bench.installed.borrow().is_empty());
+}
+
+#[test]
+fn force_does_not_overwrite_settings_replaced_during_confirmation() {
+    let bench = Bench::new();
+    let state = StateDir::open(bench.state()).unwrap();
+    let save = |limit: &str| {
+        settings::update(&state, |values| {
+            values.insert("lease-max".into(), limit.into());
+            Ok(())
+        })
+        .unwrap();
+    };
+    save("2h");
+    let mut options = bench.unattended();
+    options.push("--force".into());
+    let front = Front {
+        program: "tether hub",
+        joins: false,
+        install: &|_| panic!("no service"),
+    };
+    let plan = decide(
+        &Init::parse(&options).unwrap(),
+        &bench.settings(),
+        &front,
+        &|_| None,
+        false,
+        &mut Nobody,
+        "",
+    )
+    .unwrap();
+    save("3h");
+    let refusal = plan.apply(&mut Vec::new()).unwrap_err();
+    assert!(refusal.contains("changed"), "{refusal}");
+    assert_eq!(bench.file()["lease-max"], "3h");
+    assert!(!bench.unfinished());
+    assert!(!bench.state().join("hub.json").exists());
+    assert!(bench.copies().is_empty());
+}
+
+#[test]
 fn a_setup_that_was_stopped_after_the_settings_keeps_no_second_copy() {
     let bench = Bench::new();
     let options = bench.unattended();
@@ -603,6 +976,79 @@ fn the_service_is_installed_last_and_its_failure_does_not_undo_the_setup() {
     );
     assert!(bench.fleet().has_accounts() && !bench.unfinished());
     assert_eq!(bench.file()["listen"], address);
+}
+
+#[test]
+fn service_activation_refuses_port_zero_before_assigning_an_administrator() {
+    if root() {
+        return;
+    }
+    for from_shell in [false, true] {
+        let bench = Bench::new();
+        let mut options = bench.unattended();
+        options.push("--service".into());
+        let mut settings = bench.settings();
+        let mut variables = Vec::new();
+        if from_shell {
+            variables.push(("TETHER_HUB_LISTEN", "0"));
+        } else {
+            settings = settings.with_option("listen", "127.0.0.1:0");
+        }
+        let ran = bench.run_with(&words(&options), &settings, &variables, None);
+        assert!(ran.failure().contains("--listen"), "{}", ran.failure());
+        assert!(ran.failure().contains(NOTHING));
+        assert!(!bench.state().exists());
+        assert!(bench.installed.borrow().is_empty());
+    }
+}
+
+#[test]
+fn service_setup_respects_the_folder_claim_even_without_a_status_socket() {
+    if root() {
+        return;
+    }
+    let bench = Bench::new();
+    let folder = bench.folder.path().join("long".repeat(30));
+    let state = StateDir::open(&folder).unwrap();
+    let settings = bench
+        .settings()
+        .with_option("state-dir", folder.to_string_lossy())
+        .with_option("listen", free_address());
+    let mut options = bench.unattended();
+    options.push("--service".into());
+    let run = || bench.run_with(&words(&options), &settings, &[], None);
+    let front = Front {
+        program: "tether hub",
+        joins: false,
+        install: &|_| panic!("no service"),
+    };
+    let plan = decide(
+        &Init::parse(&options).unwrap(),
+        &settings,
+        &front,
+        &|_| None,
+        false,
+        &mut Nobody,
+        "",
+    )
+    .unwrap();
+    let claim = crate::status::claim(state.path()).unwrap();
+    // A hub may also take the folder while the operator confirms the plan.
+    assert!(plan.apply(&mut Vec::new()).is_err());
+    let refused = run();
+    assert!(
+        refused.failure().contains("state folder"),
+        "{}",
+        refused.failure()
+    );
+    for name in ["hub.json", FILE, MARKER] {
+        assert!(!folder.join(name).exists());
+    }
+    assert!(bench.installed.borrow().is_empty());
+    drop(claim);
+    run().done();
+    assert!(state.load().unwrap().has_accounts());
+    assert_eq!(bench.installed.borrow().len(), 1);
 }
 
 #[test]

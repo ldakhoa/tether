@@ -310,6 +310,18 @@ impl Step {
                     point(place)
                         .map_err(|_| "at is [x, y], fractions of the element from 0 to 1")?;
                 }
+                // Direct tool calls may coerce strings and decimal numbers. A
+                // recorded step must mean the same thing in every replay path.
+                if let Some(duration) = options.get("duration_ms")
+                    && !matches!(duration.as_u64(), Some(1..=60_000))
+                {
+                    return Err("duration_ms must be an integer from 1 to 60000".into());
+                }
+                if let Some(scale) = options.get("scale")
+                    && !scale.is_number()
+                {
+                    return Err("a pinch scale must be a number".into());
+                }
                 let mut probe = options.clone();
                 if probe
                     .as_object()

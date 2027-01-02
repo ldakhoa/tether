@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { liveTitle } from './fixtures/live-report.mjs'
 import { drill, sustainedSeconds } from './fixtures/fleet-sustained.mjs'
-import { exerciseAndRelease, frameRefusal } from './fixtures/fleet-input/session.mjs'
+import { exerciseAndRelease, frameRefusal, measureTaps } from './fixtures/fleet-input/session.mjs'
 import { iosPreparationBudget, prepare, probe } from './fixtures/fleet-input/timing.mjs'
-import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
+import { listening as waitForHub, processClosed } from './fixtures/fleet-listening.mjs'
 import { launchAndroidHost } from './fixtures/android-announcement.mjs'
 import { launchSimulatorHost } from './fixtures/fleet-simulator.mjs'
 import {
@@ -22,15 +22,15 @@ import {
     verifyQuarantine,
     waitForNativeBoot,
 } from './fixtures/fleet-shutdown.mjs'
-import { assertShutdownComplete, readMcpReply, checkedMcpText } from './fixtures/fleet-diagnostics.mjs'
-import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
+import { assertShutdownComplete, readMcpReply, checkedMcpText, suiteExit } from './fixtures/fleet-diagnostics.mjs'
+import { admissionSample, inventorySample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import test from 'node:test'
+import test, { describe } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
 async function until(description, check, attempts = 120) {
@@ -59,7 +59,7 @@ test('credential check rejects a token split across writes without printing it',
     assert.equal(checkedText([token], 'test stream', 'safe'), 'safe')
 })
 
-async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, demoState, videoSettings = {}, liveName, deviceSet, preboot, privateIOS = false, suite = false, demoInstall = false, disposableDemo = false } = {}) {
+async function fleet(context, { android = false, mixed = false, recovery = false, dashboardOnly = false, dedicated = false, cap = 2, leaseLimit, demoState, videoSettings = {}, liveName, deviceSet, preboot, privateIOS = false, suite = false, demoInstall = false, disposableDemo = false } = {}) {
     if (demoInstall) assert.ok(!liveName && !deviceSet && !privateIOS && !suite, 'install approval fixture is demo only')
     if (disposableDemo) assert.ok(demoInstall && leaseLimit && !android, 'only the isolated iPad fixture can opt in')
     const started = Date.now()
@@ -203,6 +203,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             if (child.errors !== undefined) checkedText(tokens, 'process stderr', child.errors)
         }
         if (cleanupError) throw cleanupError
+        if (children.some(child => child.processError)) throw new Error('Fleet test process error')
     })
     function start(binary, args, variables = {}) {
         const binaries = binary === 'tether-fleet' ? 'build/fleet/bin' : 'build/standalone/bin'
@@ -224,7 +225,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         child.errors = ''
         child.stdout.on('data', data => { child.output += data })
         child.stderr.on('data', data => { child.errors += data })
-        child.done = once(child, 'close')
+        child.done = processClosed(child)
         children.push(child)
         return child
     }
@@ -241,8 +242,21 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const wire = process.env.TETHER_TEST_FLEET_WIRE === '1'
     if (wire) assert.ok(liveName && !suite && process.env.TETHER_TEST_FLEET_KEYBOARD === '1'
         && process.env.TETHER_TEST_FLEET_INPUT === '1', 'wire measurements require the interactive frame fixture')
-    const serve = (listen, env) => start('tether', [
-        'hub', 'serve', '--listen', listen, '--state-dir', hubState,
+    // Browser-only workspace checks use the standalone Linux or Mac hub.
+    // The full suite continues through the CLI and the device daemon.
+    const program = dashboardOnly
+        ? resolve(process.env.CARGO_TARGET_DIR || 'Core/target', 'debug', 'tether-hub')
+        : 'tether'
+    const webRoot = join(directory, 'web')
+    if (dashboardOnly) {
+        // The hub supplies the dashboard shell. Only the unused device page
+        // needs a placeholder index in the temporary web distribution.
+        cpSync('Fleet/Web/dist', join(webRoot, 'dashboard'), { recursive: true })
+        writeFileSync(join(webRoot, 'index.html'), '<!doctype html><title>No devices</title>')
+    }
+    const serve = (listen, env) => start(program, [
+        ...(dashboardOnly ? ['serve', '--web-root', webRoot] : ['hub', 'serve']),
+        '--listen', listen, '--state-dir', hubState,
         '--load-limit', 'off', '--agent-devices', String(cap),
         ...(publicOrigin ? ['--public-origin', publicOrigin, '--trusted-proxies', '127.0.0.1'] : []),
     ], { ...env, TETHER_TEST_PROOF_TIMING: '1', ...(wire && { TETHER_TEST_FLEET_WIRE: '1' }) })
@@ -332,6 +346,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     }
     const adminPassword = randomBytes(24).toString('hex')
     await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: adminPassword })
+    if (dashboardOnly) return { origin, account, archive, qaAccess }
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
     let control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
     const adminControl = control
@@ -830,10 +845,18 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         async function checkSuite() {
             if (swiftImport) {
                 const { checkSwiftImport } = await import('./fixtures/ios-session/swift-import.mjs')
-                await checkSwiftImport({ directory, origin, control, target, start, until, uploadFixture, progress })
-                await confirmRetirement()
-                assert.ok(ios.emptySet(privateSet))
-                progress('The verified flow passed and the private iPhone was removed')
+                await checkSwiftImport({
+                    directory, origin, control, target, start, until, uploadFixture, progress,
+                    async retire() {
+                        await confirmRetirement()
+                        assert.ok(ios.emptySet(privateSet))
+                    },
+                    provision() {
+                        daemon = startDaemon()
+                        return liveTarget()
+                    },
+                })
+                progress('Both reviewed Swift tests passed on distinct private iPhones and both retired')
                 return
             }
             const first = await externalSuite(target)
@@ -1623,7 +1646,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.equal(live.watchSessionIds.length, 1)
         await until('lease interruption', () => child.exitCode !== null, 350)
         assert.ok(performance.now() - started >= 10000)
-        assert.equal(child.exitCode, 2)
+        assert.equal(child.exitCode, suiteExit.HOLD_LOST)
         const pid = readFileSync(marker, 'utf8')
         assert.match(pid, /^[1-9][0-9]*\n$/)
         assert.throws(() => process.kill(Number(pid), 0), { code: 'ESRCH' })
@@ -1679,6 +1702,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('suite driver to confirm its native device', async () => {
             if (child.exitCode !== null || child.signalCode !== null) {
                 await Promise.race([child.done, delay(1000)])
+                const inventory = inventorySample(child.errors)
+                if (inventory) progress('Simulator inventory timing ' + JSON.stringify(inventory))
                 const proof = ownershipSample(child.errors)
                 if (proof) progress('Ownership timing ' + JSON.stringify(proof))
                 for (const label of suiteDiagnostics(child.errors)) progress('Suite CLI ' + label)
@@ -1731,7 +1756,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('exclusive suite hold', async () => (await held())?.busy)
         const contender = start('tether-fleet', [...args, '--', '/usr/bin/touch', 'conflict'], env)
         await until('competing runner refusal', () => contender.exitCode !== null)
-        assert.equal(contender.exitCode, 2)
+        assert.equal(contender.exitCode, suiteExit.NO_DEVICE)
         assert.ok(!existsSync(join(directory, 'conflict')))
         const guest = android ? await import('./fixtures/fleet-host-loss.mjs') : undefined
         let pid = guest?.guestPID(daemon.pid, target.name)
@@ -1790,7 +1815,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             }
             await until('interrupted command exit', () => child.exitCode !== null, 300)
             await child.done
-            assert.equal(child.exitCode, 2)
+            assert.equal(child.exitCode, suiteExit.HOLD_LOST)
             assert.throws(() => process.kill(driverPID, 0), { code: 'ESRCH' })
             assert.ok(!existsSync(join(directory, 'suite.xml')))
             await assertWatchEnded(origin + '/watch#' + active.watchSessionIds[0])
@@ -1972,6 +1997,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         context.diagnostic('Ownership timing ' + JSON.stringify(proof))
         const timing = admissionSample(child.errors)
         assert.ok(timing, 'missing or ambiguous admission sample')
+        if (!android) {
+            const inventory = inventorySample(child.errors)
+            assert.ok(inventory, 'missing or ambiguous simulator inventory sample')
+            context.diagnostic('Simulator inventory timing ' + JSON.stringify(inventory))
+        }
         assert.equal(timing.bootRequestUs === null, warm)
         context.diagnostic('Fleet suite timing ' + JSON.stringify({
             platform: android ? 'android' : 'ios', warm, ...timing, width: frame.width, height: frame.height,
@@ -2254,25 +2284,10 @@ if (process.env.TETHER_LIVE_FRAME) {
                 endSample = monitorFrame?.()
                 const observe = input ? async check => {
                     const taps = Number(process.env.TETHER_TEST_INPUT_SAMPLES ?? 10)
-                    try {
-                        sample.inputMs = await input.measure(check, () => call(target.sessionId, 'tap', { x: 120, y: 240 }), taps)
-                    } catch (error) {
-                        if (keyboard) {
-                            // The observation is optional. A closed Watch or a
-                            // missing tree must not hide the original tap error.
-                            try {
-                                check()
-                                const tree = JSON.stringify(await call(target.sessionId, 'query_ui_tree'))
-                                context.diagnostic('Pulse controls ' + JSON.stringify({
-                                    field: tree.includes('Pulse input'), target: tree.includes('Fleet timing target'),
-                                    hidden: tree.includes('Pulse keyboard hidden'), shown: tree.includes('Pulse keyboard visible'),
-                                }))
-                            } catch {
-                                context.diagnostic('Pulse controls unavailable after the failed tap')
-                            }
-                        }
-                        throw error
-                    }
+                    sample.inputMs = await measureTaps(input, check, taps, {
+                        call: (name, fields) => call(target.sessionId, name, fields),
+                        platform, keyboard, diagnostic: message => context.diagnostic(message),
+                    })
                     if (keyboard) {
                         const { checkKeyboard, firstIOSRead } = await import('./fixtures/fleet-input/keyboard.mjs')
                         if (iosFrame) {
@@ -2281,7 +2296,9 @@ if (process.env.TETHER_LIVE_FRAME) {
                             context.diagnostic('First Pulse iOS accessibility read in ' + sample.firstTreeMs + ' ms')
                         }
                         const send = (name, fields, timeout) => call(target.sessionId, name, fields, false, timeout)
-                        Object.assign(sample, await checkKeyboard(platform, send, check))
+                        Object.assign(sample, await checkKeyboard(platform, send, check, {
+                            onReadFailure: observation => { sample.failedTree = observation },
+                        }))
                         check()
                         sample.screenshotBytes = await send('screenshot')
                         check()
@@ -2302,6 +2319,7 @@ if (process.env.TETHER_LIVE_FRAME) {
                     platform, attempt, elapsedMs: Math.round(performance.now() - granted),
                     receivedFrame: Boolean(sample.width), verifiedTaps: sample.inputMs?.length,
                     verifiedKeyboard: sample.keyboard === 'verified', screenshot: Boolean(sample.screenshotBytes),
+                    failedTree: sample.failedTree,
                     endings: leaseEndings(daemon.errors.slice(hostOffset)),
                 }))
                 throw error
@@ -2335,10 +2353,11 @@ if (process.env.TETHER_LIVE_FRAME) {
 test('offline snapshot restores build bytes and requires replaying post-backup revocations',
     { timeout: 45000 }, context => fleet(context, { recovery: true }))
 
-if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
+function dashboardTests(dashboardOnly) {
+    const openHub = context => fleet(context, { dashboardOnly })
     test('tablet workspace clears the status bar and home indicator even when scrolling', async context => {
         const { browser } = await import('./fixtures/fleet-browser.mjs')
-        const { origin, account } = await fleet(context)
+        const { origin, account } = await openHub(context)
         const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
         const qa = browser()
         try {
@@ -2371,13 +2390,13 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
     for (const [width, height] of [[1440, 900], [390, 844]]) {
         test(`workspace appearance and logo replacement at ${width}px`, async context => {
             const { checkWorkspaceAppearance } = await import('./fixtures/fleet-team.mjs')
-            const { origin, account } = await fleet(context)
+            const { origin, account } = await openHub(context)
             await checkWorkspaceAppearance({ context, origin, account, until, width, height })
         })
 
         test(`review after contributor removal at ${width}px`, async context => {
             const { checkContributorRemoval } = await import('./fixtures/fleet-team.mjs')
-            const { origin, account, archive } = await fleet(context)
+            const { origin, account, archive } = await openHub(context)
             await checkContributorRemoval({ context, origin, account, archive, until, width, height })
         })
     }
@@ -2386,7 +2405,7 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
         for (const [width, height] of [[1440, 900], [390, 844]]) {
             test(`stale Team ${action} refusal at ${width}px`, async context => {
                 const { checkTeamRefusal } = await import('./fixtures/fleet-team.mjs')
-                const { origin, account, qaAccess } = await fleet(context)
+                const { origin, account, qaAccess } = await openHub(context)
                 await checkTeamRefusal({ context, origin, account, qaAccess, until, action, width, height })
             })
         }
@@ -2394,7 +2413,7 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
 
     test('phone tabs center their icons, keep their names and show labels again in the sidebar', async context => {
         const { browser } = await import('./fixtures/fleet-browser.mjs')
-        const { origin, account } = await fleet(context)
+        const { origin, account } = await openHub(context)
         const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
         const qa = browser()
         try {
@@ -2431,9 +2450,17 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
 
     test('stale Team proxy errors preserve the mutation result after a failed refresh', async context => {
         const { checkTeamProxyErrors } = await import('./fixtures/fleet-team.mjs')
-        const { origin, account } = await fleet(context)
+        const { origin, account } = await openHub(context)
         await checkTeamProxyErrors({ origin, account, until })
     })
+}
+
+if (process.env.TETHER_TEST_FLEET_BROWSER === 'dashboard') {
+    describe('Loopback dashboard', () => dashboardTests(true))
+}
+
+if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
+    dashboardTests(false)
 
     test('an offline Mac stops offering devices to browsers, CLI, MCP and parallel flows', async context => {
         const { browser } = await import('./fixtures/fleet-browser.mjs')

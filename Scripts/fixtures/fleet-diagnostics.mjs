@@ -2,6 +2,9 @@
 // output can contain the Watch link, private paths and device identifiers.
 import { readdirSync } from 'node:fs'
 
+// tether-fleet run distinguishes admission refusal from a command that lost its device.
+export const suiteExit = Object.freeze({ NO_DEVICE: 11, HOLD_LOST: 12 })
+
 export function assertShutdownComplete(store) {
     let entries
     try {
@@ -59,10 +62,13 @@ const diagnostics = new Map([
     ['The Mac did not confirm device release; closing the connection.', 'release unconfirmed'],
 ])
 
+const pendingSeed = 'ios network-cache-pending seed'
+
 export function suiteDiagnostics(stderr) {
     const prefix = 'tether-fleet: '
     const labels = new Set()
     for (const line of stderr.split(/\r?\n/)) {
+        if (line === 'worker check: ' + pendingSeed) labels.add('private cache disk count pending at seed')
         if (!line.startsWith(prefix)) continue
         const message = line.slice(prefix.length)
         const run = /^(Preparing|Started) Fleet run [a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.exec(message)
@@ -102,7 +108,8 @@ export function lastWorkerCheck(stderr) {
         const stage = match[1]
         if (checks.has(stage)
             || /^ios (?:seed|resume|reinstall) (?:container|status)$/.test(stage)
-            || /^ios (?:cookie|pasteboard|network-(?:inherited|http|cache|route)|unexpected status) (?:seed|resume|reinstall)$/.test(stage)
+            || stage === pendingSeed
+            || /^ios (?:cookie|pasteboard|network-(?:inherited|http|listener|cache(?:-directory|-open|-content|-disk|-capacity|-policy|-port|-flush|-lookup|-task)?|route)|unexpected status) (?:seed|resume|reinstall)$/.test(stage)
             || /^ios pasteboard sync (?:unsafe|deadline)$/.test(stage)
             || /^ios (?:private )?inventory (?:timeout|failed)$/.test(stage)
             || /^ios (?:bootstatus|install|get-app-container|launch|privacy|terminate|spawn) (?:seed|resume|reinstall)(?: timeout| deadline| exit \d{1,3}| failed)?$/.test(stage)) {
@@ -130,6 +137,25 @@ export function admissionSample(stderr) {
             && duration(requestToGrantUs) && (bootRequestUs === null || duration(bootRequestUs))) {
             return { grants, requestToGrantUs, bootRequestUs }
         }
+    } catch {}
+}
+
+// A failed inventory may be the only timing available. Require one whole
+// CLI record and never forward arbitrary output from the driver.
+export function inventorySample(stderr) {
+    const prefix = 'tether-fleet: Inventory '
+    const lines = stderr.split(/\r?\n/)
+    if (lines.pop().startsWith(prefix)) return
+    const records = lines.filter(line => line.startsWith(prefix))
+    if (records.length !== 1) return
+    try {
+        const text = records[0].slice(prefix.length)
+        const value = JSON.parse(text)
+        const { elapsedUs, proofAttempts } = value
+        if (Object.keys(value).length !== 2 || JSON.stringify(value) !== text
+            || !Number.isSafeInteger(elapsedUs) || elapsedUs < 0
+            || !Number.isSafeInteger(proofAttempts) || proofAttempts < 0) return
+        return { elapsedUs, proofAttempts }
     } catch {}
 }
 

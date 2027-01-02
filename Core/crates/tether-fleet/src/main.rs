@@ -483,7 +483,7 @@ fn run(
         let origin = profile::origin(hub)?;
         let token = read_token(&origin)?;
         parsed.set_default_hub(origin);
-        return flow::external(&parsed, token.as_deref(), writer, external::devices);
+        return flow::external_with_progress(&parsed, token.as_deref(), writer, external::devices);
     }
     if name == "runs" {
         if let ["import", path] = words.as_slice() {
