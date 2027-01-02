@@ -4,9 +4,11 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -83,6 +85,69 @@ class BuildTests(unittest.TestCase):
         text = build.manifest(Path("/runtime"), {"CoreData": ("SwiftUIWeb", "Shadows")})
         self.assertEqual(text.count('traits: ["CoreData"]'), 2)
         self.assertNotIn("traits", build.manifest(Path("/runtime"), {}))
+
+    def test_a_page_has_the_frameworks_that_its_source_imports(self):
+        source = self.write("App.swift", "import SwiftUI\nimport Charts; import Foundation\n  @preconcurrency import MapKit\n"
+                            "@_exported public import struct CoreLocation.CLLocation\nimport Dispatch\nimport MyOwn\n"
+                            "// import SceneKit\nlet important = 1\n")
+        needed = build.needed_frameworks({Path("App.swift"): source})
+        self.assertEqual(needed, {"Charts", "MapKit", "WeatherKit", "Dispatch"})
+        text = build.manifest(Path("/runtime"), {}, needed)
+        self.assertIn('.product(name: "Charts", package: "SwiftUIWeb"),\n', text)
+        # The compiler's own host has the real one.
+        self.assertIn('.product(name: "Dispatch", package: "Shadows", condition: .when(platforms: [.wasi])),\n', text)
+        self.assertNotIn("SceneKit", text)
+
+    def test_source_is_read_as_for_an_iphone_simulator(self):
+        text = ("#if os(iOS) && !os(macOS)\nlet a = 1 // os(iOS)\n#elseif targetEnvironment( simulator ) || os( iOS )\n"
+                "#endif\nlet b = \"#if os(iOS)\"\n  #if !os(iOS) // é\n  #endif\n")
+        read = build.read_source(self.write("App.swift", text)).decode()
+        self.assertEqual([len(line) for line in read.splitlines()], [len(line) for line in text.splitlines()])
+        self.assertEqual(" ".join(read.split()), " ".join(
+            text.replace("#if os(iOS) &&", "#if true &&").replace("targetEnvironment( simulator ) || os( iOS )", "true || true")
+            .replace("#if !os(iOS)", "#if !true").split()))
+
+    def test_an_app_keeps_its_own_name_for_a_color(self):
+        self.write("App/Assets.xcassets/brand.colorset/Contents.json")
+        self.write("App/Assets.xcassets/Group.xcassets/Contents.json")
+        self.write("App/Model.xcdatamodeld/Model.xcdatamodel/contents")
+        source = self.write("App/App.swift", "extension Color {\n    static let brand = Color(\"brand\")\n}\n"
+                            "extension ShapeStyle where Self == Color {\n    static var sky: Color {\n        Color(\"sky\")\n    }\n"
+                            "    static var sand: Color {\n        Color(\"sand\")\n    }\n}\n"
+                            "struct Theme {\n    static let sea = 1\n}\n").parent
+        tools = []
+
+        def tool(*command):
+            tools.append([Path(part).name for part in command])
+            Path(command[2 if "Asset" in command[0] else 1]).write_text(
+                "extension SwiftUI.Color {\n    static var brand: SwiftUI.Color { .init(brand) }\n"
+                "    static var sky: SwiftUI.Color { .init(sky) }\n    static var sand: SwiftUI.Color { .init(sand) }\n"
+                "    static var sea: SwiftUI.Color { .init(sea) }\n}\n")
+
+        with unittest.mock.patch.object(build, "generator", lambda _, name: Path(name)), \
+                unittest.mock.patch.object(build, "run", tool):
+            files = build.swift_sources(source)
+            made = build.generated_sources(Path("/runtime"), source, files, self.folder / "made")
+            self.assertEqual(build.generated_sources(Path("/runtime"), source / "App.swift", files, self.folder), {})
+        self.assertEqual(tools, [
+            ["AssetSymbolsGen", "--extensions", "TetherAssetSymbolsGen.swift", "Assets.xcassets"],
+            ["CoreDataModelGen", "TetherCoreDataModelGen.swift", "PreviewApp", "Model.xcdatamodeld"]])
+        colors = made[Path("TetherAssetSymbolsGen.swift")].read_text()
+        self.assertEqual(re.findall(r"static var (\w+)", colors), ["sea"])
+
+    def test_the_runtime_is_used_with_the_patch(self):
+        self.write("pinned/Sources/A.swift", "one\ntwo\n")
+        patch = self.write("the.patch", "diff --git a/Sources/A.swift b/Sources/A.swift\n--- a/Sources/A.swift\n"
+                           "+++ b/Sources/A.swift\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n")
+        with unittest.mock.patch.object(build, "RUNTIME_PATCH", patch):
+            texts = build.patched_files(self.folder / "pinned")
+        self.assertEqual(texts, {"Sources/A.swift": "one\nthree\n"})
+        copy = self.write("copy/Sources/A.swift", "one\ntwo\n").parents[1]
+        build.copy_runtime(self.folder / "pinned", copy, texts)
+        written = (copy / "Sources/A.swift").stat().st_mtime_ns
+        build.copy_runtime(self.folder / "pinned", copy, texts)
+        self.assertEqual((copy / "Sources/A.swift").read_text(), "one\nthree\n")
+        self.assertEqual((copy / "Sources/A.swift").stat().st_mtime_ns, written)
 
     def test_a_build_matches_what_tether_preview_verifies(self):
         token = build.store(self.folder, b"<html>", b"notices")

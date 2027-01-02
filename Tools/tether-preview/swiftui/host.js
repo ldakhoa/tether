@@ -3,7 +3,7 @@
 import { init } from 'swiftui-app';
 import { hotReload } from './hot/hot.js';
 import { isScreen, report, startScreen } from './screen.js';
-import { startViewer } from './viewer.js';
+import { safeArea, startViewer } from './viewer.js';
 
 const status = document.getElementById('status');
 const text = id => document.getElementById(id).textContent;
@@ -60,7 +60,8 @@ window.addEventListener('error', event => {
   if (event.error instanceof WebAssembly.RuntimeError) fail(event.error);
 });
 
-// The app reads its container's size as it starts.
+// The app reads its container's size as it starts, and asks for this with every size (swiftui-web.patch).
+window.__swiftuiwebSafeArea = safeArea;
 if (isScreen(location.search)) startScreen();
 else startViewer();
 try {

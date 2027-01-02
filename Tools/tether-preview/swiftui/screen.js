@@ -146,7 +146,8 @@ export function startScreen() {
   function change(input, inserted) {
     const next = edit(input.value, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, inserted);
     input.value = next.value;
-    input.setSelectionRange?.(next.caret, next.caret);
+    // An email field keeps its caret from scripts, which fail if they set it. What is typed goes last.
+    if (input.selectionStart !== null) input.setSelectionRange?.(next.caret, next.caret);
     input.dispatchEvent(new InputEvent('input', { bubbles: true, data: inserted }));
   }
 
@@ -157,7 +158,8 @@ export function startScreen() {
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
     if (!handled && field() && plain) {
       const input = field();
-      const caret = { ArrowLeft: input.selectionStart - 1, ArrowRight: input.selectionEnd + 1, Home: 0, End: input.value.length }[event.key];
+      const caret = input.selectionStart === null ? undefined
+        : { ArrowLeft: input.selectionStart - 1, ArrowRight: input.selectionEnd + 1, Home: 0, End: input.value.length }[event.key];
       if (event.key === 'Backspace') change(input, null);
       else if (event.key.length === 1) change(input, event.key);
       else if (event.key === 'Enter' && input.matches('textarea')) change(input, '\n');

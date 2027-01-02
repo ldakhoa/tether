@@ -23,6 +23,8 @@ TOKEN = re.compile(rb'''
 # has only these, it has one of the names below, which the compiler otherwise fills in itself.
 PLAIN = {"View", "Identifiable", "Hashable", "Equatable", "Sendable"}
 FILLED_IN = {"==", "hash", "hashValue", "id"}
+# What Xcode turns on for an app that is run from it.
+LANGUAGE = ["-swift-version", "5", "-enable-bare-slash-regex", "-D", "DEBUG"]
 
 
 class Whole(Exception):
@@ -93,10 +95,10 @@ def parse(path, target):
     """The declarations in one file."""
     library = [] if path.name == "main.swift" else ["-parse-as-library"]
     result = subprocess.run(["swiftc", "-frontend", "-dump-parse", "-dump-ast-format", "json", "-target",
-                             target, *library, str(path)], capture_output=True)
+                             target, *LANGUAGE, *library, str(path)], capture_output=True)
     if result.returncode:
         raise SyntaxError(result.stderr.decode(errors="replace"))
-    return declarations(path.read_bytes(), json.loads(result.stdout)["items"], None)
+    return declarations(path.read_bytes(), json.loads(result.stdout).get("items", []), None)
 
 
 def declarations(data, nodes, owner):

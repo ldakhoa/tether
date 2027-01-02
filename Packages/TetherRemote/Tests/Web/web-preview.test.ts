@@ -3,10 +3,11 @@ import { test } from 'node:test';
 import { uprightToNative } from '../../Web/src/demo/geometry.ts';
 import { selectedDevice, target } from '../../Web/src/preview/agent.ts';
 import { audit, describe, type Snapshot } from '../../Web/src/preview/elements.ts';
-import { display, pictureDensity, pointer, Screen } from '../../Web/src/preview/screen.ts';
+import { display, pictureDensity, pointer, Screen, written } from '../../Web/src/preview/screen.ts';
 import { EditedApps, type EditsAnswer } from '../../Web/src/preview/followEdits.ts';
 import { editEvent, editNews, firstProblem, onEditNews, readEditNews, setEditNews } from '../../Web/src/preview/edits.ts';
 import { ScreenNetwork } from '../../Web/src/preview/network.ts';
+import { usageForCode } from '../../Web/src/lib/hid.ts';
 import { inspectorTabs } from '../../Web/src/lib/tools.ts';
 import { previewEvent, previewRequest, previewTabs, recentEvents } from '../../Web/src/preview/diagnostics.ts';
 import {
@@ -17,6 +18,16 @@ import {
 } from '../../Web/src/preview/simulators.ts';
 
 const stage = { width: 900, height: 740 };
+
+test('the keyboard writes punctuation and what is on a key with Shift', () => {
+  const keys = ['KeyA', 'KeyZ', 'Digit2', 'Digit0', 'Minus', 'Backslash', 'Semicolon', 'Quote', 'Backquote', 'Comma', 'Period', 'Slash'];
+  const typed = (modifiers: number) => keys.map(code => written(usageForCode(code)!, modifiers)).join('');
+  assert.equal(typed(0), "az20-\\;'`,./");
+  assert.equal(typed(1), 'AZ@)_|:"~<>?');
+  // A shortcut writes nothing, and neither does a key that the app gets as a key.
+  assert.equal(typed(8), '');
+  assert.equal(['Enter', 'Space', 'F1', 'ShiftLeft'].map(code => written(usageForCode(code)!, 0)).join(''), '');
+});
 
 test('the inner screen is upright, the cover is portrait and taps round trip through the wire', () => {
   const inner = display('duo', true, 'portrait');

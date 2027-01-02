@@ -4,6 +4,14 @@ const PHONE = { width: 402, height: 874 };
 const TABLET = { width: 820, height: 1180 };
 const COVER = { width: 466, height: 678 };
 const INNER = { width: 669, height: 951 };
+// Top, left, bottom and right of each display that iOS keeps clear for the status bar, the camera and
+// the home indicator. On an open or folded Duo it puts them on the right, where an app's own bars go
+// too. Here the bars stay at the top and bottom, and the whole width is theirs.
+const SAFE_AREAS = {
+  '402x874': [62, 0, 34, 0], '874x402': [20, 62, 20, 62],
+  '820x1180': [32, 0, 25, 0], '1180x820': [32, 0, 25, 0],
+  '466x678': [0, 0, 34, 0], '678x466': [0, 0, 34, 0], '951x669': [0, 0, 34, 0], '669x951': [82, 0, 34, 0],
+};
 
 // On a phone the app fills the page: a drawn iPhone would only make it smaller. `width` is the page's.
 export function readLayout(search, width = Infinity) {
@@ -26,6 +34,11 @@ export function writeLayout({ device, landscape, folded }) {
 export function screenSize({ device, landscape, folded }) {
   const size = device === 'tablet' ? TABLET : device === 'phone' ? PHONE : folded ? COVER : INNER;
   return landscape ? { width: size.height, height: size.width } : size;
+}
+
+// Nothing on any other size: that is a page of its own, around which nothing is drawn.
+export function safeArea(width, height) {
+  return SAFE_AREAS[`${width}x${height}`] ?? [0, 0, 0, 0];
 }
 
 // A foldable is wide when open and upright when folded, as in Tether's own window.

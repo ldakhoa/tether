@@ -158,6 +158,11 @@ class PlanTests(unittest.TestCase):
                              [("import", ""), ("type", "A"), ("stored", "n"), ("body", "body"), ("body", "go")])
             self.assertTrue(items[1].main)
             self.assertTrue(items[1].members[0].text.startswith("@State"))
+            path.write_text("let word = /a b+/\n")
+            self.assertEqual([item.name for item in plan.parse(path, engine.TARGET)], ["word"])
+            # The parser leaves out what is under a condition, here the whole file.
+            path.write_text("#if DEBUG\nlet a = 1\n#endif\n")
+            self.assertEqual(plan.parse(path, engine.TARGET), [])
             path.write_text("struct A {")
             with self.assertRaises(SyntaxError):
                 plan.parse(path, engine.TARGET)
@@ -293,6 +298,7 @@ class EngineTests(unittest.TestCase):
 
             with unittest.mock.patch.multiple(runtime, RUNTIME_CHANGES=[("a", "x", "y", 1)], ADDED=()), \
                     unittest.mock.patch.object(runtime.build, "fetch_runtime", return_value=pinned), \
+                    unittest.mock.patch.object(runtime.build, "patched_files", lambda _: {}), \
                     unittest.mock.patch.object(runtime.build, "run", clone):
                 for commit in ("one", "two", "one"):
                     with unittest.mock.patch.object(runtime.build, "RUNTIME_COMMIT", commit):

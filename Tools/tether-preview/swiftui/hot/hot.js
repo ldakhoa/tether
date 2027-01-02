@@ -36,7 +36,13 @@ export function hotReload(fail) {
       if (name in imports[from]) continue;
       const found = around[name] ?? runtime[name];
       if (!found) throw new Error('Missing from the running app: ' + name);
-      if (from === 'env') { imports.env[name] = found; continue; }
+      if (from === 'env') {
+        // In place of a private method that it never calls, the runtime has one that takes nothing and
+        // stops the app. A subclass in the app still names the method, as what it is in the source.
+        // JavaScript's functions fit any type.
+        imports.env[name] = name.startsWith('$s') && found.length === 0 ? () => found() : found;
+        continue;
+      }
       let address = found.value;
       if (from === 'GOT.func') {
         address = table.grow(1);

@@ -1,0 +1,560 @@
+diff --git a/Packages/UIKitWeb/Sources/UIKitWebCore/App/UIKitScene.swift b/Packages/UIKitWeb/Sources/UIKitWebCore/App/UIKitScene.swift
+index fab86407..c6134070 100644
+--- a/Packages/UIKitWeb/Sources/UIKitWebCore/App/UIKitScene.swift
++++ b/Packages/UIKitWeb/Sources/UIKitWebCore/App/UIKitScene.swift
+@@ -424,6 +424,11 @@ public final class UIKitScene: HostedScene {
+     /// The host frame the clocks were last advanced for (`UIKitHostedTree.advanceFrame`).
+     private var lastHostFrame: AnyHashable?
+ 
++    public func hostSafeAreaDidChange(_ insets: EdgeInsets) {
++        UIScreen._hostSafeAreaDidChange(insets)
++        for window in windows { window.setNeedsLayout() }
++    }
++
+     public func layout(in size: CGSize) {
+         needsFrame = false
+         var sizeTransitions: [_UISizeTransitionCoordinator] = []
+diff --git a/Packages/UIKitWeb/Sources/UIKitWebCore/App/UIWindow.swift b/Packages/UIKitWeb/Sources/UIKitWebCore/App/UIWindow.swift
+index f27e69aa..f64022e0 100644
+--- a/Packages/UIKitWeb/Sources/UIKitWebCore/App/UIWindow.swift
++++ b/Packages/UIKitWeb/Sources/UIKitWebCore/App/UIWindow.swift
+@@ -131,6 +131,11 @@ public final class UIScreen {
+     public var nativeScale: CGFloat { scale }
+     public internal(set) var traitCollection = UITraitCollection()
+     public internal(set) var safeAreaInsets = UIEdgeInsets.zero
++
++    /// The host's safe area, which every window has as its own.
++    public static func _hostSafeAreaDidChange(_ insets: EdgeInsets) {
++        main.safeAreaInsets = UIEdgeInsets(top: insets.top, left: insets.leading, bottom: insets.bottom, right: insets.trailing)
++    }
+     /// The screen's brightness, 0 to 1. Setting a new value posts `brightnessDidChangeNotification`
+     /// (the page cannot dim the display, so the value is only kept).
+     public var brightness: CGFloat = 1 {
+diff --git a/Packages/WebGraphics/Sources/WebGraphics/Input/HostedScene.swift b/Packages/WebGraphics/Sources/WebGraphics/Input/HostedScene.swift
+index 8aa14bf2..05979854 100644
+--- a/Packages/WebGraphics/Sources/WebGraphics/Input/HostedScene.swift
++++ b/Packages/WebGraphics/Sources/WebGraphics/Input/HostedScene.swift
+@@ -78,6 +78,9 @@ public protocol HostedScene: AnyObject {
+     func advanceFrame(elapsed: Double) -> Bool
+     /// Lays the scene out into `size` (points).
+     func layout(in size: CGSize)
++    /// What the device keeps of that size for its status bar, camera and home indicator. Given
++    /// before the first layout and whenever it changes. A plain browser page has none.
++    func hostSafeAreaDidChange(_ insets: EdgeInsets)
+     /// Paints the laid-out scene into a display list at `scale` pixels per point.
+     func render(scale: CGFloat) -> DisplayList
+     /// An image the loader was asked for has arrived (or failed).
+@@ -411,6 +414,10 @@ extension HostedScene {
+     }
+ }
+ 
++extension HostedScene {
++    public func hostSafeAreaDidChange(_ insets: EdgeInsets) {}
++}
++
+ extension HostedScene {
+     public var lastLayoutReason: String { "" }
+     public var lastLayoutMeasures: Int { 0 }
+diff --git a/Packages/WebGraphics/Sources/WebGraphicsCanvas/CanvasHost.swift b/Packages/WebGraphics/Sources/WebGraphicsCanvas/CanvasHost.swift
+index 027c6341..f54a6a4a 100644
+--- a/Packages/WebGraphics/Sources/WebGraphicsCanvas/CanvasHost.swift
++++ b/Packages/WebGraphics/Sources/WebGraphicsCanvas/CanvasHost.swift
+@@ -793,6 +793,11 @@ public final class CanvasSceneHost {
+         canvas.height = .number((height * dpr).rounded())
+         canvas.style.object!.width = .string("\(width)px")
+         canvas.style.object!.height = .string("\(height)px")
++        // Top, left, bottom and right, from a page that shows a device around the app.
++        if let insets = window.__swiftuiwebSafeArea.function?(width, height).object {
++            let side = { (index: Int) -> CGFloat in insets[index].number ?? 0 }
++            scene.hostSafeAreaDidChange(EdgeInsets(top: side(0), leading: side(1), bottom: side(2), trailing: side(3)))
++        }
+         needsLayout = true
+         scheduleFrame()
+     }
+diff --git a/Sources/SwiftUIWebCanvas/Canvas.swift b/Sources/SwiftUIWebCanvas/Canvas.swift
+index 974b559a..4fb653ab 100644
+--- a/Sources/SwiftUIWebCanvas/Canvas.swift
++++ b/Sources/SwiftUIWebCanvas/Canvas.swift
+@@ -58,6 +58,7 @@ public final class CanvasHost {
+     public init() {
+         runtime.paintsWindowBackground = true
+         runtime.paintsWindowChrome = true
++        runtime.onHostSafeAreaChange = { UIScreen._hostSafeAreaDidChange($0) }
+         host = CanvasSceneHost(scene: runtime)
+         switch host.requestedPlatform {
+         case "ios": runtime.hostPlatformProfile = .iOS
+diff --git a/Sources/SwiftUIWebCore/API/GeometryReader.swift b/Sources/SwiftUIWebCore/API/GeometryReader.swift
+index 643200bc..472685fa 100644
+--- a/Sources/SwiftUIWebCore/API/GeometryReader.swift
++++ b/Sources/SwiftUIWebCore/API/GeometryReader.swift
+@@ -57,7 +57,9 @@ public struct GeometryProxy {
+     /// bar or a `safeAreaInset`; none inside `ignoresSafeArea` (`position/safe-area-geometry`).
+     public var safeAreaInsets: EdgeInsets {
+         let node = self.node
+-        return MainActor.assumeIsolated { node.safeAreaOverlap }
++        return MainActor.assumeIsolated {
++            node.environment.platformProfile.isIOS ? node.safeAreaOverlap + node.safeAreaExtension : node.safeAreaOverlap
++        }
+     }
+ 
+     /// Returns the container view's bounds rectangle, converted to a defined coordinate space.
+diff --git a/Sources/SwiftUIWebCore/API/PaintModifiers.swift b/Sources/SwiftUIWebCore/API/PaintModifiers.swift
+index 2e627322..e58b2625 100644
+--- a/Sources/SwiftUIWebCore/API/PaintModifiers.swift
++++ b/Sources/SwiftUIWebCore/API/PaintModifiers.swift
+@@ -108,7 +108,8 @@ extension View {
+ 
+     /// Sets the view's background to a style.
+     nonisolated public func background<S: ShapeStyle>(_ style: S, ignoresSafeAreaEdges edges: Edge.Set = .all) -> some View {
+-        modifier(_BackgroundModifier(background: FillShapeView(shape: Rectangle(), style: style, fillStyle: FillStyle(), background: EmptyView()), alignment: .center))
++        modifier(_BackgroundModifier(background: FillShapeView(shape: Rectangle(), style: style, fillStyle: FillStyle(), background: EmptyView())
++            .modifier(_IgnoresSafeAreaModifier.background(edges)), alignment: .center))
+     }
+ 
+     /// Sets the view's background to a shape filled with a style.
+@@ -141,7 +142,8 @@ extension View {
+ 
+     /// Layers a style in front of this view.
+     nonisolated public func overlay<S: ShapeStyle>(_ style: S, ignoresSafeAreaEdges edges: Edge.Set = .all) -> some View {
+-        modifier(_OverlayModifier(overlay: FillShapeView(shape: Rectangle(), style: style, fillStyle: FillStyle(), background: EmptyView()), alignment: .center))
++        modifier(_OverlayModifier(overlay: FillShapeView(shape: Rectangle(), style: style, fillStyle: FillStyle(), background: EmptyView())
++            .modifier(_IgnoresSafeAreaModifier.background(edges)), alignment: .center))
+     }
+ 
+     /// Layers a shape filled with a style in front of this view.
+diff --git a/Sources/SwiftUIWebCore/API/Position.swift b/Sources/SwiftUIWebCore/API/Position.swift
+index cb6d78d7..93b06f75 100644
+--- a/Sources/SwiftUIWebCore/API/Position.swift
++++ b/Sources/SwiftUIWebCore/API/Position.swift
+@@ -106,11 +106,20 @@ public struct _IgnoresSafeAreaModifier: Equatable {
+     public var edges: Edge.Set
+     /// Where content smaller than the grown frame sits in it (iOS 27); nil centres it in the safe frame.
+     public var alignment: Alignment?
++    /// Whether this is a view's background. In a scroll view it ends where that view does, along the
++    /// axes that scroll.
++    package var isBackground = false
+     public init(regions: SafeAreaRegions, edges: Edge.Set, alignment: Alignment? = nil) {
+         self.regions = regions
+         self.edges = edges
+         self.alignment = alignment
+     }
++
++    package static func background(_ edges: Edge.Set) -> Self {
++        var modifier = Self(regions: .all, edges: edges)
++        modifier.isBackground = true
++        return modifier
++    }
+ }
+ 
+ extension _IgnoresSafeAreaModifier: ViewModifier {
+diff --git a/Sources/SwiftUIWebCore/Runtime/HostedScene.swift b/Sources/SwiftUIWebCore/Runtime/HostedScene.swift
+index 6f88488b..846159f4 100644
+--- a/Sources/SwiftUIWebCore/Runtime/HostedScene.swift
++++ b/Sources/SwiftUIWebCore/Runtime/HostedScene.swift
+@@ -21,6 +21,11 @@ extension Runtime: HostedScene {
+         return animating
+     }
+ 
++    public func hostSafeAreaDidChange(_ insets: EdgeInsets) {
++        safeAreaInsets = insets
++        onHostSafeAreaChange?(insets)
++    }
++
+     /// The last `navigationTitle` applied in the tree.
+     public var windowTitle: String? { navigationTitle }
+ 
+diff --git a/Sources/SwiftUIWebCore/Runtime/NavigationNodes.swift b/Sources/SwiftUIWebCore/Runtime/NavigationNodes.swift
+index 201bfb20..02379c20 100644
+--- a/Sources/SwiftUIWebCore/Runtime/NavigationNodes.swift
++++ b/Sources/SwiftUIWebCore/Runtime/NavigationNodes.swift
+@@ -89,6 +89,15 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+         for entry in entries { refresh(entry, force: false) }
+     }
+ 
++    /// How far the window goes on below the stack. The heights of a search field's and a toolbar's
++    /// band are from the window's bottom. A stack over a tab bar does not reach that.
++    private var reachBelow: CGFloat {
++        let reach = safeAreaExtension.bottom
++        return environment.platformProfile.isIOS && reach <= runtime.safeAreaInsets.bottom + 0.5 ? reach : 0
++    }
++    /// What those bands take of the top screen, as last laid out.
++    private var bottomBands: CGFloat = 0
++
+     /// Inside a sheet (ios/sheet/nav) the bar sits `sheetNavigationBarTopInset` lower. Under a
+     /// status bar it starts at the safe area, without the gap the bar's heights include.
+     private var barTopInset: CGFloat {
+@@ -96,7 +105,8 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+         var current = parent
+         while let node = current {
+             if let presentation = node as? PresentationNode {
+-                return presentation.kind == .sheet && !presentation.options.fullScreen ? PlatformMetrics.sheetNavigationBarTopInset : 0
++                if presentation.kind == .sheet && presentation.options.fullScreen { break }
++                return presentation.kind == .sheet ? PlatformMetrics.sheetNavigationBarTopInset : 0
+             }
+             if node is NavigationStackNode { return 0 }
+             current = node.parent
+@@ -355,7 +365,7 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+         } else {
+             searchBar = AnyView._makeNode(_NodeContext(view: barView, parent: self, environment: environment))
+         }
+-        let band = CGRect(x: 0, y: frame.height - chrome.bottom, width: frame.width, height: chrome.bottom)
++        let band = CGRect(x: 0, y: frame.height + reachBelow - chrome.bottom, width: frame.width, height: chrome.bottom)
+         for node in searchBar?.layoutChildren ?? [] {
+             node.place(at: band.origin, anchor: .topLeading, proposal: ProposedViewSize(band.size), by: self)
+         }
+@@ -501,7 +511,7 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+     /// row's pills centred where the field at rest is).
+     private func placeBottomBar(band: CGFloat, below: CGFloat) {
+         guard bottomBarShown, band > 0 else { return }
+-        let y = frame.height - below - band + PlatformMetrics.searchFieldTop + (PlatformMetrics.searchFieldHeight - PlatformMetrics.navigationBarItemHeight) / 2
++        let y = frame.height + reachBelow - below - band + PlatformMetrics.searchFieldTop + (PlatformMetrics.searchFieldHeight - PlatformMetrics.navigationBarItemHeight) / 2
+         for node in bottomBarNodes {
+             node.place(at: CGPoint(x: PlatformMetrics.bottomBarItemInset, y: y), anchor: .topLeading,
+                        proposal: ProposedViewSize(width: bottomBarRowWidth, height: PlatformMetrics.navigationBarItemHeight), by: self)
+@@ -800,7 +810,7 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+         let bars = self.bars
+         for (index, screen) in screens.enumerated() where screen.nodes.contains(where: { $0 === child }) {
+             guard index < bars.count, let bar = bars[index] else { return EdgeInsets() }
+-            return EdgeInsets(top: bar.height, leading: 0, bottom: 0, trailing: 0)
++            return EdgeInsets(top: bar.height, leading: 0, bottom: index == screens.count - 1 ? bottomBands : 0, trailing: 0)
+         }
+         return EdgeInsets()
+     }
+@@ -841,11 +851,13 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+             let chromes: [SearchChrome?] = placed.indices.map { $0 == placed.count - 1 ? chrome : nil }
+             // The top screen's bottom toolbar takes a band under it too.
+             let bottomBand = mountBottomBar(over: groups.last ?? [])
+-            let bottoms: [CGFloat] = placed.indices.map { $0 == placed.count - 1 ? bottomBand : 0 }
+             if placed.isEmpty { placed = [] }
++            let bands = (chrome?.bottom ?? 0) + bottomBand
++            bottomBands = bands > 0 ? max(0, bands - reachBelow) : 0
++            let belows: [CGFloat] = placed.indices.map { $0 == placed.count - 1 ? bottomBands : 0 }
+             var box = CGSize(width: frame.width, height: frame.height)
+-            for (((group, bar), chrome), bottom) in zip(zip(placed, chromes), bottoms) {
+-                let taken = (bar?.height ?? 0) + (chrome?.top ?? 0) + (chrome?.bottom ?? 0) + bottom
++            for (((group, bar), chrome), bottom) in zip(zip(placed, chromes), belows) {
++                let taken = (bar?.height ?? 0) + (chrome?.top ?? 0) + bottom
+                 let inner = taken > 0 ? ProposedViewSize(width: proposal.width, height: proposal.height.map { max(0, $0 - taken) }) : proposal
+                 // macOS 27 centres each layer in the frame itself (a 44 pt root under a 16 pt
+                 // presented screen hangs 14 out above and below); 26.6 grew the box to the
+@@ -857,9 +869,9 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+                     box.height = max(box.height, size.height + taken)
+                 }
+             }
+-            for (((group, bar), chrome), bottom) in zip(zip(placed, chromes), bottoms) {
++            for (((group, bar), chrome), bottom) in zip(zip(placed, chromes), belows) {
+                 let above = (bar?.height ?? 0) + (chrome?.top ?? 0)
+-                let taken = above + (chrome?.bottom ?? 0) + bottom
++                let taken = above + bottom
+                 let inner = taken > 0 ? ProposedViewSize(width: proposal.width, height: proposal.height.map { max(0, $0 - taken) }) : proposal
+                 for node in group {
+                     let size = node.sizeThatFits(inner)
+@@ -897,7 +909,7 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+             for node in chromeNodes { node.paint(into: &list, context: context.child(at: node.presentedFrame)) }
+             return
+         }
+-        let bounds = absoluteBounds(context)
++        let bounds = boundsInUnsafeRegion(context)
+         let width = bounds.width
+         let parallax = PlatformMetrics.navigationPushParallax
+         let lowerBar = slide.push ? (bars.count >= 2 ? bars[bars.count - 2] : nil) : bars.last ?? nil
+@@ -919,7 +931,7 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+     /// slide part of the way; the whole way keeps the two titles apart).
+     private func paintScreen(_ nodes: [ViewNode], bar: Bar?, shift: CGFloat, barOpacity: Double,
+                              into list: inout DisplayList, context: PaintContext) {
+-        let bounds = absoluteBounds(context)
++        let bounds = boundsInUnsafeRegion(context)
+         if shift != 0 {
+             list.append(.save)
+             list.append(.concat(CGAffineTransform(translationX: shift, y: 0)))
+@@ -954,7 +966,9 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+             // iOS 27.2: nothing over a large title that is still scrolling; the collapsed bar
+             // is the window colour over the blurred content, a hairline along its bottom.
+             guard collapsed else { return }
+-            let band = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: PlatformMetrics.navigationBarInlineHeight)
++            let top = bounds.minY - barTopInset - safeAreaExtension.top
++            let band = CGRect(x: bounds.minX - safeAreaExtension.leading, y: top, width: bounds.width + safeAreaExtension.leading + safeAreaExtension.trailing,
++                              height: bounds.minY + PlatformMetrics.navigationBarInlineHeight - top)
+             list.append(.backdropBlur(Path(band), bounds: band, radius: environment._isDark ? PlatformMetrics.navigationBarMaterialBlurDark : PlatformMetrics.navigationBarMaterialBlur))
+             // Dark (ios/dark/nav-scroll): a near-black fill of its own, lighter than the black
+             // window, and a faint white hairline.
+@@ -987,7 +1001,8 @@ package final class NavigationStackNode: LayoutNode<_NavigationStackHost>, _Fram
+         let atScrollEdge = bar.large && !bar.collapsed
+         let proxyBackground = atScrollEdge ? look?.scrollEdgeBackground : look?.background
+         // The band fills from the stack's top; the title, glass and back button sit `barTopInset` lower.
+-        let band = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bar.height)
++        let window = boundsInUnsafeRegion(context)
++        let band = CGRect(x: window.minX, y: window.minY, width: window.width, height: bar.height + safeAreaExtension.top)
+         bounds.origin.y += barTopInset
+         // `toolbarBackground(_, for: .navigationBar)`: a style (or the window colour when
+         // `.visible`) fills the bar's band behind the title and items; `.hidden` leaves iOS 26's
+diff --git a/Sources/SwiftUIWebCore/Runtime/PreferenceNodes.swift b/Sources/SwiftUIWebCore/Runtime/PreferenceNodes.swift
+index 62b4039b..5c3b3010 100644
+--- a/Sources/SwiftUIWebCore/Runtime/PreferenceNodes.swift
++++ b/Sources/SwiftUIWebCore/Runtime/PreferenceNodes.swift
+@@ -134,7 +134,8 @@ package final class GeometryReaderNode<Content: View>: LayoutNode<GeometryReader
+     override package var readsGeometry: Bool { true }
+     /// A reader takes the whole frame under a safe-area inset and reports the inset
+     /// (`proxy.safeAreaInsets`), placing its content in the safe part (`position/safe-area-geometry`).
+-    override package var extendsIntoSafeArea: Bool { true }
++    /// On iOS it has the safe part only, and the insets are what lies beyond it.
++    override package var extendsIntoSafeArea: Bool { !environment.platformProfile.isIOS }
+     package private(set) var child: TypedNode<Content>?
+ 
+     package init(_ context: _NodeContext<GeometryReader<Content>>) {
+diff --git a/Sources/SwiftUIWebCore/Runtime/PresentationNodes.swift b/Sources/SwiftUIWebCore/Runtime/PresentationNodes.swift
+index 965035ff..2620ac8d 100644
+--- a/Sources/SwiftUIWebCore/Runtime/PresentationNodes.swift
++++ b/Sources/SwiftUIWebCore/Runtime/PresentationNodes.swift
+@@ -96,6 +96,24 @@ package final class PresentationNode: ViewNode {
+             .concatenating(CGAffineTransform(translationX: panel.midX, y: panel.midY))
+     }
+ 
++    /// Where a large sheet's card starts: measured under a status bar of 20 points.
++    private var sheetTop: CGFloat { metrics.sheetTopInset + max(0, runtime.safeAreaInsets.top - 20) }
++
++    /// Places the content in the part of `area` that the host's safe area leaves, centred, as the
++    /// root view is. What extends into the safe area has all of it.
++    private func place(_ target: ViewNode, inSafeAreaOf area: CGRect, window: CGSize) {
++        let insets = runtime.safeAreaInsets
++        var rect = area
++        if !target.extendsIntoSafeArea {
++            let top = max(0, insets.top - area.minY), leading = max(0, insets.leading - area.minX)
++            let bottom = max(0, area.maxY - window.height + insets.bottom), trailing = max(0, area.maxX - window.width + insets.trailing)
++            rect = CGRect(x: area.minX + leading, y: area.minY + top, width: max(0, area.width - leading - trailing), height: max(0, area.height - top - bottom))
++        }
++        let size = target.sizeThatFits(ProposedViewSize(rect.size))
++        contentFrame = CGRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height)
++        target.place(at: contentFrame.origin, anchor: .topLeading, proposal: ProposedViewSize(size), by: runtime.root)
++    }
++
+     /// The smallest height among the sheet's detents (none of them `large`): the medium detent's
+     /// measured height, a fraction or a point height, a custom detent's `height(in:)` with the
+     /// largest detent's height as its context's `maxDetentValue` (a custom detent that returns nil
+@@ -104,18 +122,20 @@ package final class PresentationNode: ViewNode {
+     private func restingDetentHeight(window: CGSize) -> CGFloat? {
+         guard !options.detents.contains(.large) else { return nil }
+         let m = metrics
+-        let largest = window.height - m.sheetTopInset
++        // A detent's height leaves out the safe area below it.
++        let below = runtime.safeAreaInsets.bottom
++        let largest = window.height - sheetTop - below
+         let context = PresentationDetent.Context(maxDetentValue: largest, environment: content.environment)
+         let heights = options.detents.compactMap { detent -> CGFloat? in
+             switch detent.kind {
+             case .large: return nil
+             case .medium: return (window.height * m.sheetMediumHeightFraction * 2).rounded() / 2   // to the half point: the card's top is at 312.5 of 667
+-            case .fraction(let fraction): return (largest * fraction).rounded()
+-            case .height(let height): return height
+-            case .custom: return detent.resolveHeight(context)
++            case .fraction(let fraction): return (largest * fraction).rounded() + below
++            case .height(let height): return height + below
++            case .custom: return detent.resolveHeight(context).map { $0 + below }
+             }
+         }
+-        guard let height = heights.min(), height < largest else { return nil }
++        guard let height = heights.min(), height < largest + below else { return nil }
+         return max(m.sheetMediumBottomInset, height)
+     }
+ 
+@@ -253,8 +273,7 @@ package final class PresentationNode: ViewNode {
+             // A full-screen cover: the window is the panel; the content fills it.
+             panel = CGRect(origin: .zero, size: window)
+             arrow = nil
+-            contentFrame = panel
+-            target.place(at: .zero, anchor: .topLeading, proposal: ProposedViewSize(window), by: runtime.root)
++            place(target, inSafeAreaOf: panel, window: window)
+             return
+         case .sheet where m.sheetsFillWindow:
+             // iOS: the large detent's card from `sheetTopInset` to the bottom, the medium detent's
+@@ -267,13 +286,13 @@ package final class PresentationNode: ViewNode {
+                 // out for the window's width and scaled about the card's centre.
+                 if m.sheetMediumScalesContent, window.width > 0, panel.width > 0 { floatingContentScale = panel.width / window.width }
+             } else {
+-                panel = CGRect(x: 0, y: m.sheetTopInset, width: window.width, height: window.height - m.sheetTopInset)
++                panel = CGRect(x: 0, y: sheetTop, width: window.width, height: window.height - sheetTop)
+             }
+             arrow = nil
+             relativeFrameSize = CGSize(width: panel.width / floatingContentScale, height: panel.height / floatingContentScale)
+-            let size = target.sizeThatFits(ProposedViewSize(width: panel.width / floatingContentScale, height: panel.height / floatingContentScale))
+-            contentFrame = CGRect(x: panel.midX - size.width / 2, y: panel.midY - size.height / 2, width: size.width, height: size.height)
+-            target.place(at: contentFrame.origin, anchor: .topLeading, proposal: ProposedViewSize(size), by: runtime.root)
++            let side = (1 / floatingContentScale - 1) / 2
++            let area = panel.insetBy(dx: -panel.width * side, dy: -panel.height * side)
++            place(target, inSafeAreaOf: area, window: window)
+             return
+         case .dialog where m.dialogsArePopovers:
+             // iOS: a panel of `dialogWidth` centred on its source and floating above it, an arrow
+@@ -424,7 +443,8 @@ package final class PresentationNode: ViewNode {
+             let source = anchor?.frameInRoot ?? anchorPoint.map { CGRect(origin: $0, size: .zero) } ?? .zero
+             var origin = CGPoint(x: source.minX, y: source.maxY + PlatformMetrics.menuGap)
+             origin.x = min(max(origin.x, 0), max(0, window.width - size.width))
+-            if origin.y + size.height > window.height { origin.y = max(0, source.minY - PlatformMetrics.menuGap - size.height) }
++            let safe = runtime.safeAreaInsets
++            if origin.y + size.height > window.height - safe.bottom { origin.y = max(safe.top, source.minY - PlatformMetrics.menuGap - size.height) }
+             panel = CGRect(origin: origin, size: size)
+             arrow = nil
+         case .window(_, let defaultSize):
+@@ -498,7 +518,9 @@ package final class PresentationNode: ViewNode {
+     private func paintFloatingCard(_ rect: CGRect, into list: inout DisplayList, context: PaintContext) {
+         let m = metrics
+         let scale = floatingContentScale
+-        let top = m.sheetCornerRadius * scale, bottom = m.sheetMediumBottomCornerRadius ?? top
++        // A display with a home indicator has round corners, and the card's follow them.
++        let round = runtime.safeAreaInsets.bottom > 0
++        let top = m.sheetCornerRadius * scale, bottom = round ? 55 - m.sheetMediumSideInset : m.sheetMediumBottomCornerRadius ?? top
+         let radii = RectangleCornerRadii(topLeading: top, bottomLeading: bottom, bottomTrailing: bottom, topTrailing: top)
+         let card = Path(roundedRect: rect, cornerRadii: radii, style: .continuous)
+         if let glass = m.sheetMediumGlassFill {
+diff --git a/Sources/SwiftUIWebCore/Runtime/Runtime.swift b/Sources/SwiftUIWebCore/Runtime/Runtime.swift
+index 84505cdb..9f704b0b 100644
+--- a/Sources/SwiftUIWebCore/Runtime/Runtime.swift
++++ b/Sources/SwiftUIWebCore/Runtime/Runtime.swift
+@@ -205,6 +205,8 @@ public final class Runtime {
+     public var safeAreaInsets = EdgeInsets() {
+         didSet { if safeAreaInsets != oldValue { requestLayout() } }
+     }
++    /// Told of the host's safe area, for the UIKit screen that a SwiftUI app can ask for it.
++    public var onHostSafeAreaChange: (@MainActor (EdgeInsets) -> Void)?
+ 
+     /// Whether the runtime draws window chrome a browser page lacks: the toolbar
+     /// (`Runtime/ToolbarNodes.swift`). Hosts with a real title bar leave it off or keep the title
+diff --git a/Sources/SwiftUIWebCore/Runtime/SafeAreaNodes.swift b/Sources/SwiftUIWebCore/Runtime/SafeAreaNodes.swift
+index 8e864b94..9c6ef91a 100644
+--- a/Sources/SwiftUIWebCore/Runtime/SafeAreaNodes.swift
++++ b/Sources/SwiftUIWebCore/Runtime/SafeAreaNodes.swift
+@@ -244,6 +244,16 @@ package final class IgnoresSafeAreaNode<Content: View>: UnaryLayoutModifierNode<
+         if !edges.contains(.bottom) { insets.bottom = 0 }
+         if !edges.contains(.leading) { insets.leading = 0 }
+         if !edges.contains(.trailing) { insets.trailing = 0 }
++        if modifier.isBackground, insets != EdgeInsets() {
++            var node = parent
++            while let current = node {
++                if current is any _Scrollable, let scroll = current as? any _RelativeFrameContainer {
++                    if scroll.relativeFrameAxes.contains(.vertical) { insets.top = 0; insets.bottom = 0 }
++                    if scroll.relativeFrameAxes.contains(.horizontal) { insets.leading = 0; insets.trailing = 0 }
++                }
++                node = current.parent
++            }
++        }
+         return insets
+     }
+ 
+diff --git a/Sources/SwiftUIWebCore/Runtime/ScrollNodes.swift b/Sources/SwiftUIWebCore/Runtime/ScrollNodes.swift
+index d0fdb97e..e3cc1f61 100644
+--- a/Sources/SwiftUIWebCore/Runtime/ScrollNodes.swift
++++ b/Sources/SwiftUIWebCore/Runtime/ScrollNodes.swift
+@@ -910,6 +910,7 @@ package final class ScrollNode<Content: View>: LayoutNode<ScrollView<Content>>,
+             // reaches up to the window's top (ios/nav/scroll `row1`).
+             let overhang = environment._navigationBarOverhang
+             if overhang > 0 { bounds = CGRect(x: bounds.minX, y: bounds.minY - overhang, width: bounds.width, height: bounds.height + overhang) }
++            bounds = bounds.union(boundsInUnsafeRegion(context))
+             list.append(.save)
+             list.append(.clipRect(bounds))
+             // Subtrees entirely outside the viewport (by more than the margin) are not painted.
+diff --git a/Sources/SwiftUIWebCore/Runtime/TabViewNodes.swift b/Sources/SwiftUIWebCore/Runtime/TabViewNodes.swift
+index f605818e..b18851c7 100644
+--- a/Sources/SwiftUIWebCore/Runtime/TabViewNodes.swift
++++ b/Sources/SwiftUIWebCore/Runtime/TabViewNodes.swift
+@@ -158,7 +158,9 @@ package final class TabViewNode: LayoutNode<_TabViewPrimitive>, _Interactive, _K
+         let selected = tabs.firstIndex { view.selection.isSelected($0.tag) } ?? (tabs.isEmpty ? nil : 0)
+         let labelWidth = tabs.compactMap { $0.shown?.sizeThatFits(.unspecified).width }.max() ?? 0
+         let geometry = Self.bottomBarGeometry(count: tabs.count, labelWidth: labelWidth, windowWidth: size.width)
+-        let bar = CGRect(x: (size.width - geometry.barWidth) / 2, y: size.height - PlatformMetrics.tabBarCapsuleBottomInset - PlatformMetrics.tabBarCapsuleHeight,
++        // The metrics are from the window's bottom, which is past a home indicator's safe area.
++        let bar = CGRect(x: (size.width - geometry.barWidth) / 2,
++                         y: size.height + safeAreaExtension.bottom - PlatformMetrics.tabBarCapsuleBottomInset - PlatformMetrics.tabBarCapsuleHeight,
+                          width: geometry.barWidth, height: PlatformMetrics.tabBarCapsuleHeight)
+         let pillHeight = PlatformMetrics.tabPillSize.height
+         for index in tabs.indices {
+@@ -253,6 +255,19 @@ package final class TabViewNode: LayoutNode<_TabViewPrimitive>, _Interactive, _K
+         }
+     }
+ 
++    /// What the floating bar takes of the tab view's own frame.
++    private var contentBottomInset: CGFloat { max(0, PlatformMetrics.tabBarContentBottomInset - safeAreaExtension.bottom) }
++
++    /// The selected tab's content may go on under the floating bar.
++    override package func providedSafeAreaInsets(for child: ViewNode) -> EdgeInsets {
++        guard bottomBar, let selectedIndex, selectedIndex < tabs.count, tabs[selectedIndex].node === child else { return EdgeInsets() }
++        return EdgeInsets(top: 0, leading: 0, bottom: contentBottomInset, trailing: 0)
++    }
++
++    /// The bar is over that content, and its end over the home indicator's region.
++    override package func capturesHit(at point: CGPoint) -> Bool { bottomBar && bar.contains(point) }
++    override package func contains(_ point: CGPoint) -> Bool { super.contains(point) || capturesHit(at: point) }
++
+     /// iOS: the symbol centred 19.5 below the pill's top and the label on its baseline 44.5 below it,
+     /// both centred in the pill; the content fills the area above the bar's region.
+     private func layoutBottomBar() {
+@@ -281,7 +296,7 @@ package final class TabViewNode: LayoutNode<_TabViewPrimitive>, _Interactive, _K
+                             proposal: ProposedViewSize(size), by: self)
+             }
+             if index == plan.selected {
+-                let area = CGRect(x: 0, y: 0, width: frame.width, height: max(0, frame.height - PlatformMetrics.tabBarContentBottomInset))
++                let area = CGRect(x: 0, y: 0, width: frame.width, height: max(0, frame.height - contentBottomInset))
+                 let contentSize = tab.node.sizeThatFits(ProposedViewSize(area.size))
+                 tab.node.place(at: CGPoint(x: area.midX - contentSize.width / 2, y: area.midY - contentSize.height / 2), anchor: .topLeading,
+                                proposal: ProposedViewSize(area.size), by: self)
+@@ -534,7 +549,7 @@ package final class PagedTabViewNode: LayoutNode<_PagedTabViewPrimitive>, _Inter
+     override package func paint(into list: inout DisplayList, context: PaintContext) {
+         let bounds = absoluteBounds(context)
+         list.append(.save)
+-        list.append(.clipRect(bounds))
++        list.append(.clipRect(boundsInUnsafeRegion(context)))
+         paintChildren(into: &list, context: context)
+         list.append(.restore)
+         guard view.showsIndex, pages.count > 1 else { return }
+diff --git a/Sources/SwiftUIWebCore/Runtime/TextFieldNodes.swift b/Sources/SwiftUIWebCore/Runtime/TextFieldNodes.swift
+index ff82d598..25bf4c1e 100644
+--- a/Sources/SwiftUIWebCore/Runtime/TextFieldNodes.swift
++++ b/Sources/SwiftUIWebCore/Runtime/TextFieldNodes.swift
+@@ -29,6 +29,7 @@ package final class TextFieldNode: LeafNode<_TextFieldCore>, _Interactive {
+     }
+ 
+     override package func update(view: _TextFieldCore, environment: EnvironmentValues, force: Bool) {
++        tracksText = false
+         // A value written from outside while a value field is not focused shows at once.
+         if editBuffer != nil, runtime.focusedTextFieldIdentifier != identifier { editBuffer = nil }
+         super.update(view: view, environment: environment, force: force)
+@@ -68,11 +69,20 @@ package final class TextFieldNode: LeafNode<_TextFieldCore>, _Interactive {
+     /// Remove All).
+     package var displayText: String {
+         if let editBuffer { return editBuffer }
+-        if !isExiting { shownText = view.text.wrappedValue }
++        if !isExiting { shownText = boundText }
+         return shownText
+     }
+     private var shownText = ""
+ 
++    /// The binding's text. The field may be the only one that reads it from an `@Observable`
++    /// model, so a change there updates the field, as it updates a body that reads the model.
++    private var boundText: String {
++        guard !tracksText else { return view.text.wrappedValue }
++        tracksText = true
++        return _trackingObservation(for: self) { view.text.wrappedValue }
++    }
++    private var tracksText = false
++
+     /// Insets between the frame and the text line: 6 pt sideways and 4 pt vertically for a bezel,
+     /// none for the plain style.
+     private var insets: EdgeInsets {
+diff --git a/Sources/SwiftUIWebCore/Runtime/ViewNode.swift b/Sources/SwiftUIWebCore/Runtime/ViewNode.swift
+index 0becf9b8..b0c2281e 100644
+--- a/Sources/SwiftUIWebCore/Runtime/ViewNode.swift
++++ b/Sources/SwiftUIWebCore/Runtime/ViewNode.swift
+@@ -433,6 +433,14 @@ open class ViewNode {
+     package var safeAreaExtension = EdgeInsets()
+     package var platformSafeAreaOverlap = EdgeInsets()
+ 
++    /// This node's bounds and the unsafe region beyond the edges that touch it, where a container's
++    /// background and content that scrolls go on.
++    package func boundsInUnsafeRegion(_ context: PaintContext) -> CGRect {
++        let bounds = absoluteBounds(context), reach = safeAreaExtension
++        return CGRect(x: bounds.minX - reach.leading, y: bounds.minY - reach.top, width: bounds.width + reach.leading + reach.trailing,
++                      height: bounds.height + reach.top + reach.bottom)
++    }
++
+     /// The insets this node adds to the safe area of its children (`safeAreaInset`, a navigation
+     /// bar, the host's own safe area); zero for other nodes.
+     package func providedSafeAreaInsets(for child: ViewNode) -> EdgeInsets { EdgeInsets() }
