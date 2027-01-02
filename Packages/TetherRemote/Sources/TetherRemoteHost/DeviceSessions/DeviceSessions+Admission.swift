@@ -39,7 +39,7 @@ public struct SessionPlaces: Sendable {
 /// What a Mac that keeps sessions checks before it hands out a free device or starts one.
 public struct SessionAdmission: Sendable {
     /// The load limit unless one is given, in percent.
-    public static let defaultLoadLimit = 80
+    public static let defaultLoadLimit = 90
     /// Where the system does not say how short memory is, a start waits at or above this share of
     /// memory in use.
     public static let criticalMemoryPercent: Double = 95

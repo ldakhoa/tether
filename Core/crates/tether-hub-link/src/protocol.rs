@@ -193,9 +193,9 @@ pub const FEATURE_UPDATING: &str = "updating";
 /// Mac that lists it.
 pub const FEATURE_SCREEN_PREVIEWS: &str = "screen_previews_v1";
 
-/// The load limit when nobody sets one: a Mac whose processor or memory use is over 80% takes no
+/// The load limit when nobody sets one: a Mac whose processor or memory use is over 90% takes no
 /// new session.
-pub const DEFAULT_LOAD_LIMIT_PERCENT: u32 = 80;
+pub const DEFAULT_LOAD_LIMIT_PERCENT: u32 = 90;
 
 /// The most devices a hub or a Mac may let the agents keep running on one Mac.
 pub const MAX_AGENT_DEVICES: u32 = 64;

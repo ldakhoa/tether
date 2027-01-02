@@ -1277,8 +1277,8 @@ function chart(host, data, boxWidth) {
     text.textContent = `${value}%`;
     drawing.append(text);
   }
-  // Busy from 70%, overloaded above 80%: the card's thresholds.
-  for (const value of [70, 80]) {
+  // Busy from 70%, overloaded above 90%: the card's thresholds.
+  for (const value of [70, 90]) {
     const at = model.y(value);
     drawing.append(svg('line', { class: `threshold t${value}`, x1: BOX.left, x2: right, y1: at, y2: at }));
   }

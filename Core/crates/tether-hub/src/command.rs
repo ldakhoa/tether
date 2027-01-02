@@ -13,7 +13,7 @@
 //! | public origin | `--public-origin` | `TETHER_HUB_PUBLIC_ORIGIN` | none: loopback names only       |
 //! | page folder   | `--web-root`      | `TETHER_HUB_WEB_ROOT`      | `web/` beside the `bin/` folder |
 //! | session grace | `--session-grace` | `TETHER_HUB_SESSION_GRACE` | `5m`                            |
-//! | load limit    | `--load-limit`    | `TETHER_HUB_LOAD_LIMIT`    | `80` (percent), `off` for none  |
+//! | load limit    | `--load-limit`    | `TETHER_HUB_LOAD_LIMIT`    | `90` (percent), `off` for none  |
 //! | agents' cap   | `--agent-devices` | `TETHER_HUB_AGENT_DEVICES` | `auto`: each Mac from its memory |
 //! | SSH tunnel    | `--tunnel`        | `TETHER_HUB_TUNNEL`        | off                             |
 //! | event history | `--event-days`    | `TETHER_HUB_EVENT_DAYS`    | `30` (days, 1 to 365)           |
@@ -1260,7 +1260,7 @@ mod tests {
             .with_option("state-dir", "/Users/someone/hub")
             .hub_config(None)
             .unwrap();
-        assert_eq!(unset.load_limit, Some(80));
+        assert_eq!(unset.load_limit, Some(90));
         assert_eq!(unset.agent_devices, None);
         assert!(unset.trusted_proxies.is_empty());
         for invalid in [

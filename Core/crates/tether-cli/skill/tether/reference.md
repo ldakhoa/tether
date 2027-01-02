@@ -1526,7 +1526,7 @@ Keep `phone` for comparisons of pixels and checks that depend on density.
 Use `--device-sessions` with `--session-grace
 <duration>` (keep each device for one holder at a time, as a joined Mac always does; every agent is
 one holder, and `release_device` gives a device back), `--load-limit <percent|off>` (no free device
-past this processor or memory use, 80 by default) and `--agent-devices <count|auto>` (how many
+past this processor or memory use, 90 by default) and `--agent-devices <count|auto>` (how many
 devices agents may keep started; an Android emulator counts as two). The owner of a Mac may also
 limit what runs (`--ios-devices`, `--android-devices`, `--running-devices`, `--reserve-memory`): a start
 refused with `"ios_limit"`, `"android_limit"`, `"running_limit"`, `"memory_budget"` or `"agent_limit"`, or with

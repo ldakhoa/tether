@@ -595,10 +595,10 @@ If the scope changes or the Mac loses confirmation, repeat affected tests.
 A Mac that keeps one person per device also says no when it is full, so a busy Mac stays usable
 for the people already on it. Nothing here applies to a Mac that keeps no sessions.
 
-- **The load limit.** While the Mac's processor or memory use is over the limit, 80% unless the
+- **The load limit.** While the Mac's processor or memory use is over the limit, 90% unless the
   hub says otherwise (`--load-limit`, or `off` for none), nobody gets a free device on it: the
   page and the agent are told "This Mac is too busy to take another device now: its processor is
-  over 80% in use. Try again later, or pick another Mac." Whoever holds a device keeps it.
+  over 90% in use. Try again later, or pick another Mac." Whoever holds a device keeps it.
   Processor use does not count while a device on the Mac is starting, since a boot fills the
   processor for a minute. Over the limit on memory alone, a person may still take a device that is
   already running, which needs no more memory; an agent may not. The Mac decides by the same

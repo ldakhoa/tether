@@ -204,7 +204,7 @@ pub const TABLE: &[Setting] = &[
     Setting::new(
         "load-limit",
         Some("TETHER_SERVE_LOAD_LIMIT"),
-        "80",
+        "90",
         Apply::Restart,
         "Above this percentage of processor or memory use no free device is handed out; or off. A hub's setting wins.",
         |text, label| admission::parse_load_limit(text, label).map(drop),
@@ -1007,7 +1007,7 @@ mod tests {
                 "real-devices" => resolved.real_devices.map_or("auto".into(), on),
                 "device-sound" => resolved.device_sound.map_or("off".into(), on),
                 "session-grace" => resolved.session_grace.unwrap_or(300).to_string(),
-                "load-limit" => resolved.load_limit.unwrap_or("80".into()),
+                "load-limit" => resolved.load_limit.unwrap_or("90".into()),
                 "agent-devices" => resolved
                     .agent_devices
                     .map_or("auto".into(), |count| count.to_string()),

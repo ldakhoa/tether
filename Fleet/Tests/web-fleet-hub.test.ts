@@ -571,7 +571,7 @@ test('the Resources view lists the Macs with a chart each, and a range to choose
   assert.match(drawing.getAttribute('aria-label')!, /Studio Mac: processor and memory use over the last 1 hour\. Left and Right/);
   assert.match(svgOf(spare).getAttribute('aria-label')!, /no readings in this range/);
   assert.deepEqual(byClass(drawing, 'axis').slice(0, 3).map((node) => node.textContent), ['0%', '50%', '100%']);
-  assert.equal(byClass(drawing, 'threshold t70').length + byClass(drawing, 'threshold t80').length, 2);
+  assert.equal(byClass(drawing, 'threshold t70').length + byClass(drawing, 'threshold t90').length, 2);
 
   // The four ranges, 24 hours chosen unless another was.
   assert.deepEqual(page.ranges().map((node) => node.textContent), ['1 hour', '6 hours', '24 hours', '7 days']);

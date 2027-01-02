@@ -4366,7 +4366,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "load-limit",
                 "percent|off",
-                "With device sessions: above this share of processor or memory use, hand out no free device (default 80, 1 to 99, or off). A Mac joined to a hub uses the hub's setting.",
+                "With device sessions: above this share of processor or memory use, hand out no free device (default 90, 1 to 99, or off). A Mac joined to a hub uses the hub's setting.",
             ),
             Opt::value(
                 "agent-devices",
@@ -5287,7 +5287,7 @@ whether or not tether serve runs; a running host picks up the change on its next
             Opt::value(
                 "load-limit",
                 "percent|off",
-                "Above this share of processor or memory use a Mac of the fleet hands out no free device (default 80, 1 to 99, or off); one value for the fleet. Or TETHER_HUB_LOAD_LIMIT.",
+                "Above this share of processor or memory use a Mac of the fleet hands out no free device (default 90, 1 to 99, or off); one value for the fleet. Or TETHER_HUB_LOAD_LIMIT.",
             ),
             Opt::value(
                 "agent-devices",

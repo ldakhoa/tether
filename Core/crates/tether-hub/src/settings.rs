@@ -175,7 +175,7 @@ pub static TABLE: &[Setting] = &[
     setting!(
         "load-limit",
         Some("TETHER_HUB_LOAD_LIMIT"),
-        "80",
+        "90",
         Restart,
         "Above this percentage of processor or memory use a Mac hands out no free device, 1 to 99, or off.",
         |text, label| tether_hub_link::admission::parse_load_limit(text, label).map(|_| ()),

@@ -612,8 +612,8 @@ out of all of them, and one mark for its load, from the higher of processor and 
 | Mark | Means |
 | --- | --- |
 | Calm | below 70% |
-| Busy | 70% to 80% |
-| Overloaded | above 80% |
+| Busy | 70% to 90% |
+| Overloaded | above 90% |
 | No recent report | not connected, no report for 20 seconds, or a Mac from before load reports |
 
 A Mac whose reports stopped shows no numbers rather than its last ones, with how long ago it last
@@ -631,7 +631,7 @@ as separate Macs until it is updated.
 processor and memory use of every Mac that is connected or was seen within the history the hub
 keeps (30 days by default), over the
 last hour, 6 hours, 24 hours (the default) or 7 days, so a slow afternoon can be looked at the next
-day. The dashed lines mark 70% and 80%, and a gap means the Mac sent nothing then. Each point is
+day. The dashed lines mark 70% and 90%, and a gap means the Mac sent nothing then. Each point is
 the average of one minute (1 hour), 5 minutes (6 hours), 10 minutes (24 hours) or an hour (7
 days); its reading also gives the highest processor use within it. A chart takes keyboard focus:
 Left or Down moves to the previous reading. Right or Up moves to the next. Home and End move to the oldest and latest, and

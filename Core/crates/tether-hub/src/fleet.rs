@@ -87,7 +87,7 @@ pub const LOAD_STALE_AFTER: Duration = LOAD_INTERVAL.saturating_mul(4);
 /// Above this share of processor or memory use a Mac is busy, and above [`OVERLOADED_ABOVE`]
 /// overloaded.
 pub const BUSY_FROM: f64 = 70.0;
-pub const OVERLOADED_ABOVE: f64 = 80.0;
+pub const OVERLOADED_ABOVE: f64 = 90.0;
 
 /// A Mac's latest load report.
 #[derive(Debug, Clone, Copy)]

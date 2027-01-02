@@ -3683,7 +3683,7 @@ mod tests {
         assert_eq!(
             *defaults.admissions.lock().unwrap(),
             [FleetAdmission {
-                load_limit_percent: Some(80),
+                load_limit_percent: Some(90),
                 agent_devices: None
             }]
         );

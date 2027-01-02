@@ -34,7 +34,7 @@ struct DeviceSessionsDaemonTests {
 
     @Test func theLoadLimitAndTheAgentsCapTakeAValueOrAWord() throws {
         let defaults = try DaemonOptions.parse([], environment: [:])
-        #expect(defaults.loadLimit == 80)
+        #expect(defaults.loadLimit == 90)
         #expect(defaults.agentDevices == nil)
         #expect(try DaemonOptions.parse(["--load-limit", "60"], environment: [:]).loadLimit == 60)
         #expect(try DaemonOptions.parse(["--load-limit", "95%"], environment: [:]).loadLimit == 95)
