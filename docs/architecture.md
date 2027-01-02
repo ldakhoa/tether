@@ -254,9 +254,12 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   window during that request only and reads the next hierarchy as if it had just attached. A
   touch-map request that fails ends the stream; the host then answers with the one-shot process
   and reattaches on the next read. The reader releases UiAutomation after 1.8 seconds without a read
-  and has its own expiry timer if the host disappears. It also yields to Tether's lock
-  screen check, which runs a separate dump. Android allows a single UiAutomation connection.
-  If another tool owns it, finish that session and retry. For clients that need
+  and has its own expiry timer if the host disappears. Android allows a single UiAutomation
+  connection. With the fast reader enabled, a lock screen check, keyboard lookup, field
+  replacement or keyboard action first waits for the reader to disconnect. The host checks
+  availability again before starting the helper. If release is uncertain or another tool
+  holds the connection, the helper stays stopped. Check the screen and focus before
+  requesting another edit. For clients that need
   the original per-call dump, set `TETHER_ANDROID_UI_READER=0` in the host process. Physical
   devices, older emulators and installations without the dex file use the per-call dump. A
   missing dex file is warned about once on the host's standard error and in its log; a reader

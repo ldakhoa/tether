@@ -1424,7 +1424,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         }
         let changed = DeviceError.operationFailed("The Android keyboard or display changed. Check again.")
         let space = try state.withLock { try Self.mainGeometry($0) }
-        let layout = try await hierarchyReader.withUiAutomation {
+        let layout = try await hierarchyReader.withUiAutomation(over: adb) {
             try await AndroidAgentClient.keyboardLayout(dexURL: dexURL, geometry: space, over: adb)
         }
         try Task.checkCancellation()
@@ -1444,7 +1444,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             current.discardTouchMap()
         }
         defer { inputSent() }
-        try await hierarchyReader.withUiAutomation {
+        try await hierarchyReader.withUiAutomation(over: adb) {
             try await AndroidAgentClient.perform(action, apiLevel: apiLevel, dexURL: dexURL, over: adb)
         }
     }
