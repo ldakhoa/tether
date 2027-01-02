@@ -40,6 +40,10 @@ fn ingest_unpacked(
 }
 
 fn zip(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
+    zip_at(files, None)
+}
+
+fn zip_at(files: &[(&str, u32, &[u8])], modified: Option<i64>) -> Vec<u8> {
     let mut archive = ZipArchiveWriter::new(Vec::new());
     for &(name, mode, data) in files {
         if name.ends_with('/') {
@@ -49,11 +53,13 @@ fn zip(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
                 .create()
                 .unwrap();
         } else {
-            let (mut entry, config) = archive
+            let mut file = archive
                 .new_file(EntryPath::verbatim(name.as_bytes()))
-                .unix_permissions(mode)
-                .start()
-                .unwrap();
+                .unix_permissions(mode);
+            if let Some(time) = modified {
+                file = file.last_modified(rawzip::time::UtcDateTime::from_unix(time));
+            }
+            let (mut entry, config) = file.start().unwrap();
             let mut writer = config.wrap(&mut entry);
             writer.write_all(data).unwrap();
             let (_, descriptor) = writer.finish().unwrap();
@@ -116,6 +122,30 @@ fn bundle(executable: &[u8]) -> Vec<u8> {
         ("Demo.app/Info.plist", 0o100644, PLIST),
         ("__MACOSX/._Demo.app", 0o644, b"ignored"),
     ])
+}
+
+#[test]
+fn same_size_simulator_rebuilds_keep_distinct_file_times() {
+    for (bytes, seconds) in [(b"before", 1_800_000_000), (b"after!", 1_800_000_010)] {
+        let input = zip_at(
+            &[
+                ("Demo.app/Program", 0o100755, bytes),
+                ("Demo.app/Info.plist", 0o100644, PLIST),
+            ],
+            Some(seconds),
+        );
+        let (_, output) = ingest(&input, "Demo.app.zip", LIMIT).unwrap();
+        let archive = ZipArchive::from_slice(&output).unwrap();
+        let mut entries = archive.entries();
+        let program = entries.next_entry().unwrap().unwrap();
+        assert_eq!(program.file_path().as_bytes(), b"Payload/Demo.app/Program");
+        let expected = rawzip::time::UtcDateTime::from_unix(seconds);
+        let actual = program.last_modified();
+        assert_eq!(
+            (actual.year(), actual.minute(), actual.second()),
+            (expected.year(), expected.minute(), expected.second())
+        );
+    }
 }
 
 #[test]
@@ -347,7 +377,7 @@ fn what_an_archive_unpacks_to_has_a_bound_of_its_own() {
     let manifest = ("AndroidManifest.xml", 0o644, MANIFEST);
     let mut compressed = ZipArchiveWriter::new(Vec::new());
     for (name, mode, mut data) in [manifest, ("asset", 0o644, &[0; 256 * 1024][..])] {
-        write_file(&mut compressed, name, mode, &mut data).unwrap();
+        write_file(&mut compressed, name, mode, None, &mut data).unwrap();
     }
     let apk = compressed.finish().unwrap();
     let limit = 64 * 1024;
@@ -478,10 +508,18 @@ fn limits_metadata_and_verifies_declared_sizes_and_checksums() {
         &mut compressed,
         "AndroidManifest.xml",
         0o644,
+        None,
         &mut &MANIFEST[..],
     )
     .unwrap();
-    write_file(&mut compressed, "asset", 0o644, &mut &[0; 32 * 1024][..]).unwrap();
+    write_file(
+        &mut compressed,
+        "asset",
+        0o644,
+        None,
+        &mut &[0; 32 * 1024][..],
+    )
+    .unwrap();
     let mut apk = compressed.finish().unwrap();
     assert_eq!(ingest(&apk, "Test.apk", 4096).unwrap_err(), TOO_LARGE);
     let archive = ZipArchive::from_slice(&apk).unwrap();
