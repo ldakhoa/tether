@@ -631,3 +631,19 @@ index 0becf9b8..b0c2281e 100644
      /// The insets this node adds to the safe area of its children (`safeAreaInset`, a navigation
      /// bar, the host's own safe area); zero for other nodes.
      package func providedSafeAreaInsets(for child: ViewNode) -> EdgeInsets { EdgeInsets() }
+diff --git a/Sources/SwiftUIWebUIKit/UIHostingController.swift b/Sources/SwiftUIWebUIKit/UIHostingController.swift
+index 34175d3..0688aea 100644
+--- a/Sources/SwiftUIWebUIKit/UIHostingController.swift
++++ b/Sources/SwiftUIWebUIKit/UIHostingController.swift
+@@ -217,6 +217,11 @@ final class _UIHostingView<Content: View>: UIView {
+         }
+         let scheme: ColorScheme = traitCollection.userInterfaceStyle == .dark ? .dark : .light
+         if runtime.hostColorScheme != scheme { runtime.hostColorScheme = scheme }
++        // So does the text size. Both lists go from the smallest to the largest.
++        if let index = UIContentSizeCategory.ordered.firstIndex(of: traitCollection.preferredContentSizeCategory) {
++            let size = DynamicTypeSize.allCases[index]._categoryName
++            if runtime.hostDynamicTypeSize ?? "L" != size { runtime.hostDynamicTypeSize = size }
++        }
+         // The keys that bridge to UIKit traits read the host's traits (an app's own trait set
+         // with `traitOverrides` above the controller reaches the content's environment).
+         let traits = traitCollection

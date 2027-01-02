@@ -7,7 +7,9 @@ as one module.
 """
 
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 import json
+import os
 import re
 import subprocess
 
@@ -23,6 +25,18 @@ TOKEN = re.compile(rb'''
 # has only these, it has one of the names below, which the compiler otherwise fills in itself.
 PLAIN = {"View", "Identifiable", "Hashable", "Equatable", "Sendable"}
 FILLED_IN = {"==", "hash", "hashValue", "id"}
+# Tells the runtime where each view is written (HotCode.swift). Every module gets one of its own, which
+# the compiler takes before SwiftUI's.
+EXPRESSIONS = """
+extension SwiftUI.ViewBuilder {
+    @usableFromInline nonisolated static func buildExpression<V: SwiftUI.View>(
+        _ view: V, file: StaticString = #fileID, function: StaticString = #function, line: Int = #line, column: Int = #column
+    ) -> V {
+        _tetherHotExpression(view, file, function, line, column)
+        return view
+    }
+}
+"""
 # What Xcode turns on for an app that is run from it.
 LANGUAGE = ["-swift-version", "5", "-enable-bare-slash-regex", "-D", "DEBUG"]
 
@@ -45,6 +59,7 @@ class Declaration:
     static: bool = False
     generic: bool = False
     line: int = field(default=0, compare=False)
+    start: int = field(default=0, compare=False)  # the line that `text` starts in
     owner: "Declaration" = field(default=None, compare=False, repr=False)
     members: list = field(default_factory=list)
 
@@ -111,7 +126,7 @@ def declarations(data, nodes, owner):
         if data[start - 1:start] == b"@":
             start -= 1
         # A range ends where its last token starts.
-        return data[start:token_end(data, node["range"]["end"])].decode()
+        return data[start:token_end(data, node["range"]["end"])].decode(), data.count(b"\n", 0, start) + 1
 
     while at < len(nodes):
         node = nodes[at]
@@ -125,22 +140,22 @@ def declarations(data, nodes, owner):
                    and nodes[at]["range"]["start"] <= node["range"]["end"]):
                 variables.append(nodes[at])
                 at += 1
-            text = cut(node, [a for v in variables for a in v.get("attrs", [])])
+            text, start = cut(node, [a for v in variables for a in v.get("attrs", [])])
             names = [name_of(v) for v in variables]
             accessors = [a for v in variables for a in v.get("accessors", [])]
             computed = len(names) == 1 and any(a.get("get") for a in accessors)
             result.append(Declaration(
                 "body" if computed else "stored", prefix + ",".join(names), text, names[0] if names else "",
-                head=squeeze(text.split("{")[0]), node=kind, owner=owner,
+                head=squeeze(text.split("{")[0]), node=kind, start=start, owner=owner,
                 constant=any(v.get("let") for v in variables), static=any(v.get("static") for v in variables)))
             continue
-        text = cut(node, node.get("attrs", []))
+        text, start = cut(node, node.get("attrs", []))
         head = squeeze(text.split("{")[0])
         line = data.count(b"\n", 0, node["range"]["start"]) + 1
         if kind == "import_decl":
             result.append(Declaration("import", head, text))
         elif kind == "func_decl":
-            result.append(Declaration("body", prefix + head, text, name_of(node), head=head, node=kind, owner=owner))
+            result.append(Declaration("body", prefix + head, text, name_of(node), head=head, node=kind, start=start, owner=owner))
         elif kind in TYPES:
             name = name_of(node)
             if kind == "extension_decl":
@@ -152,7 +167,7 @@ def declarations(data, nodes, owner):
                                # `[Item]` and `Item?` are generic too.
                                generic=bool(node.get("generic_params") or owner and owner.generic
                                             or not re.fullmatch(r"[\w.]+", path)),
-                               line=line, owner=owner)
+                               line=line, start=start, owner=owner)
             made.members = declarations(data, node.get("members", []), made)
             result.append(made)
         else:
@@ -160,7 +175,7 @@ def declarations(data, nodes, owner):
             if kind == "macro_expansion_decl":
                 # A file can have several `#Preview`s without a name.
                 key += f" {sum(item.node == kind for item in result) + 1}"
-            result.append(Declaration("other", key, text, name_of(node), node=kind, line=line, owner=owner))
+            result.append(Declaration("other", key, text, name_of(node), node=kind, line=line, start=start, owner=owner))
     return result
 
 
@@ -329,9 +344,54 @@ def render(files, now, module, number):
                 head = re.sub(r"\b(var|func)\s+" + re.escape(item.name) + r"(?!\w)",
                               lambda found: f"{found[1]} __hot{number}_{item.name}", MODIFIERS.sub("", head), count=1)
                 text = f"@_dynamicReplacement(for: {target}) {head}{{{body}"
+            # The lines that it has in the source.
+            text = f'#sourceLocation(file: "{file.name}", line: {item.start})\n{text}'
             lines.append(f"extension {where} {{\n{text}\n}}" if where else text)
         result[file] = "\n".join(lines) + "\n"
     return result
+
+
+def moved(before, now):
+    """Where the lines of a text are in its next version: [the first line, by how many lines it and those
+    after it moved]. A line that is gone counts as part of what is before it."""
+    one, other = before.splitlines(), now.splitlines()
+    same = len(os.path.commonprefix([one, other]))
+    moves = [[1, 0]] + [[same + block.a + 1, block.b - block.a] for block in
+                        SequenceMatcher(None, one[same:], other[same:]).get_matching_blocks() if block.size]
+    return [move for index, move in enumerate(moves) if move[1] != (moves[index - 1][1] if index else 0)]
+
+
+def marked(before, marks, top, now):
+    """A number for each line of a text, which the line keeps while edits move or change it. `marks` are those
+    of the text before, and `top` is the highest that there was. Returns the same three for the text now.
+
+    Where an edit leaves open which line became which, the new ones count as other lines.
+    """
+    if before == now:
+        return now, marks, top
+    # A line that moves into another block is still the same.
+    one, other = ([line.strip() for line in text.splitlines()] for text in (before, now))
+    result = []
+    for kind, first, last, start, stop in SequenceMatcher(None, one, other).get_opcodes():
+        if last - first == stop - start:
+            result += marks[first:last]
+            continue
+        alike = [(old, new) for old in range(first, last) for new in range(start, stop)
+                 if SequenceMatcher(None, one[old], other[new]).ratio() > 0.6]
+        for new in range(start, stop):
+            found = [old for old, line in alike if line == new]
+            if len(found) == 1 and sum(old == found[0] for old, _ in alike) == 1:
+                result.append(marks[found[0]])
+            else:
+                top += 1
+                result.append(top)
+    return now, result, top
+
+
+def shifts(marks):
+    """The same as `moved` has it: [the first line, by how much its mark and those after it differ from their lines]."""
+    found = [[line, mark - line] for line, mark in enumerate(marks, 1)]
+    return [move for index, move in enumerate(found) if move[1] != (found[index - 1][1] if index else 0)]
 
 
 def forgotten(running, now):
@@ -414,7 +474,7 @@ public nonisolated func __hotTakeOver() {{ MainActor.assumeIsolated {{ _tetherHo
 """
     calls = "".join(f"        __hotFile{index}(hot)\n" for index, file in enumerate(files) if file.name != "main.swift")
     return f"""import SwiftUI
-
+{EXPRESSIONS}
 @MainActor struct __Hot {{
     func type(_ name: String, _ type: Any.Type) {{ _tetherHotType(name, type) }}
     func value(_ name: String, _ get: @escaping @Sendable @MainActor () -> Any,

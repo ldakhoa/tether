@@ -120,10 +120,10 @@ def share(source, folder, name, device, tether, sent=False):
             if sent:
                 state["sent"].update(state["printed"])
                 state.update(printed={}, delivered=state["version"])
-            before = [part.number for part in engine.parts()], engine.starts
             engine.resume()
             if engine.runtime.key != state["runtime"]:
                 raise ValueError(f"This version of Tether Preview cannot add to {folder}. Choose a new folder.")
+            before = [part.number for part in engine.parts()], engine.starts
             why = engine.update()
             if ([part.number for part in engine.parts()], engine.starts) == before:
                 print("Nothing changed.", file=sys.stderr)

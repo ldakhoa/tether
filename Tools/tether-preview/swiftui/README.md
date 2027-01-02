@@ -194,8 +194,21 @@ each edit.
 app keeps its state. An agent asks for one look with the `display`, `appearance`, `text_size` and `language` of
 `capture_preview`, and changes the app itself with `set_device_setting` and `set_device_language`.
 
-An app with an application delegate or a UIKit start is opened again for another language. Its
-previews take a text size, and so do its UIKit views, but not the SwiftUI views inside those.
+An app with an application delegate or a UIKit start is opened again for another language.
+
+## Find the code of a view
+
+Choose **Select View** in the inspector's **Code** tab, and then a view on the screen. The tab lists that
+view and the ones around it, each with its Swift file and line. Point at one to see its frame on the
+device. The lines are those of the source as it is now, also after an edit, and a view stays selected as
+long as it is still in its place. Code in a package of the app's own repository is found too. What
+SwiftUI draws by itself, such as a back button, counts as part of the view that it belongs to, and the
+views of a UIKit app are found where they are SwiftUI's.
+
+An agent knows which view you selected, so select a button and ask it to make this one larger.
+`view_code` gives it that view, or the view at a point, and `describe_ui` says for each element where
+its code is. If your agent is not connected to this page, **Copy for Agent** copies the view's name and
+place for your message. The tab is there wherever the **Previews** tab is.
 
 ## Share the page without a server
 

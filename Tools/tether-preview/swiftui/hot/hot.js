@@ -5,6 +5,23 @@
 // The same numbers as in engine.py.
 const ROOM_PAGES = 2048, ROOM_TABLE = 200_000;
 
+const shift = (moves, line) => moves.findLast(([first]) => first <= line)?.[1] ?? 0;
+
+/** Where a line that was compiled is in the source now, and its mark, which it keeps through edits. `files`
+    has the path of each file, how far its lines have moved and how far their marks are from them
+    (engine.py), by the name that the compiler gave the file. */
+export function placeNow(files, { file, line }) {
+  const [path, moves, marks] = files[file] ?? [file.slice(file.indexOf('/') + 1), [], []];
+  const now = line + shift(moves, line);
+  return { file: path, line: now, mark: now + shift(marks, now) };
+}
+
+/** The innermost of `views` that is at least as large as `frame`. A button's text is a smaller view in the button. */
+export function viewAround({ x, y, width, height }, views) {
+  return views.find(({ frame }) => frame.x < x + 1 && frame.y < y + 1
+    && frame.x + frame.width > x + width - 1 && frame.y + frame.height > y + height - 1);
+}
+
 /** `fail` shows that the app stopped. Call `start` once the runtime runs, `stop` if anything fails. */
 export function hotReload(fail) {
   let running, stop;
@@ -17,6 +34,7 @@ export function hotReload(fail) {
   // The preview that is shown in the app's place. Empty is the app itself.
   let preview = { id: '', line: 0 };
   let look = { textSize: '', language: '' };
+  let files = {};
   const { language: ownLanguage, languages: ownLanguages } = navigator;
   WebAssembly.instantiate = async (source, imports) => {
     const result = await instantiate(source, imports);
@@ -95,8 +113,38 @@ export function hotReload(fail) {
 
   const bytes = code => Uint8Array.from(atob(code), character => character.charCodeAt(0));
 
+  const json = code => JSON.parse(new TextDecoder().decode(bytes(code)));
+
   function keepAssets(code) {
-    window.__swiftuiwebAssets = JSON.parse(new TextDecoder().decode(bytes(code)));
+    window.__swiftuiwebAssets = json(code);
+  }
+
+  /** Takes a text that one of the runtime's functions has made. */
+  function read(at) {
+    const memory = new Uint8Array(runtime.memory.buffer);
+    const text = new TextDecoder().decode(memory.slice(at, memory.indexOf(0, at)));
+    runtime.free(at);
+    return text;
+  }
+
+  /** The views at a point, from the innermost to the outermost, each with its place in the source as it is now. */
+  function viewsAt(x, y) {
+    return JSON.parse(read(runtime.tether_hot_views(x, y))).map(({ name, file, line, ...frame }) =>
+      ({ name, ...placeNow(files, { file, line }), frame }));
+  }
+
+  /** Gives each element of accessibility.js the place of the view that it belongs to. */
+  function addCode({ elements, ...rest }) {
+    return { ...rest, elements: elements.map(element => {
+      const { x, y, width, height } = element.frame;
+      try {
+        const view = viewAround(element.frame, viewsAt(x + width / 2, y + height / 2));
+        return view ? { ...element, code: `${view.file}:${view.line}` } : element;
+      } catch {
+        // The app has stopped.
+        return element;
+      }
+    }) };
   }
 
   /** Rows that a lazy container makes as it lays out look for their state too. */
@@ -111,6 +159,10 @@ export function hotReload(fail) {
     if (kind === 'assets') {
       keepAssets(code);
       runtime.tether_hot_assets();
+      return;
+    }
+    if (kind === 'lines') {
+      files = json(code);
       return;
     }
     const made = await link(bytes(code), kind === 'edit' ? app : {});
@@ -138,6 +190,10 @@ export function hotReload(fail) {
     for (const { kind, code } of parts) {
       if (kind === 'assets') {
         keepAssets(code);
+        continue;
+      }
+      if (kind === 'lines') {
+        files = json(code);
         continue;
       }
       const made = await link(bytes(code), app);
@@ -204,10 +260,7 @@ export function hotReload(fail) {
 
   function list() {
     if (!app) throw new Error('The app is not open.');
-    const at = runtime.tether_previews_list(), memory = new Uint8Array(runtime.memory.buffer);
-    const text = new TextDecoder().decode(memory.slice(at, memory.indexOf(0, at)));
-    runtime.free(at);
-    return text;
+    return read(runtime.tether_previews_list());
   }
 
   async function take(parts) {
@@ -221,6 +274,8 @@ export function hotReload(fail) {
   window.tetherHot = parts => next(() => take(parts).catch(error => { fail(error); throw error; }));
   window.tetherShow = chosen => next(() => show(chosen));
   window.tetherPreviews = () => next(async () => list());
+  window.tetherCode = (x, y) => next(async () => JSON.stringify(app ? viewsAt(x, y) : []));
+  window.tetherElements = found => app ? addCode(found) : found;
   window.tetherLook = look => next(() => change(look));
 
   function start() {

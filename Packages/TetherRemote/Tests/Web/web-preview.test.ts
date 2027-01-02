@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { uprightToNative } from '../../Web/src/demo/geometry.ts';
 import { selectedDevice, target } from '../../Web/src/preview/agent.ts';
+import type { CodeView } from '../../Web/src/preview/appScreen.ts';
+import { pick, viewCode } from '../../Web/src/preview/code.ts';
+import type { PreviewDevice } from '../../Web/src/preview/device.ts';
 import { audit, describe, type Snapshot } from '../../Web/src/preview/elements.ts';
 import { display, pictureDensity, pointer, Screen, written } from '../../Web/src/preview/screen.ts';
 import { EditedApps, type EditsAnswer } from '../../Web/src/preview/followEdits.ts';
@@ -193,10 +196,10 @@ test('inspection keeps original refs, uses reading order and reports only measur
 
 test('the shared inspector preserves the paired tab order and offers only browser-backed preview tools', () => {
   assert.deepEqual(previewTabs.map(tab => tab.title), ['Device Settings', 'Info', 'Apps', 'Logs', 'Network', 'Review']);
-  const full = inspectorTabs(['apps', 'previews', 'actions', 'review', 'settings', 'logs', 'webviews', 'accessibility', 'network'],
+  const full = inspectorTabs(['apps', 'previews', 'code', 'actions', 'review', 'settings', 'logs', 'webviews', 'accessibility', 'network'],
     { hasSelection: true, hasReports: true, agentsAvailable: true, buildReview: true });
   assert.deepEqual(full.map(tab => tab.id),
-    ['build-review', 'settings', 'info', 'apps', 'previews', 'logs', 'actions', 'accessibility', 'webviews', 'network', 'agent', 'review']);
+    ['build-review', 'settings', 'info', 'apps', 'previews', 'code', 'logs', 'actions', 'accessibility', 'webviews', 'network', 'agent', 'review']);
   assert.equal(full.find(tab => tab.id === 'logs')?.title, 'Reports');
   assert.deepEqual(inspectorTabs([], { hasSelection: false }), []);
 });
@@ -469,6 +472,37 @@ test('each running app gets the parts it does not have, and opens again only whe
 });
 
 const plain = { appearance: 'light', reduceMotion: false, contrast: false, textSize: '', language: '' } as const;
+
+test('the code at a point is asked for in points, and a selected view is what an agent means by this one', async () => {
+  const asked: unknown[] = [];
+  const row: CodeView = { name: 'Row', file: 'Row.swift', line: 12, mark: 12, frame: { x: 0, y: 80, width: 402, height: 40 } };
+  const list = { ...row, name: 'List', file: 'Home.swift' };
+  const device = {
+    sim: { id: 'initial' }, display: display('phone', true, 'portrait'),
+    screen: { request: async (_size: unknown, command: unknown) => { asked.push(command); return new Blob([JSON.stringify([row, list])]); } },
+  } as unknown as PreviewDevice;
+  const view = (args = {}) => viewCode(device, args);
+  assert.deepEqual(await view({ x: 201, y: 218.5 }), { views: [row, list] });
+  assert.deepEqual(asked, [{ action: 'code', x: 0.5, y: 0.25 }]);
+  for (const point of [{ x: 402, y: 0 }, { x: 1 }, { x: '1', y: 1 }]) await assert.rejects(view(point), /point on the screen/);
+  await assert.rejects(view(), /Select View/);
+  const { version } = editNews(), point = { x: 1, y: 1 };
+  pick({ deviceId: 'initial', point, version, views: [row, list], index: 1 });
+  assert.deepEqual(await view(), { selected: true, views: [list] });
+  assert.equal(asked.length, 1);
+  // Its line is read again once there was an edit.
+  pick({ deviceId: 'initial', point, version: version - 1, views: [{ ...list, line: 3 }], index: 0 });
+  assert.deepEqual(await view(), { selected: true, views: [list] });
+  assert.equal(asked.length, 2);
+  // Another view that looks the same is there now, or the selected one is gone from its point.
+  for (const gone of [{ ...list, mark: 3 }, { ...row, name: 'Button' }]) {
+    pick({ deviceId: 'initial', point, version: version - 1, views: [gone], index: 0 });
+    await assert.rejects(view(), /select it again/);
+    await assert.rejects(view(), /Select View/);
+  }
+  pick({ deviceId: 'another', point, version, views: [row], index: 0 });
+  await assert.rejects(view(), /Select View/);
+});
 
 test('a screen is pictured in light, in dark, with large text and in another language that the app has', () => {
   assert.deepEqual(looks('ar').map(item => item.title), ['Light', 'Dark', 'Large Text', 'Arabic']);

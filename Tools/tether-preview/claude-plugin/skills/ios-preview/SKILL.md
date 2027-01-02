@@ -82,4 +82,5 @@ If this session cannot create Artifacts, build with `-o App.html` and send that 
 app and its device controls, without Tether around them.
 
 Tell the user what you tried in the app, what SwiftUI parts are missing or look different, and that
-closing the page discards the app's state.
+closing the page discards the app's state. For a change to one thing on a screen, they can select it in
+the **Code** tab beside the device and paste what **Copy for Agent** copies, which names the file and line.

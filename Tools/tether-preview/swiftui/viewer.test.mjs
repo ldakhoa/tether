@@ -4,6 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
 import { displaySearch } from '../../../Packages/TetherRemote/Web/src/preview/preview.ts';
+import { placeNow, viewAround } from './hot/hot.js';
 import { chord, edit, framesFromPage, isScreen } from './screen.js';
 import { choose, fitScale, readLayout, safeArea, screenSize, toggleFold, writeLayout } from './viewer.js';
 
@@ -206,6 +207,21 @@ async function hostedApp(answer, opens = () => ({})) {
   return { told, show: (id, line) => run({ action: 'preview', id, line }), list: () => run({ action: 'previews' }),
     speak: language => run({ action: 'settings', textSize: '', language }), reopen() { heard.reopen(); frame.src = frame.src; } };
 }
+
+test('a compiled line is found in the source as it is now', () => {
+  const files = { 'App/Row.swift': ['Views/Row.swift', [[10, 2], [30, -1]], [[10, 40], [12, -2]]] };
+  for (const [line, now, mark] of [[9, 9, 9], [10, 12, 10], [29, 31, 29], [30, 29, 27]]) {
+    assert.deepEqual(placeNow(files, { file: 'App/Row.swift', line }), { file: 'Views/Row.swift', line: now, mark });
+  }
+  assert.deepEqual(placeNow(files, { file: 'App/New.swift', line: 3 }), { file: 'New.swift', line: 3, mark: 3 });
+});
+
+test('an element gets the code of the view that is as large as it', () => {
+  const view = (name, x, width) => ({ name, frame: { x, y: 0, width, height: 40 } });
+  const views = [view('Text', 40, 20), view('Button', 20.5, 60), view('HStack', 0, 300)];
+  assert.equal(viewAround({ x: 20, y: 0, width: 60, height: 40 }, views).name, 'Button');
+  assert.equal(viewAround({ x: 0, y: 0, width: 400, height: 40 }, views), undefined);
+});
 
 test('a preview is shown in the app that runs, or opens it again if that cannot change', async () => {
   const { told, show } = await hostedApp(({ id }) => id === 'Later' && told.length < 5 ? { error: 'Open the app again.' } : { result: new Blob([]) });

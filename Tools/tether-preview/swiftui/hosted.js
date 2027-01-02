@@ -188,7 +188,7 @@
       return change(screen, command);
     }
     // What these say about the app has to be about the last edit, which may be opening it again.
-    if (command.action === 'previews') return ask(screen, command);
+    if (command.action === 'previews' || command.action === 'code') return ask(screen, command);
     if (screen.state === 'running') return send(screen, command);
     if (command.action === 'screenshot') return new Promise(done => notice(screen.message, command).toBlob(done));
     if (command.action === 'elements') throw new Error(screen.message);

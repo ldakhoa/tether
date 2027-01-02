@@ -53,13 +53,15 @@ so this also works for an app that stops as it opens.
    can be replaced from another module. The runtime exports every symbol. It is built from a copy of
    the pinned SwiftUIWeb with the [patch](../swiftui-web.patch) that `build` applies too, with the
    changes listed in `RUNTIME_CHANGES` and with [HotReload.swift](HotReload.swift),
-   [HotPreviews.swift](HotPreviews.swift) and [HotAssets.swift](HotAssets.swift).
+   [HotPreviews.swift](HotPreviews.swift), [HotCode.swift](HotCode.swift) and
+   [HotAssets.swift](HotAssets.swift).
 2. `wasm-ld` links each module at an address after everything the page has already.
    [hot.js](hot.js) keeps that memory and that part of the function table free. A relocatable
    (`-shared`) module does not work: the linker writes Swift's relative pointers wrong there. Each
    module has a stack of its own.
-3. The app is a list of at most four parts: its assets, its packages, the latest whole module and the
-   patch after it. A page that opens later loads them all, and one that is open loads the new ones.
+3. The app is a list of at most five parts: its assets, its packages, the latest whole module, the
+   patch after it, and a table of [where its lines are now](#how-a-view-knows-its-line). A page that
+   opens later loads them all, and one that is open loads the new ones.
 
 Where the parts come from depends on where the app runs:
 
@@ -103,6 +105,28 @@ The pictures of the **Previews** tab come from one more copy of the app, which n
 one preview after the other and is closed when no picture was asked for in half a minute. It is
 given the size, appearance, text size and language of each picture, so that the app on the device
 keeps its own.
+
+## How a view knows its line
+
+The compiler passes every view in a `@ViewBuilder` through a function called `buildExpression`. Each
+module of the app gets one of its own, which the compiler prefers to SwiftUI's. Its arguments have
+the file and line of the call as their default values. [HotCode.swift](HotCode.swift) notes them with the
+type of the view. The runtime then makes its nodes for those views, in the same order, and each node
+takes the first note that fits its type. A view that was handed to another one, such as the content of
+a card, is found by comparing its value with what was noted where the card is used.
+
+A line is the one that was compiled. Since then an edit can have moved it, even one that compiles
+nothing, such as a comment. So the engine keeps the text that each running module was made from,
+compares it with the source, and gives the page a table of how far the lines in each file have moved.
+A patch has the lines of the source at the time of the edit.
+
+After an edit, another view can be where the selected one was, and it can even look the same. So the
+table also gives each line a mark, which it keeps while edits move or change it. A selected view is the one
+with the same mark at the same point. If it has moved away, or the edit leaves open which line became
+which, nothing is selected any more.
+
+A view that an app returns from a plain function or property, without a `@ViewBuilder`, has no line of
+its own. The place where it is used is found instead.
 
 ## Limits
 

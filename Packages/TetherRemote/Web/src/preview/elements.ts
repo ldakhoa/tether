@@ -13,13 +13,15 @@ interface Element {
   bg: number[] | null;
   large: boolean;
   text: boolean;
+  /** Where the app's source has it, such as `Row.swift:12`. */
+  code?: string;
 }
 export interface Snapshot { screen: Size; elements: Element[]; omitted: number }
 
 export function refs({ screen, elements }: Snapshot) {
   return {
-    screen, elements: elements.map(({ role, frame, label, value, enabled }, index) =>
-      ({ role, frame, label, value, enabled, ref: '@e' + (index + 1) })),
+    screen, elements: elements.map(({ role, frame, label, value, enabled, code }, index) =>
+      ({ role, frame, label, value, enabled, code, ref: '@e' + (index + 1) })),
   };
 }
 
@@ -73,14 +75,14 @@ export function describe(snapshot: Snapshot, name: string, args: Record<string, 
   if (args.reading_order === true) {
     return {
       screen, reader: 'Browser', omitted,
-      stops: elements.map(({ label, value, role, traits, frame }) => ({
-        announcement: [label, value, role].filter(Boolean).join(', '), label, value, traits, heading: role === 'Heading', frame,
+      stops: elements.map(({ label, value, role, traits, frame, code }) => ({
+        announcement: [label, value, role].filter(Boolean).join(', '), label, value, traits, heading: role === 'Heading', frame, code,
         activation_point: { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 },
       })),
     };
   }
-  const children = elements.map(({ role, frame, label, value, enabled, traits }) =>
-    ({ role, frame, label, value, enabled, traits, children: [] }));
+  const children = elements.map(({ role, frame, label, value, enabled, traits, code }) =>
+    ({ role, frame, label, value, enabled, traits, code, children: [] }));
   return {
     screen, omitted,
     root: { role: 'Application', label: name, frame: { x: 0, y: 0, ...screen }, enabled: true, traits: [], children },

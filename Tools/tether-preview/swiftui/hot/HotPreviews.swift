@@ -3,6 +3,7 @@
 // The compiler makes every `#Preview` a type that nothing can name. It is found by what it conforms to,
 // in the records that the compiler writes for each module. A `PreviewProvider` has a name, so plan.py
 // writes a call for it.
+import UIKitWebCore
 import WebFoundation
 
 @MainActor
@@ -137,8 +138,38 @@ struct _HotPreviewApp: App {
     }
 }
 
+/// The views of the app's source at a point of the page, from the innermost to the outermost.
+@MainActor
+private func views(at point: CGPoint) -> [_HotView] {
+    if let runtime = _appRemount?.runtime { return runtime.hotViews(at: point) }
+    // A UIKit app has one of these for each hosting controller.
+    guard let window = UIKitScene.shared.windows.last(where: { !$0.isHidden }) else { return [] }
+    var view = window.hitTest(point, with: nil)
+    while let current = view {
+        if let hosting = current as? any _HotHosting {
+            return hosting.runtime.hotViews(at: hosting.convert(point, from: window)).map {
+                $0.moved(to: hosting.convert(CGPoint(x: $0.x, y: $0.y), to: window))
+            }
+        }
+        view = current.superview
+    }
+    return []
+}
+
+/// The page frees it.
+private func json(_ value: some Encodable) -> UnsafeMutablePointer<CChar>? {
+    (try? JSONEncoder().encode(value)).flatMap { strdup(String(decoding: $0, as: UTF8.self)) }
+}
+
 #if os(WASI)
 // MARK: - What the page calls (hot.js)
+
+/// The views at a point as JSON, each with its line.
+@_expose(wasm, "tether_hot_views")
+@_cdecl("tether_hot_views")
+public func _tetherHotViews(_ x: Double, _ y: Double) -> UnsafeMutablePointer<CChar>? {
+    json(MainActor.assumeIsolated { views(at: CGPoint(x: x, y: y)) })
+}
 
 @_expose(wasm, "tether_previews_find")
 @_cdecl("tether_previews_find")
@@ -189,19 +220,18 @@ public func _tetherHotLanguage(_ language: UnsafePointer<CChar>) {
     }
 }
 
-/// The app's previews and languages as JSON. The page frees it.
+/// The app's previews and languages as JSON.
 @_expose(wasm, "tether_previews_list")
 @_cdecl("tether_previews_list")
 public func _tetherPreviewsList() -> UnsafeMutablePointer<CChar>? {
     struct Item: Encodable { let id: String, name: String?, file: String, line: Int, isLandscape: Bool }
     struct List: Encodable { let shown: String?, previews: [Item], languages: [String] }
-    let text = MainActor.assumeIsolated {
+    let list = MainActor.assumeIsolated {
         let previews = _HotPreviews.shared
-        let list = List(shown: previews.shown?.id, previews: previews.all.map {
+        return List(shown: previews.shown?.id, previews: previews.all.map {
             Item(id: $0.id, name: $0.name, file: $0.file, line: $0.line, isLandscape: $0.isLandscape)
         }, languages: Bundle.main.localizations)
-        return (try? JSONEncoder().encode(list)).map { String(decoding: $0, as: UTF8.self) }
     }
-    return text.flatMap { strdup($0) }
+    return json(list)
 }
 #endif

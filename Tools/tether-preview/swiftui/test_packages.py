@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -246,7 +247,8 @@ class PackageTests(unittest.TestCase):
     def test_an_app_keeps_running_while_its_packages_change(self):
         """With a compiler and a linker that only note what they are asked for."""
         source = self.write("repo/App/App.swift", "app")
-        made = engine.Engine(source.parent, "App", self.folder)
+        made = engine.Engine(source.parent, "App", self.folder / "work")
+        made.work.mkdir()
         made.runtime = unittest.mock.Mock(memory=10, table=1, symbols=set())
         made.arguments, broken, steps = [], set(), []
         now = dict(app="struct Home { one }", kit="struct Row { one }")
@@ -277,11 +279,12 @@ class PackageTests(unittest.TestCase):
 
         def compile_changes(changes, imports=()):
             compiling("patch of " + "+".join(sorted(changes)))
-            return ["patch.o"]
+            return made.count, ["patch.o"]
 
         def update():
             steps.clear()
             files = {Path("App.swift"): source}
+            made.parsed = {Path("App.swift"): (now["app"].encode(), [])}
             with unittest.mock.patch.multiple(made, read_assets=lambda _: None, generated=lambda _: {}, parse=lambda _: {
                     Path("App.swift"): body(now["app"])}, texts=lambda: {Path("App.swift"): now["app"]}, link=link,
                     compile_version=compile_version, compile_changes=compile_changes), \
@@ -292,7 +295,8 @@ class PackageTests(unittest.TestCase):
                     unittest.mock.patch.object(engine.build, "check_entry"), \
                     unittest.mock.patch.object(engine.plan, "takes_over", return_value=True):
                 why = made.update_to(files, [])
-            return why, steps[:], [part.kind for part in made.parts()]
+            made.find_lines(files)
+            return why, steps[:], [part.kind for part in made.parts() if part.kind != "lines"]
 
         self.assertEqual(update(), (None, ["Kit", "app"], ["library", "app"]))
         self.assertEqual(update(), (None, [], ["library", "app"]))
@@ -317,6 +321,18 @@ class PackageTests(unittest.TestCase):
         now["kit"] = "struct Line { two }"
         self.assertEqual(update(), ("one of its packages changed", ["Kit", "app"], ["library", "app"]))
         self.assertEqual((made.starts, made.memory), (2, 30))
+
+        # Lines of a package's files are followed too, and a patch has lines of its own.
+        def lines():
+            return json.loads(made.lines.data)
+        path = "../Kit/A.swift"
+        self.assertEqual(lines(), {"Kit/A.swift": [path, [], []], "PreviewApp/App.swift": ["App.swift", [], []]})
+        now["kit"] = "\nstruct Line { two }"
+        self.assertEqual(update()[1], [])
+        self.assertEqual(lines()["Kit/A.swift"], [path, [[1, 1]], [[1, 1], [2, -1]]])
+        now["kit"] = "\nstruct Line { three }"
+        self.assertEqual(update()[1], ["patch of Kit"])
+        self.assertEqual([place for name, place in lines().items() if re.fullmatch(r"Kit\d+/A.swift", name)], [[path, [], [[1, 1], [2, -1]]]])
 
 
 if __name__ == "__main__":

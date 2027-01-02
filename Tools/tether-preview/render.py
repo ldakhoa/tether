@@ -68,11 +68,11 @@ def validate(command, build, *, watch=False):
     size = command.get("width"), command.get("height")
     if not all(type(n) is int for n in size) or size not in DISPLAYS:
         raise ValueError("Unsupported display size.")
-    if action in ("pointer", "tap"):
+    if action in ("pointer", "tap", "code"):
         if ((action == "pointer" and command.get("phase") not in ("began", "moved", "ended", "cancelled"))
                 or not all(type(n) in (float, int) and 0 <= n <= 1 and math.isfinite(n)
                            for n in (command.get("x"), command.get("y")))):
-            raise ValueError("Invalid touch.")
+            raise ValueError("Invalid point.")
     elif action == "type":
         text = command.get("text")
         if not isinstance(text, str) or not 0 < len(text.encode("utf-8")) <= 16384:
@@ -232,6 +232,9 @@ class Screen:
             self.page.evaluate("preview => window.tetherShow(preview)", chosen(command))
         elif action == "previews":
             return self.page.evaluate("() => window.tetherPreviews()").encode(), "application/json"
+        elif action == "code":
+            return self.page.evaluate("([x, y]) => window.tetherCode(x, y)", [
+                command["x"] * self.clip["width"], command["y"] * self.clip["height"]]).encode(), "application/json"
         elif action == "elements":
             if not self.swift:
                 result = self.page.locator("body").evaluate(accessibility)
@@ -244,6 +247,7 @@ class Screen:
                 for element in result["elements"]:
                     element["frame"]["x"] -= self.clip["x"]
                     element["frame"]["y"] -= self.clip["y"]
+                result = self.page.evaluate("found => window.tetherElements?.(found) ?? found", result)
             return json.dumps(result).encode(), "application/json"
         elif action == "frame":
             return self.page.screenshot(type="jpeg", quality=94, clip=self.clip), "image/jpeg"
