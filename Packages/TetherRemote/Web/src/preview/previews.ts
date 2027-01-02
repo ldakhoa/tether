@@ -61,6 +61,7 @@ export async function previewsOf(device: PreviewDevice): Promise<AppPreviews> {
   });
 }
 
+/** Without an identifier it is the app as it opens. */
 export function pictureOf({ id, line }: ChosenPreview, size: Size, preferences: Preferences): Promise<Uint8Array<ArrayBuffer>> {
   return onOwnScreen(async from => {
     await from.request(size, { action: 'settings', ...preferences });
@@ -70,3 +71,4 @@ export function pictureOf({ id, line }: ChosenPreview, size: Size, preferences: 
     return new Uint8Array(await image.arrayBuffer());
   });
 }
+

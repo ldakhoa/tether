@@ -12,8 +12,8 @@ import { persist, simulators, source } from './live.ts';
 import { closePictures } from './previews.ts';
 import { review } from './reviews.ts';
 import { pointer, watchTab, written } from './screen.ts';
-import { sidebarDevice, simulator, type Simulator } from './simulators.ts';
-import { call, capturePreview, tools } from './tools.ts';
+import { models, sidebarDevice, simulator, type Simulator } from './simulators.ts';
+import { call, capturePreview, openLook, tools } from './tools.ts';
 import { hostName } from './transport.ts';
 
 const keys = ['Backspace', 'Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
@@ -57,6 +57,7 @@ export function startHost(): DemoHostLike {
         list();
         return sim.id;
       }
+      const added = (model: string) => devices.get(add(model, models[model as keyof typeof models]))!;
       function remove(sim: Simulator) {
         if (sim.phase !== 'shutdown') throw new Error('Shut down this simulator first.');
         if (simulators.items.length === 1) throw new Error('Create another simulator before deleting the last one.');
@@ -161,7 +162,12 @@ export function startHost(): DemoHostLike {
                 const images = [await capturePreview(device, args)];
                 return reply({ type: 'tool', text: '', images, isError: false, truncated: false });
               }
-              const text = await call(message.tool, args, device, { add, remove, list });
+              const own = { add, added, remove, list };
+              if (device && message.tool === 'open_look') {
+                const { sim } = await openLook(device, args, devices.values(), own);
+                return reply({ type: 'tool', text: sim.id, images: [], isError: false, truncated: false });
+              }
+              const text = await call(message.tool, args, device, own);
               return reply({ type: 'tool', text, images: [], isError: false, truncated: false });
             }
             case 'goodbye': return close();

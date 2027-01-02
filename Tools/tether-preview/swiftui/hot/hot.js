@@ -16,6 +16,8 @@ export function hotReload(fail) {
   let runtime, library = {}, app;
   // The preview that is shown in the app's place. Empty is the app itself.
   let preview = { id: '', line: 0 };
+  let look = { textSize: '', language: '' };
+  const { language: ownLanguage, languages: ownLanguages } = navigator;
   WebAssembly.instantiate = async (source, imports) => {
     const result = await instantiate(source, imports);
     WebAssembly.instantiate = instantiate;
@@ -150,11 +152,38 @@ export function hotReload(fail) {
       if (kind === 'app') app = made;
     }
     tell('tether_previews_select', preview.id, preview.line);
+    takeTextSize();
     if (preview.id) runtime.tether_previews_launch();
     else if (app.tether_hot_launch) app.tether_hot_launch();
     // A main.swift is its module's own start.
     else app.__main_argc_argv(0, 0);
     await shown;
+    if (look.language) tell('tether_hot_language', look.language);
+  }
+
+  /** The runtime has the short names of content size categories: XS to XXXL, and AXM to AXXXXL. */
+  function takeTextSize() {
+    tell('tether_hot_text_size', look.textSize.replace('accessibility-', 'AX').replaceAll('extra-', 'X')
+      .replace(/(small|medium|large)$/, size => size[0].toUpperCase()));
+  }
+
+  /** Changes how the app looks. Its texts are read again in another language, and its state stays. */
+  async function change({ textSize, language }) {
+    const before = look;
+    look = { textSize, language };
+    Object.defineProperties(navigator, {
+      language: { configurable: true, value: language || ownLanguage },
+      languages: { configurable: true, value: language ? [language] : ownLanguages },
+    });
+    if (!app) return;
+    if (before.textSize !== textSize) takeTextSize();
+    if (before.language === language) return;
+    if (!preview.id && !app.tether_hot_take_over) throw new Error('Open the app again to change its language.');
+    tell('tether_hot_language', navigator.language);
+    tell('tether_hot_begin', '');
+    if (preview.id) runtime.tether_previews_show();
+    else app.tether_hot_take_over();
+    await settle();
   }
 
   /** Shows a preview in the app's place, or the app again if it is empty. Nothing keeps its state.
@@ -192,6 +221,7 @@ export function hotReload(fail) {
   window.tetherHot = parts => next(() => take(parts).catch(error => { fail(error); throw error; }));
   window.tetherShow = chosen => next(() => show(chosen));
   window.tetherPreviews = () => next(async () => list());
+  window.tetherLook = look => next(() => change(look));
 
   function start() {
     running();
@@ -200,7 +230,10 @@ export function hotReload(fail) {
     addEventListener('message', ({ source, data }) => {
       if (source !== parent) return;
       if (data?.type === 'tether:load') window.tetherHot(data.parts).catch(() => {});
-      if (data?.type === 'tether:preview') window.tetherShow(data.preview).catch(() => {});
+      if (data?.type === 'tether:open') {
+        window.tetherShow(data.preview).catch(() => {});
+        window.tetherLook(data.look).catch(() => {});
+      }
     });
     parent.postMessage({ type: 'tether:waiting' }, '*');
   }

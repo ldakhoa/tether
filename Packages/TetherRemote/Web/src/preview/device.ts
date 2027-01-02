@@ -26,7 +26,7 @@ export class PreviewDevice {
   readonly logs: LogEntry[] = [];
   preferences: Preferences = {
     appearance: requestedAppearance() ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
-    reduceMotion: !animate(), contrast: matchMedia('(prefers-contrast: more)').matches,
+    reduceMotion: !animate(), contrast: matchMedia('(prefers-contrast: more)').matches, textSize: '', language: '',
   };
   orientation: Orientation;
   screen: Screen | null = null;
@@ -55,6 +55,7 @@ export class PreviewDevice {
         if (switched) {
           this.sim.folded = !this.hinge.inner;
           persist();
+          deviceChanged();
         }
         for (const stream of this.streams) {
           // A bitmap can be shown once, so other streams of this device ask for their own.
@@ -128,6 +129,13 @@ export class PreviewDevice {
     } catch {
       if (screen === this.screen) this.log('Could not send input to the app.');
     }
+  }
+
+  async prefer(preferences: Preferences) {
+    await this.screen?.request(this.display.size, { action: 'settings', ...preferences });
+    this.preferences = preferences;
+    this.wake();
+    deviceChanged();
   }
 
   /** Shows one of the app's previews, or the app again. Returns its name. */

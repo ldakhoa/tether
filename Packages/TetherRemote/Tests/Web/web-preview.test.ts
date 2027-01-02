@@ -9,6 +9,7 @@ import { editEvent, editNews, firstProblem, onEditNews, readEditNews, setEditNew
 import { ScreenNetwork } from '../../Web/src/preview/network.ts';
 import { usageForCode } from '../../Web/src/lib/hid.ts';
 import { inspectorTabs } from '../../Web/src/lib/tools.ts';
+import { DISPLAYS, displayOf, languageFor, lookNow, looks, otherLanguages, preferencesFor } from '../../Web/src/preview/looks.ts';
 import { previewEvent, previewRequest, previewTabs, recentEvents } from '../../Web/src/preview/diagnostics.ts';
 import {
   displaySearch, layoutFor, runnerControls, viewerChange, reviewDocument, type Sheet, type Source,
@@ -465,4 +466,44 @@ test('each running app gets the parts it does not have, and opens again only whe
   // Its numbers start over, and mean other parts.
   assert.deepEqual(update({ ...answer(5, 2, 5), server: 'another' }), ['/parts/5']);
   assert.equal(first.got.at(-1), 'open');
+});
+
+const plain = { appearance: 'light', reduceMotion: false, contrast: false, textSize: '', language: '' } as const;
+
+test('a screen is pictured in light, in dark, with large text and in another language that the app has', () => {
+  assert.deepEqual(looks('ar').map(item => item.title), ['Light', 'Dark', 'Large Text', 'Arabic']);
+  assert.deepEqual(looks('').map(item => item.title), ['Light', 'Dark', 'Large Text']);
+  const own = { ...plain, appearance: 'dark', contrast: true } as const;
+  for (const { look } of looks('ar')) {
+    const next = preferencesFor(own, look);
+    assert.deepEqual([next.appearance, next.textSize, next.language], [look.appearance, look.text_size, look.language]);
+    assert.equal(next.contrast, true, 'a look keeps what it does not name');
+  }
+  assert.deepEqual(otherLanguages(['en', 'de', 'zh-Hans'], 'en-GB'), ['de', 'zh-Hans']);
+  assert.deepEqual(otherLanguages(['de', 'Base', 'ar'], 'fr'), ['ar'], 'the first one is what the app falls back to');
+  assert.deepEqual(otherLanguages([], 'en'), []);
+  assert.equal(languageFor('de', { region: 'FR' }), 'de-FR', 'a region alone keeps the language');
+  assert.equal(languageFor('zh-Hant-TW', { region: 'HK' }), 'zh-Hant-HK');
+  assert.equal(languageFor('de-DE', { language: 'fr', region: 'CA' }), 'fr-CA');
+  assert.equal(languageFor('de-DE', { language: 'ar' }), 'ar');
+});
+
+test('the look of a device names its display, and the Duo has two', () => {
+  const device = (model: string, inner: boolean) => ({ sim: { model }, hinge: { inner }, preferences: { ...plain, language: 'de' } }) as never;
+  assert.deepEqual(lookNow(device('tablet', false)), { display: 'ipad', appearance: 'light', text_size: '', language: 'de' });
+  for (const [model, inner] of [['phone', true], ['duo', false], ['duo', true]] as const) {
+    const { display } = lookNow(device(model, inner));
+    assert.equal(displayOf(display).model, model);
+    if (model === 'duo') assert.equal(displayOf(display).inner, inner);
+  }
+  assert.equal(Object.keys(DISPLAYS).length, 4);
+});
+
+test('a look that does not exist is refused with what can be chosen', () => {
+  assert.throws(() => displayOf('watch'), /iphone, ipad, duo_cover, duo_inner/);
+  assert.throws(() => displayOf('toString'), /displays/);
+  assert.throws(() => preferencesFor(plain, { appearance: 'sepia' }), /light or dark/);
+  assert.throws(() => preferencesFor(plain, { text_size: 'huge' }), /accessibility-large/);
+  assert.throws(() => preferencesFor(plain, { language: 'Arabic please' }), /code such as/);
+  assert.deepEqual(preferencesFor(plain, {}), plain);
 });

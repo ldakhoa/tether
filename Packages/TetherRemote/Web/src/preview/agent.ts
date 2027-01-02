@@ -14,7 +14,7 @@ interface Request { id: string; tool: string; args: Record<string, unknown> }
 type Item = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string };
 const text = (value: string): Item => ({ type: 'text', text: value });
 const image = (data: Uint8Array): Item => ({ type: 'image', data: bytesToDataUrl(data).split(',')[1], mimeType: 'image/png' });
-const mutates = (tool: string) => ['tap', 'set_device_setting', 'open_preview'].includes(tool);
+const mutates = (tool: string) => ['tap', 'set_device_setting', 'set_device_language', 'open_preview'].includes(tool);
 
 export function selectedDevice<T extends Pick<PreviewDevice, 'sim'>>(
   devices: Map<string, T>, selected: string | null, name?: unknown,
@@ -141,6 +141,7 @@ export function listen(devices: Map<string, PreviewDevice>, send: (event: object
       case 'capture_preview': return [image((await capturePreview(device, options)).data)];
       case 'list_previews':
       case 'open_preview':
+      case 'set_device_language':
       case 'set_device_setting':
       case 'get_device_settings':
       case 'list_apps':

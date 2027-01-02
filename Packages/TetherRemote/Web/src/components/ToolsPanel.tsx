@@ -131,6 +131,7 @@ interface ToolsPanelProps {
   onStagePicker: (picker: StagePicker | null) => void;
   onHighlightChange: (value: ElementHighlight | null) => void;
   /** Taps a point of the element tree's screen; false when the screen takes no touch now. */
+  onSelectDevice: (id: string) => void;
   onTapScreen: (point: Point, treeScreen: Size) => boolean;
   onResizeStart?: (event: React.PointerEvent<HTMLDivElement>) => void;
   /** The host's agent activity: the Agent tab, while the host sends it. */
@@ -171,6 +172,7 @@ export function ToolsPanel({
   mirrorOrientation,
   onStagePicker,
   onHighlightChange,
+  onSelectDevice,
   onTapScreen,
   onResizeStart,
   agents = null,
@@ -719,7 +721,7 @@ export function ToolsPanel({
             aria-labelledby="tab-previews"
           >
             <Suspense>
-              <PreviewsTab key={deviceId} callTool={callTool} />
+              <PreviewsTab key={deviceId} deviceId={deviceId} callTool={callTool} onSelectDevice={onSelectDevice} />
             </Suspense>
           </section>
         )}

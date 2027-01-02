@@ -16,6 +16,7 @@ BUILD = "a" * 64
 TAB = "1" * 32
 OTHER = "2" * 32
 FRAME = dict(action="frame", width=951, height=669, build=BUILD, screen=TAB)
+LOOK = dict(action="settings", appearance="dark", reduceMotion=False, contrast=True, textSize="large", language="zh-Hans")
 
 
 class DisplayTests(unittest.TestCase):
@@ -90,11 +91,12 @@ class DisplayTests(unittest.TestCase):
         for phase in ("began", "moved", "ended", "cancelled"):
             render.validate(dict(FRAME, action="pointer", x=0, y=1, phase=phase), BUILD)
         render.validate(dict(action="close", screen=TAB, build=BUILD), BUILD)
+        render.validate(dict(FRAME, **LOOK), BUILD)
         for changes in (dict(width=4096), dict(height=True), dict(screen="another"),
                         dict(build="c" * 64), dict(action="unknown"), dict(action="key", key="Other"),
                         dict(action="tap", x=0, y=1.2), dict(action="tap", x=math.nan, y=0),
                         dict(action="pointer", phase="moved", x=False, y=0),
-                        dict(action="settings", appearance="dark", contrast=True),
+                        dict(LOOK, reduceMotion=None), dict(LOOK, textSize=None), dict(LOOK, language="ar'); --"),
                         dict(action="keys", sequence=["control+"]), dict(action="type", text="")):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 render.validate(dict(FRAME, **changes), BUILD)

@@ -3830,6 +3830,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
           mirrorOrientation={mirrorView.orientation}
           onStagePicker={setStagePicker}
           onHighlightChange={handleHighlightChange}
+          onSelectDevice={selectDevice}
           onTapScreen={tapScreen}
           onResizeStart={resizeInspector}
           agents={agentStore}

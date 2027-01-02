@@ -6,7 +6,10 @@
 import type { TouchPhase } from '../lib/input.ts';
 import type { Point, Size } from '../types.ts';
 
-export interface Preferences { appearance: 'light' | 'dark'; reduceMotion: boolean; contrast: boolean }
+export interface Preferences extends Look { appearance: 'light' | 'dark'; reduceMotion: boolean; contrast: boolean }
+
+/** What an app reads from the system besides media queries, such as `accessibility-large` and `de-DE`. Empty is the browser's own. */
+export interface Look { textSize: string; language: string }
 
 /** Input for the app. Points go from 0 to 1 across the display as the app has it, upright. */
 export type AppInput =
@@ -72,8 +75,8 @@ interface ArtifactData {
 export type PageMessage =
   /** The whole app for a frame that waits for it, or the edits that a running app does not have. */
   | { type: 'tether:load'; parts: AppPart[] }
-  /** What to open instead of the app, for a frame that waits for its parts. */
-  | { type: 'tether:preview'; preview: ChosenPreview }
+  /** How to open the app, for a frame that waits for its parts: with which preview in its place, and how it looks. */
+  | { type: 'tether:open'; preview: ChosenPreview; look: Look }
   | { type: 'tether:screen'; command: AppCommand }
   /** One of the page's animation frames, in milliseconds since 1970. */
   | { type: 'tether:frame'; time: number };
@@ -93,6 +96,8 @@ declare global {
     /** Shows a preview, and lists them as JSON. There while an app's source is followed (hot/hot.js). */
     tetherShow?(preview: ChosenPreview): Promise<void>;
     tetherPreviews?(): Promise<string>;
+    /** Changes the text size and language. There while an app's source is followed, too. */
+    tetherLook?(look: Look): Promise<void>;
     /** Read by SwiftUIWeb as it starts. */
     __swiftuiwebGLConfig?: { mode: 'blit' };
     /** SwiftUIWeb's WebGL 2 painter, which counts the frames it has drawn. */

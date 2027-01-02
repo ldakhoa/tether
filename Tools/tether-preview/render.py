@@ -89,7 +89,9 @@ def validate(command, build, *, watch=False):
     elif action == "settings":
         if (command.get("appearance") not in ("light", "dark")
                 or type(command.get("reduceMotion")) is not bool
-                or type(command.get("contrast")) is not bool):
+                or type(command.get("contrast")) is not bool
+                or not all(isinstance(command.get(name), str) and re.fullmatch(r"[A-Za-z0-9-]{0,60}", command[name])
+                           for name in ("textSize", "language"))):
             raise ValueError("Invalid display preference.")
     elif action == "preview":
         if (not isinstance(command.get("id"), str) or len(command["id"]) > 500
@@ -180,11 +182,13 @@ class Screen:
         self.page.mouse.up()
         self.pressed = False
 
-    def load(self, parts, preview=None):
+    def load(self, parts, preview=None, settings=None):
         """Start the app that these are the parts of, or one of its previews. An app that runs here
         takes them as edits."""
         if preview:
             self.page.evaluate("preview => window.tetherShow(preview)", preview)
+        if settings:
+            self.page.evaluate("look => window.tetherLook(look)", settings)
         self.page.evaluate("""([parts, limit]) => Promise.race([window.tetherHot(parts), new Promise(
             (_, reject) => setTimeout(reject, limit, new Error("The app did not start.")))])""",
                            [parts, FIRST_DISPLAY_MS])
@@ -223,6 +227,7 @@ class Screen:
             self.page.emulate_media(color_scheme=command["appearance"],
                                     reduced_motion="reduce" if command["reduceMotion"] else "no-preference",
                                     contrast="more" if command["contrast"] else "no-preference")
+            self.page.evaluate("look => window.tetherLook?.(look)", command)
         elif action == "preview":
             self.page.evaluate("preview => window.tetherShow(preview)", chosen(command))
         elif action == "previews":
@@ -369,20 +374,26 @@ class Screens:
                     continue
                 if command["action"] == "preview":
                     self.previews[key] = chosen(command)
-                if key not in screens:
-                    self.open(browser, screens, key, command)
                 if self.follower and command["action"] == "settings":
                     self.settings[key] = {name: command[name] for name in
-                                          ("action", "appearance", "reduceMotion", "contrast")}
+                                          ("action", "appearance", "reduceMotion", "contrast", "textSize", "language")}
+                if key not in screens:
+                    self.open(browser, screens, key, command)
                 try:
                     answer = screens[key].run(command, self.accessibility)
                 except Exception:
-                    if command["action"] != "preview" or not self.parts:
+                    if command["action"] not in ("preview", "settings") or not self.parts:
                         raise
                     # An app that has stopped, or that only runs as its page opens, is opened again for it.
                     screens.pop(key).context.close()
                     self.open(browser, screens, key, command)
-                    answer = screens[key].run(command, self.accessibility)
+                    try:
+                        answer = screens[key].run(command, self.accessibility)
+                    except Exception:
+                        # It stops as it opens. Its settings are kept for when it does not.
+                        if command["action"] != "settings":
+                            raise
+                        answer = b"", "text/plain"
                 result.set_result(answer)
             except Exception as error:
                 # Don't send Playwright errors (which may include app content)
@@ -397,7 +408,7 @@ class Screens:
         screens[key] = Screen(browser, self.kind, self.build, self.port, command["width"], command["height"], command.get("tab"))
         if self.parts:
             try:
-                screens[key].load(self.parts, self.previews.get(key))
+                screens[key].load(self.parts, self.previews.get(key), self.settings.get(key))
             except Exception as error:
                 # It stops as it opens. The page says so until the next edit.
                 print(f"The app stopped ({type(error).__name__}).", file=sys.stderr, flush=True)

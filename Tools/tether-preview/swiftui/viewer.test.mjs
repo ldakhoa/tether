@@ -185,8 +185,8 @@ async function hostedApp(answer, opens = () => ({})) {
   const told = [], heard = {}, window = { fetch: async () => new Response(null, { status: 404 }) };
   let listener, openings = 0;
   const contentWindow = { postMessage(data, _, [port] = []) {
-    const { id, line } = data.command ?? data.preview;
-    told.push((data.command?.action ?? data.type) + ' ' + id + ':' + line);
+    const { action = 'open', id, line, language = data.look?.language } = data.command ?? data.preview;
+    told.push(action + ' ' + (id ? id + ':' + line : language ?? ''));
     port?.postMessage(answer(data.command));
   } };
   const frame = { style: {}, contentWindow, setAttribute() {}, addEventListener(type, run) { heard[type] = run; }, get src() { return 'app.html'; }, set src(_) {
@@ -204,16 +204,23 @@ async function hostedApp(answer, opens = () => ({})) {
   });
   const run = command => window.fetch('/screen', { body: JSON.stringify({ ...command, build: 'b', screen: '1', width: 402, height: 874 }) });
   return { told, show: (id, line) => run({ action: 'preview', id, line }), list: () => run({ action: 'previews' }),
-    reopen() { heard.reopen(); frame.src = frame.src; } };
+    speak: language => run({ action: 'settings', textSize: '', language }), reopen() { heard.reopen(); frame.src = frame.src; } };
 }
 
 test('a preview is shown in the app that runs, or opens it again if that cannot change', async () => {
   const { told, show } = await hostedApp(({ id }) => id === 'Later' && told.length < 5 ? { error: 'Open the app again.' } : { result: new Blob([]) });
   assert.equal((await show('First', 1)).status, 200);
-  assert.deepEqual(told, ['tether:preview First:1', 'preview First:1']);
+  assert.deepEqual(told, ['open First:1', 'preview First:1']);
   assert.equal((await show('Second', 2)).status, 200);
   assert.equal((await show('Later', 3)).status, 200);
-  assert.deepEqual(told.slice(2, 5), ['preview Second:2', 'preview Later:3', 'tether:preview Later:3']);
+  assert.deepEqual(told.slice(2, 5), ['preview Second:2', 'preview Later:3', 'open Later:3']);
+});
+
+test('an app that cannot change its language while it runs is opened again in it', async () => {
+  const { told, show, speak } = await hostedApp(({ action }) => action === 'settings' && told.length < 4 ? { error: 'Open the app again.' } : { result: new Blob([]) });
+  await show('');
+  assert.equal((await speak('ar')).status, 200);
+  assert.deepEqual(told, ['open ', 'preview ', 'settings ar', 'open ar', 'settings ar', 'settings ar']);
 });
 
 test('an app that an edit opens again is asked for its previews once it has opened', async () => {
@@ -229,12 +236,12 @@ test('an app that an edit opens again is asked for its previews once it has open
   // The edit comes before the app has answered.
   edit = reopen;
   assert.equal(await (await list()).text(), 'previews 3');
-  assert.equal(told.filter(text => text.startsWith('tether:preview')).at(-1), 'tether:preview First:1');
+  assert.equal(told.filter(text => text.startsWith('open')).at(-1), 'open First:1');
 });
 
 test('a preview that stops says so, and the next one opens', async () => {
   const { told, show } = await hostedApp(() => ({ result: new Blob([]) }), count => count === 1 ? { failed: 'Fatal error' } : {});
   assert.equal((await show('Broken', 1)).status, 503);
   assert.equal((await show('Fine', 2)).status, 200);
-  assert.deepEqual(told, ['tether:preview Broken:1', 'tether:preview Fine:2', 'preview Fine:2']);
+  assert.deepEqual(told, ['open Broken:1', 'open Fine:2', 'preview Fine:2']);
 });

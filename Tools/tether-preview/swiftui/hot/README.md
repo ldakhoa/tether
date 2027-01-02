@@ -100,7 +100,9 @@ In an app with an application delegate, a `main.swift` or a UIKit start, the pag
 each change between the app and a preview.
 
 The pictures of the **Previews** tab come from one more copy of the app, which nobody sees. It opens
-one preview after the other and is closed when no picture was asked for in half a minute.
+one preview after the other and is closed when no picture was asked for in half a minute. It is
+given the size, appearance, text size and language of each picture, so that the app on the device
+keeps its own.
 
 ## Limits
 
