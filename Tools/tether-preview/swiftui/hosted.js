@@ -4,7 +4,7 @@
 // The types of what passes through here are in Tether's preview/appScreen.ts, for both sides.
 /** @import { AppAnswer, AppCommand, AppMessage, AppRequest, AppScreen, CloseCommand, PageMessage, Picture, PictureRequest } from '../../../Packages/TetherRemote/Web/src/preview/appScreen.ts' */
 /** @import { EditsAnswer } from '../../../Packages/TetherRemote/Web/src/preview/followEdits.ts' */
-/** @typedef {{ frame: HTMLIFrameElement, state: 'loading' | 'running' | 'failed', message: string, settings: AppCommand | null, waiting: Set<() => void> }} Shown */
+/** @typedef {{ frame: HTMLIFrameElement, state: 'loading' | 'running' | 'failed', message: string, settings: AppCommand | null, preview: string, opened: Set<() => void>, waiting: Set<() => void> }} Shown */
 {
   const source = JSON.parse(/** @type {HTMLElement} */ (document.getElementById('source')).textContent);
   /** @type {Map<string, Shown>} */
@@ -14,7 +14,7 @@
   function open(id) {
     const frame = document.createElement('iframe');
     /** @type {Shown} */
-    const screen = { frame, state: 'loading', message: 'Loading ' + source.name + '…', settings: null, waiting: new Set() };
+    const screen = { frame, state: 'loading', message: 'Loading ' + source.name + '…', settings: null, preview: '', opened: new Set(), waiting: new Set() };
     frame.sandbox = 'allow-scripts';
     frame.title = source.name;
     frame.inert = true;
@@ -41,13 +41,41 @@
       screen.state = 'loading';
       screen.message = 'Loading ' + source.name + '…';
       for (const quit of screen.waiting) quit();
+      // Its parts are sent after this.
+      /** @type {Window} */ (sender).postMessage(/** @satisfies {PageMessage} */ ({ type: 'tether:preview', id: screen.preview }), '*');
       return;
     }
     if (data?.type !== 'tether:app') return;
     screen.state = data.failed ? 'failed' : 'running';
-    if (data.failed) screen.message = 'The app stopped. ' + String(data.failed).slice(0, 200);
+    if (data.failed) screen.message = 'The app stopped.\n' + String(data.failed).slice(0, 200);
     else if (screen.settings) send(screen, screen.settings);
+    for (const done of screen.opened) done();
+    screen.opened.clear();
   });
+
+  /**
+   * Shows one of the app's previews. An app that has stopped, or that only runs as its page opens, is
+   * opened again for it.
+   * @param {Shown} screen
+   * @param {AppCommand & { action: 'preview' }} command
+   */
+  async function show(screen, command) {
+    screen.preview = command.id;
+    if (screen.state === 'running') {
+      try { return await send(screen, command); } catch { /* Opened again below. */ }
+    }
+    if (screen.state !== 'loading') {
+      screen.state = 'loading';
+      screen.frame.src = screen.frame.src;
+    }
+    await new Promise((done, failed) => {
+      screen.opened.add(() => done(null));
+      setTimeout(failed, 60000, new Error('The app did not open.'));
+    });
+    if (/** @type {Shown['state']} */ (screen.state) === 'failed') throw new Error(screen.message);
+    // It may have been opening with another one.
+    return send(screen, command);
+  }
 
   /**
    * @param {Shown} screen
@@ -84,7 +112,18 @@
     context.fillStyle = 'white';
     context.textAlign = 'center';
     context.font = '16px system-ui';
-    context.fillText(text, width / 2, height / 2, width - 48);
+    /** @type {string[]} */
+    const lines = [];
+    for (const part of text.split('\n')) {
+      let line = '';
+      for (const word of part.split(' ')) {
+        const longer = line ? line + ' ' + word : word;
+        if (line && context.measureText(longer).width > width - 48) lines.push(line), line = word;
+        else line = longer;
+      }
+      lines.push(line);
+    }
+    lines.forEach((line, index) => context.fillText(line, width / 2, height / 2 + (index - (lines.length - 1) / 2) * 22, width - 48));
     return canvas;
   }
 
@@ -119,9 +158,10 @@
     }
     const screen = place(command);
     if (command.action === 'settings') screen.settings = command;
+    if (command.action === 'preview') return show(screen, command);
     if (screen.state === 'running') return send(screen, command);
     if (command.action === 'screenshot') return new Promise(done => notice(screen.message, command).toBlob(done));
-    if (command.action === 'elements') throw new Error(screen.message);
+    if (command.action === 'elements' || command.action === 'previews') throw new Error(screen.message);
     return new Blob([]);
   }
 

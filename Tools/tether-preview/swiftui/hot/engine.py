@@ -357,7 +357,7 @@ class Engine:
         Only what differs is written, because the compiler goes by when a file was last changed."""
         texts = {}
         for index, name in enumerate(files):
-            added = "" if name == Path("main.swift") else plan.register(now[name] if self.registers else [], index)
+            added = "" if name == Path("main.swift") else plan.register(now[name] if self.registers else [], index, name.name)
             texts[name] = self.parsed[name][0].decode() + added
         texts[Path("TetherHotEntry.swift")] = plan.entry(now)
         reached = plan.reached(self.compiled, now) if self.compiled else set()

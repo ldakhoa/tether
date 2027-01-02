@@ -153,8 +153,8 @@ package final class _HotReload {
         forget.contains(owner + "." + (name.hasPrefix("_") ? String(name.dropFirst()) : name))
     }
 
-    /// Shows `A` in place of the version that runs.
-    func takeOver<A: App>(_: A.Type) {
+    /// Shows `A` in place of what runs.
+    package func takeOver<A: App>(_: A.Type) {
         for (name, value) in values where !forget.contains(name) {
             if let old = oldValues[name] { value.set(old.get()) }
         }
@@ -736,7 +736,6 @@ private enum _HotEnum {
 
 @MainActor public func _tetherHotMerge<T>(_ old: Any, into value: inout T) { _HotReload.shared.merge(old, into: &value) }
 @MainActor public func _tetherHotMerge(_ old: Any, object: Any) { _HotReload.shared.merge(old, object: object) }
-@MainActor public func _tetherHotTakeOver<A: App>(_ app: A.Type) { _HotReload.shared.takeOver(app) }
 
 #if os(WASI)
 // MARK: - What the page calls (hot.js)

@@ -57,6 +57,10 @@ TOOLS = [
                                                  "reduce_motion", "increase_contrast"]},
           "value": {"type": ["string", "number", "boolean"]}}, ("setting", "value")),
     tool("list_apps", "Read the installed build.", {"format": FORMAT, "running_only": BOOL, "include_system": BOOL}),
+    tool("list_previews", "List the #Previews in the app's source, with their files and lines, and which one is shown.", {}),
+    tool("open_preview", "Show one of the app's #Previews on the selected simulator, without going through the app. "
+         "Without an id, show the app again.", {"id": STRING}),
+    tool("capture_preview", "Take a picture of a #Preview without changing what the simulator shows.", {"id": STRING}, ("id",)),
     tool("list_reviews", "List saved reviews for this simulator.",
          {"format": FORMAT, "open_only": BOOL, "limit": {"type": "integer"}}),
     tool("get_review", "Read a saved review. Request pictures only when needed.",

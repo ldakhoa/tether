@@ -181,6 +181,24 @@ class PlanTests(unittest.TestCase):
             # Nothing registers members of a generic type.
             self.assertNotIn("[Item]", plan.register(items, 0))
 
+    @unittest.skipUnless(shutil.which("swiftc"), "needs the Swift compiler")
+    def test_previews_are_told_apart_and_older_ones_are_registered(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "App.swift"
+            path.write_text('import SwiftUI\n#Preview { Text("a") }\n#Preview { Text("b") }\n\n'
+                            "struct Home_Previews: PreviewProvider {\n    static var previews: some View { Home() }\n}\n")
+            before = plan.parse(path, engine.TARGET)
+            self.assertEqual([(item.node, item.line) for item in before[1:]],
+                             [("macro_expansion_decl", 2), ("macro_expansion_decl", 3), ("struct_decl", 5)])
+            self.assertEqual(len({item.key for item in before}), 4)
+            self.assertIn('hot.preview("App.swift", 5, "Home", Home_Previews.self)', plan.register(before, 0, "App.swift"))
+            # A line that moves is no edit. Nothing else names one unnamed preview or the other.
+            path.write_text("// Hi\n" + path.read_text())
+            self.assertEqual(plan.patch({path: before}, {path: plan.parse(path, engine.TARGET)}, set()), ({}, set()))
+            path.write_text(path.read_text().replace('"b"', '"c"'))
+            with self.assertRaises(plan.Whole):
+                plan.patch({path: before}, {path: plan.parse(path, engine.TARGET)}, set())
+
     def test_a_declaration_has_all_of_its_last_token(self):
         for token in ("1", "1.5", "1_000.25e-3", "0x1.8p3", "0xFF", '""', '"a \\" b"', '"a \\(f("b)", (1))) c"',
                       '"""\n a "b" \\(1)\n """', '#"a "b" \\#(g("c"))"#', "#/a b\\/#c/#", "name", "é", "`default`", "#line",

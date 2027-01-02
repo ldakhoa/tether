@@ -44,6 +44,7 @@ class Declaration:
     constant: bool = False
     static: bool = False
     generic: bool = False
+    line: int = field(default=0, compare=False)
     owner: "Declaration" = field(default=None, compare=False, repr=False)
     members: list = field(default_factory=list)
 
@@ -135,6 +136,7 @@ def declarations(data, nodes, owner):
             continue
         text = cut(node, node.get("attrs", []))
         head = squeeze(text.split("{")[0])
+        line = data.count(b"\n", 0, node["range"]["start"]) + 1
         if kind == "import_decl":
             result.append(Declaration("import", head, text))
         elif kind == "func_decl":
@@ -150,11 +152,15 @@ def declarations(data, nodes, owner):
                                # `[Item]` and `Item?` are generic too.
                                generic=bool(node.get("generic_params") or owner and owner.generic
                                             or not re.fullmatch(r"[\w.]+", path)),
-                               owner=owner)
+                               line=line, owner=owner)
             made.members = declarations(data, node.get("members", []), made)
             result.append(made)
         else:
-            result.append(Declaration("other", prefix + kind + " " + head, text, name_of(node), node=kind, owner=owner))
+            key = prefix + kind + " " + head
+            if kind == "macro_expansion_decl":
+                # A file can have several `#Preview`s without a name.
+                key += f" {sum(item.node == kind for item in result) + 1}"
+            result.append(Declaration("other", key, text, name_of(node), node=kind, line=line, owner=owner))
     return result
 
 
@@ -202,14 +208,15 @@ def unseen(before, now, texts, texts_now):
                for file, text in texts_now.items())
 
 
+def inherited(item):
+    """What a type's declaration, or an extension, says it conforms to."""
+    listed = item.head.partition(":")[2].partition(" where ")[0]
+    return {part.strip().split(".")[-1] for part in listed.split(",") if part.strip()}
+
+
 def conformances(files, name):
-    found = set()
-    for items in files.values():
-        for item in flat(items):
-            if item.kind == "type" and item.name.split(".")[-1] == name.split(".")[-1]:
-                inherited = item.head.partition(":")[2].partition(" where ")[0]
-                found |= {part.strip().split(".")[-1] for part in inherited.split(",") if part.strip()}
-    return found
+    return set().union(*(inherited(item) for items in files.values() for item in flat(items)
+                         if item.kind == "type" and item.name.split(".")[-1] == name.split(".")[-1]))
 
 
 def may_conform(item, files):
@@ -357,8 +364,8 @@ def hidden(item):
     return bool(item and (item.owner and re.match(r"(@?\w+ )*private\b", item.head) or hidden(item.owner)))
 
 
-def register(items, index):
-    """What tells the runtime about the types and shared values in one file.
+def register(items, index, file=""):
+    """What tells the runtime about the types, shared values and older previews in one file.
 
     Each type speaks for its own members, because nothing else can name the private ones.
     """
@@ -368,6 +375,9 @@ def register(items, index):
             continue
         if item.kind == "type" and item.node not in ("extension_decl", "protocol") and not item.generic:
             line = f'hot.type("{item.path}", {item.path}.self)'
+            if "PreviewProvider" in inherited(item):
+                title = re.sub(r"_?Previews?$", "", item.name) or item.name
+                line += f'; hot.preview("{file}", {item.line}, "{title}", {item.path}.self)'
         elif (item.kind == "stored" and (item.static or not item.owner) and "," not in item.key and item.name
               and "@TaskLocal" not in item.text):
             path = path_of(item)
@@ -408,6 +418,9 @@ public nonisolated func __hotTakeOver() {{ MainActor.assumeIsolated {{ _tetherHo
     func value(_ name: String, _ get: @escaping @Sendable @MainActor () -> Any,
                _ set: @escaping @Sendable @MainActor (Any) -> Void) {{
         _tetherHotValue(name, get, set)
+    }}
+    func preview<P: PreviewProvider>(_ file: String, _ line: Int, _ name: String, _ type: P.Type) {{
+        _tetherHotPreview(file, line, name, type)
     }}
     func merge<T>(_ old: Any, into value: inout T) {{ _tetherHotMerge(old, into: &value) }}
     func merge(_ old: Any, object: Any) {{ _tetherHotMerge(old, object: object) }}

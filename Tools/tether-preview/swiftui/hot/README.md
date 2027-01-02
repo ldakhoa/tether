@@ -52,8 +52,8 @@ so this also works for an app that stops as it opens.
 1. The app is compiled with `-enable-implicit-dynamic` and `-enable-private-imports`, so a function
    can be replaced from another module. The runtime exports every symbol. It is built from a copy of
    the pinned SwiftUIWeb with the [patch](../swiftui-web.patch) that `build` applies too, with the
-   changes listed in `RUNTIME_CHANGES` and with [HotReload.swift](HotReload.swift) and
-   [HotAssets.swift](HotAssets.swift).
+   changes listed in `RUNTIME_CHANGES` and with [HotReload.swift](HotReload.swift),
+   [HotPreviews.swift](HotPreviews.swift) and [HotAssets.swift](HotAssets.swift).
 2. `wasm-ld` links each module at an address after everything the page has already.
    [hot.js](hot.js) keeps that memory and that part of the function table free. A relocatable
    (`-shared`) module does not work: the linker writes Swift's relative pointers wrong there. Each
@@ -86,6 +86,21 @@ These start over:
 - a property whose declaration was edited, and one whose first value comes from something edited
 - a value that the new type cannot hold, or that holds a function
 - weak references, until the app sets them again
+
+## How a preview opens without the app
+
+The compiler makes a type for every `#Preview`, and the type has no name that other code could use.
+It also writes a record of each conformance, so [HotPreviews.swift](HotPreviews.swift) goes through
+the records of the app's module and takes the types that conform to the protocol of previews. A
+`PreviewProvider` is registered by a line that plan.py adds, which has its file and line.
+
+A preview runs as the content of an `App` of its own. It takes the place of the running one in the
+same way as a new version does, or it is opened first, and then nothing of the app's own start runs.
+In an app with an application delegate, a `main.swift` or a UIKit start, the page is opened again for
+each change between the app and a preview.
+
+The pictures of the **Previews** tab come from one more copy of the app, which nobody sees. It opens
+one preview after the other and is closed when no picture was asked for in half a minute.
 
 ## Limits
 

@@ -8,13 +8,13 @@ import { inspect, type Snapshot } from './elements.ts';
 import { held, selection, source } from './live.ts';
 import { review } from './reviews.ts';
 import { sidebarDevice } from './simulators.ts';
-import { call } from './tools.ts';
+import { call, capturePreview } from './tools.ts';
 
 interface Request { id: string; tool: string; args: Record<string, unknown> }
 type Item = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string };
 const text = (value: string): Item => ({ type: 'text', text: value });
 const image = (data: Uint8Array): Item => ({ type: 'image', data: bytesToDataUrl(data).split(',')[1], mimeType: 'image/png' });
-const mutates = (tool: string) => tool === 'tap' || tool === 'set_device_setting';
+const mutates = (tool: string) => ['tap', 'set_device_setting', 'open_preview'].includes(tool);
 
 export function selectedDevice<T extends Pick<PreviewDevice, 'sim'>>(
   devices: Map<string, T>, selected: string | null, name?: unknown,
@@ -138,6 +138,9 @@ export function listen(devices: Map<string, PreviewDevice>, send: (event: object
         if (result.isError) throw new Error(result.text);
         return [text(result.text), ...(result.images ?? []).map(item => image(item.data))];
       }
+      case 'capture_preview': return [image((await capturePreview(device, options)).data)];
+      case 'list_previews':
+      case 'open_preview':
       case 'set_device_setting':
       case 'get_device_settings':
       case 'list_apps':

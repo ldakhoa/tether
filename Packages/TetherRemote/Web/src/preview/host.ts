@@ -9,10 +9,11 @@ import { PreviewDevice, Stream } from './device.ts';
 import { listen } from './agent.ts';
 import { editEvent, editNews, onEditNews } from './edits.ts';
 import { persist, simulators, source } from './live.ts';
+import { closePictures } from './previews.ts';
 import { review } from './reviews.ts';
 import { pointer, watchTab, written } from './screen.ts';
 import { sidebarDevice, simulator, type Simulator } from './simulators.ts';
-import { call, tools } from './tools.ts';
+import { call, capturePreview, tools } from './tools.ts';
 import { hostName } from './transport.ts';
 
 const keys = ['Backspace', 'Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
@@ -30,7 +31,9 @@ export function startHost(): DemoHostLike {
   });
   let sequence = 0;
   window.addEventListener('pagehide', event => {
-    if (!event.persisted) for (const device of devices.values()) device.screen?.close();
+    if (event.persisted) return;
+    for (const device of devices.values()) device.screen?.close();
+    closePictures();
   });
   return {
     hostId: HOST_ID, hostName, hostPublicKey: HOST_PUBLIC_KEY, version: 7,
@@ -81,7 +84,7 @@ export function startHost(): DemoHostLike {
             case 'subscribeAgents':
               if (source.agent) stopAgent ??= listen(devices, send, source.agent);
               return;
-            case 'listTools': return reply({ type: 'tools', tools });
+            case 'listTools': return reply({ type: 'tools', tools: tools() });
             case 'startStream': {
               if (!device || device.sim.phase === 'shutdown') throw new Error('Start this simulator first.');
               if (!message.codecs.includes('mjpeg')) throw new Error('This browser needs JPEG support.');
@@ -153,6 +156,10 @@ export function startHost(): DemoHostLike {
               if (device && ['get_review', 'list_reviews', 'save_review'].includes(message.tool)) {
                 const result = await review(device, message.tool, args);
                 return reply({ type: 'tool', images: [], isError: false, truncated: false, ...result });
+              }
+              if (device && message.tool === 'capture_preview') {
+                const images = [await capturePreview(device, args)];
+                return reply({ type: 'tool', text: '', images, isError: false, truncated: false });
               }
               const text = await call(message.tool, args, device, { add, remove, list });
               return reply({ type: 'tool', text, images: [], isError: false, truncated: false });

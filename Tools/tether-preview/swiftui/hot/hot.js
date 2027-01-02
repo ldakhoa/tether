@@ -14,6 +14,8 @@ export function hotReload(fail) {
   const shown = new Promise(resolve => document.addEventListener('swiftuiwebready', resolve, { once: true }));
   const instantiate = WebAssembly.instantiate;
   let runtime, library = {}, app;
+  // The preview that is shown in the app's place. Empty is the app itself.
+  let preview = '';
   WebAssembly.instantiate = async (source, imports) => {
     const result = await instantiate(source, imports);
     WebAssembly.instantiate = instantiate;
@@ -73,13 +75,18 @@ export function hotReload(fail) {
     return exports;
   }
 
-  /** `forget` names what starts over. The rest of the state is noted, for what comes next. */
-  function begin(forget) {
-    const text = new TextEncoder().encode(forget.join('\n') + '\0');
-    const at = runtime.malloc(text.length);
-    new Uint8Array(runtime.memory.buffer, at, text.length).set(text);
-    runtime.tether_hot_begin(at);
+  /** Calls one of the runtime's functions with a text. */
+  function tell(name, text) {
+    const bytes = new TextEncoder().encode(text + '\0');
+    const at = runtime.malloc(bytes.length);
+    new Uint8Array(runtime.memory.buffer, at, bytes.length).set(bytes);
+    runtime[name](at);
     runtime.free(at);
+  }
+
+  /** `#Preview`s are found in the module that has them (HotPreviews.swift). */
+  function findPreviews({ __start_swift5_protocol_conformances: start, __stop_swift5_protocol_conformances: stop }, isApp) {
+    runtime.tether_previews_find(start?.value ?? 0, stop?.value ?? 0, isApp);
   }
 
   const frame = () => new Promise(done => requestAnimationFrame(done));
@@ -90,6 +97,14 @@ export function hotReload(fail) {
     window.__swiftuiwebAssets = JSON.parse(new TextDecoder().decode(bytes(code)));
   }
 
+  /** Rows that a lazy container makes as it lays out look for their state too. */
+  async function settle() {
+    runtime.tether_hot_apply();
+    await frame();
+    await frame();
+    runtime.tether_hot_end();
+  }
+
   async function load({ kind, code, forget }) {
     if (kind === 'assets') {
       keepAssets(code);
@@ -97,18 +112,18 @@ export function hotReload(fail) {
       return;
     }
     const made = await link(bytes(code), kind === 'edit' ? app : {});
-    begin(forget);
-    if (kind === 'app') runtime.tether_hot_replace();
+    // `forget` names what starts over. The rest of the state is noted, for what comes next.
+    tell('tether_hot_begin', forget.join('\n'));
+    if (kind === 'app') {
+      runtime.tether_hot_replace();
+      findPreviews(made, true);
+    }
     made.tether_hot_register();
     if (kind === 'app') {
       app = made;
       made.tether_hot_take_over();
     }
-    runtime.tether_hot_apply();
-    // Rows that a lazy container makes as it lays out look for their state too.
-    await frame();
-    await frame();
-    runtime.tether_hot_end();
+    await settle();
   }
 
   /** The first parts are the whole app. Everything is in place before it starts, so that a patch also
@@ -127,15 +142,43 @@ export function hotReload(fail) {
       if (kind === 'library') {
         // The app's packages. Nothing in them runs by itself.
         library = made;
+        findPreviews(made, false);
         continue;
       }
+      if (kind === 'app') findPreviews(made, true);
       made.tether_hot_register();
       if (kind === 'app') app = made;
     }
+    tell('tether_previews_select', preview);
+    if (preview) runtime.tether_previews_launch();
+    else if (app.tether_hot_launch) app.tether_hot_launch();
     // A main.swift is its module's own start.
-    if (app.tether_hot_launch) app.tether_hot_launch();
     else app.__main_argc_argv(0, 0);
     await shown;
+  }
+
+  /** Shows a preview in the app's place, or the app again if it is empty. Nothing keeps its state.
+      An app that only runs as its page opens cannot come back into a page that is open. */
+  async function show(id) {
+    if (!app || id === preview) {
+      preview = id;
+      return;
+    }
+    if (!id && !app.tether_hot_take_over) throw new Error('Open the app again to show it.');
+    tell('tether_previews_select', id);
+    if (!id) app.tether_hot_take_over();
+    else if (!runtime.tether_previews_show()) throw new Error('Open the app again to show a preview.');
+    preview = id;
+    await frame();
+    await frame();
+  }
+
+  function list() {
+    if (!app) throw new Error('The app is not open.');
+    const at = runtime.tether_previews_list(), memory = new Uint8Array(runtime.memory.buffer);
+    const text = new TextDecoder().decode(memory.slice(at, memory.indexOf(0, at)));
+    runtime.free(at);
+    return text;
   }
 
   async function take(parts) {
@@ -145,15 +188,19 @@ export function hotReload(fail) {
 
   // One after the other. An app that stopped takes nothing more: whoever shows it opens it again.
   let last = Promise.resolve();
-  window.tetherHot = parts => last = last.catch(() => {}).then(() => Promise.race([stopped, take(parts)]))
-    .catch(error => { fail(error); throw error; });
+  const next = run => last = last.catch(() => {}).then(() => Promise.race([stopped, run()]));
+  window.tetherHot = parts => next(() => take(parts).catch(error => { fail(error); throw error; }));
+  window.tetherShow = id => next(() => show(id));
+  window.tetherPreviews = () => next(async () => list());
 
   function start() {
     running();
     if (parent === window) return;  // render.py calls `tetherHot` itself.
     // The messages are described in Tether's preview/appScreen.ts.
     addEventListener('message', ({ source, data }) => {
-      if (source === parent && data?.type === 'tether:load') window.tetherHot(data.parts).catch(() => {});
+      if (source !== parent) return;
+      if (data?.type === 'tether:load') window.tetherHot(data.parts).catch(() => {});
+      if (data?.type === 'tether:preview') window.tetherShow(data.id).catch(() => {});
     });
     parent.postMessage({ type: 'tether:waiting' }, '*');
   }

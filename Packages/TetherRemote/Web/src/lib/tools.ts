@@ -35,6 +35,7 @@ export interface InspectorTab {
 export const TABS: readonly InspectorTab[] = [
   { id: 'settings', title: 'Device Settings', icon: 'sliders', tool: 'get_device_settings' },
   { id: 'apps', title: 'Apps', icon: 'apps', tool: 'list_apps' },
+  { id: 'previews', title: 'Previews', icon: 'previews', tool: 'list_previews' },
   { id: 'logs', title: 'Reports', icon: 'document', tool: 'read_logs' },
   { id: 'actions', title: 'App Actions', icon: 'bolt', tool: 'send_push_notification' },
   { id: 'webviews', title: 'Web Views', icon: 'globe', tool: 'list_webviews' },
@@ -64,6 +65,7 @@ export function inspectorTabs(toolTabIds: readonly string[], {
     list.push({ id: 'info', title: 'Info', icon: 'info' });
   }
   pushTool('apps');
+  pushTool('previews');
   pushTool('logs');
   pushTool('actions');
   pushTool('accessibility');

@@ -167,6 +167,21 @@ browser with `--browser` or `--direct`. For a private Cloud link, pass the `--po
 because the status file is only good for 30 seconds. A build of Codex's own SwiftUI runner does not
 take edits.
 
+## Open one screen from its `#Preview`
+
+In Live mode and on a shared page, the inspector's **Previews** tab shows a picture of every `#Preview` and
+`PreviewProvider` in the app. Click one to open that screen on the device, without signing in or
+tapping through the app to reach it. It is the running view, so you can use it, rotate it and change
+its appearance. **Show App** goes back to the app, which starts from its beginning.
+
+An edit changes the pictures and the preview that is open, and the preview keeps its state as the app
+does. A preview that stops says so on its card and leaves the others alone. Previews work even if the
+app itself can't be shown, for example because its first screen needs a package that is left out.
+
+An [agent](../README.md#give-an-agent-access) has the same with `list_previews`, `open_preview` and
+`capture_preview`, which takes the picture without changing what the device shows. There is no
+**Previews** tab with `--browser` and `--direct`, or in a page from `build` or `export`.
+
 ## Share the page without a server
 
 ```sh
@@ -207,6 +222,7 @@ Use `export` for a finished app that has to load fast.
 - Of Xcode's build settings, only the compilation conditions and the settings for concurrency are
   read. Extensions, such as widgets, are not shown.
 - A Swift package that is a compiled binary, a macro or Objective-C [is left out](#swift-packages).
+- In a Swift package, a `#Preview` is listed and a `PreviewProvider` is not.
 - WebAssembly has no Objective-C, so code with `#selector` does not compile.
 - The page has no network access: a map has no tiles and a web view stays empty. UserDefaults and
   files last until the app is reloaded.

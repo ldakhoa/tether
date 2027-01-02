@@ -44,7 +44,8 @@ KIT = {"out/Products/Debug-webassembly-wasm32/*.swiftmodule": "modules",
        "checkouts/swift-toolchain-sqlite/Sources/CSQLite/include": "SQLite",
        "plugins/PackageToJS/outputs/Package/*": "package"}
 # The runtime's own additions, which are in this folder.
-ADDED = ("Sources/SwiftUIWebCore/Hot/HotReload.swift", "Packages/WebGraphics/Sources/WebGraphicsCanvas/HotAssets.swift")
+ADDED = ("Sources/SwiftUIWebCore/Hot/HotReload.swift", "Sources/SwiftUI/Hot/HotPreviews.swift",
+         "Packages/WebGraphics/Sources/WebGraphicsCanvas/HotAssets.swift")
 # The same build, made by .github/workflows/tether-preview-runtime.yml: where it is, which one it is, and
 # the SHA-256 of the file for each kind of computer.
 READY = HERE / "ready.json"
