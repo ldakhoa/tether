@@ -13,6 +13,7 @@ struct AndroidHierarchyReaderTests {
 
     private final class Transport: AdbTransport {
         enum Mode: CaseIterable { case valid, peer, empty, invalidXML, oversized, extraByte, eof, never, oldAgent }
+        enum Release { case clean, writeFailure, closeFailure, noEOF, peer, probeFailure, emptyProbe, probeError, cancelled }
         struct Counts {
             var open = 0
             var read = 0
@@ -20,21 +21,34 @@ struct AndroidHierarchyReaderTests {
             var inFlight = 0
             var overlapped = false
             var close = 0
+            var quit = 0
             var dump = 0
             var deployed = 0
         }
         let mode: Mode
+        let release: Release
         let counts = Mutex(Counts())
         var totals: Counts { counts.withLock { $0 } }
         let isClosed = false
         func close() {}
 
-        init(_ mode: Mode = .valid) { self.mode = mode }
+        init(_ mode: Mode = .valid, release: Release = .clean) {
+            self.mode = mode
+            self.release = release
+        }
 
         func shell(_ command: String, timeout: Duration) async throws -> ShellResult {
             var output = ""
-            if command.hasPrefix("dumpsys accessibility") {
-                if mode == .peer { output = "Ui Automation[eventTypes=TYPES_ALL_MASK]\n" }
+            if command.contains("dumpsys accessibility") {
+                if totals.quit > 0 {
+                    switch release {
+                    case .probeFailure: return ShellResult(standardOutput: Data(), standardError: Data(), exitStatus: 2)
+                    case .emptyProbe: return ShellResult(standardOutput: Data(), standardError: Data(), exitStatus: 0)
+                    case .probeError: return ShellResult(standardOutput: Data("free\n".utf8), standardError: Data("error".utf8), exitStatus: 0)
+                    default: break
+                    }
+                }
+                output = mode == .peer || (release == .peer && totals.quit > 0) ? "busy\n" : "free\n"
             } else if command.contains("uiautomator dump") {
                 counts.withLock { $0.dump += 1 }
                 output = #"<hierarchy><node class="android.widget.TextView" text="Dump"/></hierarchy>"#
@@ -66,7 +80,19 @@ struct AndroidHierarchyReaderTests {
             let finish: @Sendable ((any Error)?) -> Void
 
             func write(_ data: Data) async throws {
-                if data == Data("Q".utf8) { finish(nil); return }
+                if data == Data("Q".utf8) {
+                    adb.counts.withLock { $0.quit += 1 }
+                    switch adb.release {
+                    case .writeFailure: throw DeviceError.operationFailed("Could not send Q.")
+                    case .closeFailure: finish(DeviceError.operationFailed("Lost the stream."))
+                    case .noEOF: break // Only the local close will call finish.
+                    case .cancelled:
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        finish(nil)
+                    case .clean, .peer, .probeFailure, .emptyProbe, .probeError: finish(nil)
+                    }
+                    return
+                }
                 adb.counts.withLock { state in
                     state.inFlight += 1
                     if state.inFlight > 1 { state.overlapped = true }
@@ -230,11 +256,17 @@ struct AndroidHierarchyReaderTests {
         let adb = Transport()
         let reader = AndroidHierarchyReader(dexURL: dex)
         _ = try await reader.tree(over: adb, geometry: geometry)
-        let closed = try await reader.withUiAutomation { adb.totals.close }
+        let calls = Mutex(0)
+        let closed = try await reader.withUiAutomation(over: adb) {
+            calls.withLock { $0 += 1 }
+            return adb.totals.close
+        }
         #expect(closed == 1)
+        #expect(adb.totals.quit == 1)
+        #expect(calls.withLock { $0 } == 1)
         let (holds, hasIt) = AsyncStream.makeStream(of: Void.self)
         let (end, letGo) = AsyncStream.makeStream(of: Void.self)
-        async let held: Void = reader.withUiAutomation {
+        async let held: Void = reader.withUiAutomation(over: adb) {
             hasIt.finish()
             for await _ in end {}
         }
@@ -248,9 +280,44 @@ struct AndroidHierarchyReaderTests {
         await reader.close()
     }
 
+    @Test func anUnconfirmedReleaseDoesNotStartTheNextClient() async throws {
+        for release in [Transport.Release.writeFailure, .closeFailure, .noEOF, .peer, .probeFailure, .emptyProbe, .probeError] {
+            let adb = Transport(release: release)
+            let reader = AndroidHierarchyReader(dexURL: dex)
+            _ = try await reader.tree(over: adb, geometry: geometry)
+            let calls = Mutex(0)
+            await #expect(throws: DeviceError.self) {
+                try await reader.withUiAutomation(over: adb) { calls.withLock { $0 += 1 } }
+            }
+            #expect(adb.totals.quit == 1, "\(release)")
+            #expect(adb.totals.close == 1, "\(release)")
+            #expect(calls.withLock { $0 } == 0, "\(release)")
+            await reader.close()
+        }
+    }
+
+    @Test func cancellationDuringReleaseStopsTheNextClient() async throws {
+        let adb = Transport(release: .cancelled)
+        let reader = AndroidHierarchyReader(dexURL: dex)
+        _ = try await reader.tree(over: adb, geometry: geometry)
+        let calls = Mutex(0)
+        let task = Task {
+            try await reader.withUiAutomation(over: adb) { calls.withLock { $0 += 1 } }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(adb.totals.quit == 1)
+        #expect(calls.withLock { $0 } == 0)
+        await reader.close()
+    }
+
     @Test func existingUiAutomationSessionIsLeftAlone() async {
         let adb = Transport(.peer)
         let reader = AndroidHierarchyReader(dexURL: dex)
+        let calls = Mutex(0)
+        await #expect(throws: DeviceError.self) {
+            try await reader.withUiAutomation(over: adb) { calls.withLock { $0 += 1 } }
+        }
+        #expect(calls.withLock { $0 } == 0)
         await #expect(throws: DeviceError.self) { _ = try await reader.tree(over: adb, geometry: geometry) }
         await #expect(throws: DeviceError.self) {
             _ = try await reader.runUiAutomator("uiautomator dump", over: adb, timeout: .seconds(1))
@@ -448,7 +515,7 @@ struct AndroidHierarchyReaderTests {
         let reader = AndroidHierarchyReader(dexURL: dex)
         let (holds, hasIt) = AsyncStream.makeStream(of: Void.self)
         let (end, letGo) = AsyncStream.makeStream(of: Void.self)
-        async let held: Void = reader.withUiAutomation {
+        async let held: Void = reader.withUiAutomation(over: adb) {
             hasIt.finish()
             for await _ in end {}
         }

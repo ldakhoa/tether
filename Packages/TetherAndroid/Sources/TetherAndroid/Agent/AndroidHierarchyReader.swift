@@ -104,25 +104,24 @@ actor AndroidHierarchyReader {
     /// The lock screen check uses its own uiautomator dump. Release the reader
     /// first and keep other reads queued until that dump has finished.
     func runUiAutomator(_ command: String, over adb: any AdbTransport, timeout: Duration) async throws -> ShellResult {
-        await acquire()
-        defer { advance() }
-        try checkActive()
-        expiry?.cancel()
-        await disconnect()
-        try checkActive()
-        if dexURL != nil { try await checkAvailability(adb) }
-        return try await adb.shell(command, timeout: timeout)
+        try await withUiAutomation(over: adb) { try await adb.shell(command, timeout: timeout) }
     }
 
     /// Runs `body`, which starts a UiAutomation client of its own, with the reader released and
     /// other reads waiting until it has finished.
-    func withUiAutomation<Value: Sendable>(_ body: @Sendable () async throws -> Value) async throws -> Value {
+    func withUiAutomation<Value: Sendable>(
+        over adb: any AdbTransport, _ body: @Sendable () async throws -> Value
+    ) async throws -> Value {
         await acquire()
         defer { advance() }
         try checkActive()
         expiry?.cancel()
-        await disconnect()
+        let released = await disconnect()
         try checkActive()
+        guard released else {
+            throw DeviceError.operationFailed("Could not confirm that the Android UI reader stopped. Check the screen before continuing.")
+        }
+        if dexURL != nil { try await checkAvailability(adb, required: true) }
         return try await body()
     }
 
@@ -235,12 +234,31 @@ actor AndroidHierarchyReader {
         if queue.isEmpty { busy = false } else { queue.removeFirst().resume() }
     }
 
-    private func checkAvailability(_ adb: any AdbTransport) async throws {
-        let result = try? await adb.shell(
-            "dumpsys accessibility | grep -i -m1 '^ *Ui *Automation\\['", timeout: .seconds(2))
+    private func checkAvailability(_ adb: any AdbTransport, required: Bool = false) async throws {
+        // Keep the report on the device. A failed dumpsys piped to grep otherwise looks like
+        // a successful check with no other client. Refuse a handoff on an unknown report.
+        let check = #"""
+        report=$(dumpsys accessibility)
+        status=$?
+        printf '%s\n' "$report" | grep -iq '^ *Ui *Automation\['
+        case $? in
+            0) echo busy ;;
+            1)
+                [ "$status" = 0 ] || exit 2
+                printf '%s\n' "$report" | grep -Eiq '^[[:space:]]*(accessibility manager \(dumpsys accessibility\)|user state\[)' || exit 2
+                echo free ;;
+            *) exit 2 ;;
+        esac
+        """#
+        let result = try? await adb.shell(check, timeout: .seconds(2))
         try checkActive()
-        if let result, !result.output.isEmpty {
+        if result?.output == "busy\n" {
             throw DeviceError.operationFailed("Another tool is using Android UiAutomation. Retry when it finishes.")
+        }
+        if required {
+            guard let result, result.succeeded, result.standardError.isEmpty, result.output == "free\n" else {
+                throw DeviceError.operationFailed("Could not check whether Android UiAutomation is available.")
+            }
         }
     }
 
@@ -259,10 +277,11 @@ actor AndroidHierarchyReader {
         await disconnect()
     }
 
-    private func disconnect() async {
-        let current = channel
+    @discardableResult
+    private func disconnect() async -> Bool {
+        guard let current = channel else { return true }
         channel = nil
-        await current?.close()
+        return await current.close()
     }
 
     func close() async {
@@ -279,7 +298,7 @@ actor AndroidHierarchyReader {
             let replies = Replies()
             let command = "CLASSPATH=\(AndroidAgentClient.remoteDexPath) app_process / dev.tether.agent.HierarchyReader"
             let stream = try await adb.open(
-                "exec:\(command)", onData: { replies.receive($0) }, onClose: { _ in replies.finish() })
+                "exec:\(command)", onData: { replies.receive($0) }, onClose: { replies.finish($0) })
             return Self(stream: stream, replies: replies)
         }
 
@@ -304,11 +323,15 @@ actor AndroidHierarchyReader {
             return try await pending.value(timeout: timeout, operation: request.operation) { stream.close() }
         }
 
-        func close() async {
+        /// Closing the local stream also calls onClose. Take the result before doing that.
+        func close() async -> Bool {
             defer { stream.close() }
-            guard !replies.isClosed else { return }
-            try? await stream.write(Data("Q".utf8))
-            _ = try? await replies.finished.value(timeout: .milliseconds(600), operation: "releasing Android UiAutomation")
+            do {
+                if !replies.isClosed { try await stream.write(Data("Q".utf8)) }
+                return try await replies.finished.value(timeout: .milliseconds(600), operation: "releasing Android UiAutomation")
+            } catch {
+                return false
+            }
         }
     }
 
@@ -323,7 +346,7 @@ actor AndroidHierarchyReader {
         }
 
         private let state = Mutex(State())
-        let finished = AsyncResult<Void>()
+        let finished = AsyncResult<Bool>()
         var isClosed: Bool { state.withLock { $0.closed } }
 
         func begin() throws -> AsyncResult<Data> {
@@ -358,14 +381,13 @@ actor AndroidHierarchyReader {
             }
         }
 
-        func finish() {
-            let pending = state.withLock { state -> AsyncResult<Data>? in
-                state.closed = true
-                defer { state.pending = nil }
-                return state.pending
+        func finish(_ error: (any Error)?) {
+            let (pending, clean) = state.withLock { state in
+                defer { state.closed = true; state.pending = nil }
+                return (state.pending, !state.closed && state.pending == nil && error == nil)
             }
             pending?.resolve(.failure(DeviceError.operationFailed("Android UI reader disconnected.")))
-            finished.resolve(.success(()))
+            finished.resolve(.success(clean))
         }
     }
 }
