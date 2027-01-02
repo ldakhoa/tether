@@ -115,7 +115,7 @@ fn every_device_counts_once_by_what_it_is_doing() {
         ],
     );
     let load = LoadReport {
-        cpu_percent: 90.0,
+        cpu_percent: 92.0,
         memory_percent: 40.0,
         memory_total_bytes: 1,
         starting_device: false,
@@ -125,7 +125,7 @@ fn every_device_counts_once_by_what_it_is_doing() {
         "old",
         old,
         LoadReport {
-            cpu_percent: 10.0,
+            cpu_percent: 8.0,
             ..load
         },
     );

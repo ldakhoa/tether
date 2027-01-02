@@ -354,7 +354,7 @@ public struct DaemonOptions: Sendable {
                                or 5m (default 5m). A joined Mac uses the hub's setting instead
           --load-limit <percent|off>
                                Hand out no free device while processor or memory use is over this
-                               percentage (default 80). A joined Mac uses the hub's setting instead
+                               percentage (default 90). A joined Mac uses the hub's setting instead
           --agent-devices <count|auto>
                                How many devices agents may keep started at once, an Android emulator
                                counting as two (default auto: half the Mac's memory in GB, 1 to 8)
@@ -873,7 +873,7 @@ public struct DaemonOptions: Sendable {
                 } else {
                     let digits = text.hasSuffix("%") ? String(text.dropLast()) : text
                     guard digits.allSatisfy(\.isASCII), let percent = Int(digits), (1...99).contains(percent) else {
-                        throw DaemonOptionError(message: "--load-limit expects a percentage from 1 to 99, such as 80, or off.")
+                        throw DaemonOptionError(message: "--load-limit expects a percentage from 1 to 99, such as 90, or off.")
                     }
                     options.loadLimit = percent
                 }

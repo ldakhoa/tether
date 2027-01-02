@@ -32,7 +32,7 @@ address. `status`, `logs`, `events`, `usage`, `access`, `admin`, `host` and `inv
 | `--tunnel <file>` | `TETHER_HUB_TUNNEL` | off | Publish the hub through an [SSH reverse tunnel](fleet-access.md#reach-the-hub-through-an-ssh-tunnel) to a server whose HTTPS proxy serves the `https://` public origin. The file is private JSON settings; check it with `access tunnel-check`. |
 | `--web-root <folder>` | `TETHER_HUB_WEB_ROOT` | `web/` beside the `bin/` folder the program is in | The folder with the browser page the hub serves. A folder you give must hold a built `index.html`, or the hub does not start. The default folder is used only when it holds one; without it the hub starts, logs that it has no page, and members cannot open a Mac. |
 | `--session-grace <time>` | `TETHER_HUB_SESSION_GRACE` | `5m` | How long a device session survives a lost connection. Seconds, or a number with `s`, `m` or `h`, from 10 seconds to 24 hours. See [One person per device](fleet-sessions.md#one-person-per-device) and [the two graces](#a-lost-connection-and-the-two-graces). |
-| `--load-limit <percent>` | `TETHER_HUB_LOAD_LIMIT` | `80` | The share of processor or memory use, in percent, above which a Mac hands out no free device. A number from 1 to 99, or `off`. See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). |
+| `--load-limit <percent>` | `TETHER_HUB_LOAD_LIMIT` | `90` | The share of processor or memory use, in percent, above which a Mac hands out no free device. A number from 1 to 99, or `off`. See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). |
 | `--agent-devices <number>` | `TETHER_HUB_AGENT_DEVICES` | `auto` | How many devices agents may keep started on each Mac: a number from 1 to 64, or `auto`, which lets each Mac work it out from its memory (half its memory in gigabytes, from 1 to 8, an Android emulator counting as two). |
 | `--lease-default <time>` | `TETHER_HUB_LEASE_DEFAULT` | none: a client states its length | The length of a [booking](fleet-device-control.md#hold-a-device-from-an-agent-discovery-queueing-and-release) when the client sends none: 30 seconds up to `--lease-max`. Applies without a restart when set in the settings file. |
 | `--lease-max <time>` | `TETHER_HUB_LEASE_MAX` | `1h` | The longest a booking may last, renewals included: 1 minute to 12 hours. A Mac's `max_lease_seconds` in `device-pools.json` still lowers it. A client that asks for more is refused with the real ceiling. Applies without a restart when set in the settings file. |
@@ -185,7 +185,7 @@ A file that sets everything a team usually changes, at its default value except 
   "settings": {
     "listen": "127.0.0.1:48640",
     "session-grace": "5m",
-    "load-limit": "80",
+    "load-limit": "90",
     "agent-devices": "auto",
     "event-days": 30,
     "usage-days": 90,
@@ -482,7 +482,7 @@ counts; without any, the default applies. The key is the option without `--`.
 | `real-devices` | `TETHER_SERVE_REAL_DEVICES` | `on`, `off`, `auto` | `auto` | `auto` serves [real devices](fleet-macs.md#real-devices) until the Mac joins a hub. With `--fleet-agent-access`, `on` in the file does not count, and the start says so. |
 | `device-sound` | `TETHER_SERVE_DEVICE_SOUND` | `on`, `off` | `off` | Whether a browser hears the device it shows. |
 | `session-grace` | `TETHER_SERVE_SESSION_GRACE` | 10 seconds to 24 hours | `5m` | How long a device waits for its person. A hub's value wins. |
-| `load-limit` | `TETHER_SERVE_LOAD_LIMIT` | 1 to 99, or `off` | `80` | [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). A hub's value wins. |
+| `load-limit` | `TETHER_SERVE_LOAD_LIMIT` | 1 to 99, or `off` | `90` | [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). A hub's value wins. |
 | `agent-devices` | `TETHER_SERVE_AGENT_DEVICES` | 1 to 64, or `auto` | `auto` | How many devices agents may keep started. Wins over a hub's value. |
 | `allow-display-sleep` | `TETHER_ALLOW_DISPLAY_SLEEP` | `on`, `off` | `off` | [Staying awake](fleet-macs.md#staying-awake). |
 | `component-installs` | `TETHER_SERVE_COMPONENT_INSTALLS` | `off`, `administrators`, `bookings` | `off` | Who may have the hub install and remove [iOS runtimes and Android images](fleet-macs.md#from-the-hub) here; `bookings` includes administrators. With `tether hub serve --join` the option is `--mac-component-installs`. Does not count without a hub. |
@@ -785,7 +785,7 @@ reads from `TETHER_HUB_TOKEN` only:
 | `--warm-free-memory <percent>` | off | With `--fleet-worker-warm`: the share of memory that must be free before a device starts ahead, 1 to 90. The workers file sets it with `limits.free_memory`. |
 | `--allow <tools>` | none | What agents may do without being asked, such as `install_app,launch_app`, or `all`. Everything else is refused, because nobody is at this machine. What erases data, such as `clear_app_data`, is refused even when it is named here. The workers file sets it with `limits.approve`. |
 | `--fleet-agent-adb` | off | Let the agent that holds the device use [adb on it](fleet-files-and-ports.md#adb-on-a-held-emulator): a shell runs any command there without being asked, and can show and record the screen. The device then [has no network](#what-a-leased-app-can-reach). The workers file sets it with `limits.offer`. |
-| `--load-limit <percent>` | 80 | Give nobody the device above this processor or memory use, or `off`. The hub's own limit replaces it. |
+| `--load-limit <percent>` | 90 | Give nobody the device above this processor or memory use, or `off`. The hub's own limit replaces it. |
 | `--memory-limit <percent>` | off | The same for memory alone, whatever the hub says. |
 | `--max-lease <duration>` | none | End a lease after this time even when its agent is busy. |
 | `--fleet-agent-screen` | off | Lets the program that holds the device show its live screen and touch it, over [a WebSocket of the hub](fleet-api.md#the-messages-of-a-screen-socket). The workers file sets it with `limits.offer`. |

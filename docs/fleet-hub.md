@@ -147,7 +147,7 @@ the files in the state folder and the fixed limits.
 | [Trusted proxy addresses](fleet-proxy.md) | `--trusted-proxies <ips>` | `TETHER_HUB_TRUSTED_PROXIES` | none; use a comma-separated list of exact IP addresses |
 | Browser page | `--web-root` | `TETHER_HUB_WEB_ROOT` | `web/` beside the `bin/` folder the program is in, when it holds the page |
 | Grace period of a session | `--session-grace` | `TETHER_HUB_SESSION_GRACE` | `5m`; seconds, or a number with `s`, `m` or `h`, from 10 seconds to 24 hours (see [One person per device](fleet-sessions.md#one-person-per-device)). It is not how long a silent Mac counts as connected, which is always [45 seconds](fleet-configuration.md#a-lost-connection-and-the-two-graces) |
-| Load limit of every Mac | `--load-limit` | `TETHER_HUB_LOAD_LIMIT` | `80`; a percentage from 1 to 99, or `off` (see [When a Mac is full](fleet-sessions.md#when-a-mac-is-full)) |
+| Load limit of every Mac | `--load-limit` | `TETHER_HUB_LOAD_LIMIT` | `90`; a percentage from 1 to 99, or `off` (see [When a Mac is full](fleet-sessions.md#when-a-mac-is-full)) |
 | Devices agents may keep started on each Mac | `--agent-devices` | `TETHER_HUB_AGENT_DEVICES` | `auto`: each Mac works it out from its memory; or a number from 1 to 64 |
 | Days of hub events to keep | `--event-days` | `TETHER_HUB_EVENT_DAYS` | `30`; from 1 to 365 (see [Recent hub events](#recent-hub-events)) |
 | Days of usage figures to keep | `--usage-days` | `TETHER_HUB_USAGE_DAYS` | `90`; from 1 to 400 (see [Usage](fleet-operations.md#usage)) |

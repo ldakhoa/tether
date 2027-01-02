@@ -467,7 +467,7 @@ steps. With **Launch first**, both passes reset the last keyboard selection on a
 iPhone or iPad simulator before launch, even without a network filter. A separately signed daemon can offer the optional
 [Tether Network filter](simulator-network.md) with `TETHER_SIMULATOR_NETWORK=1`. It is off by default.
 
-A Mac that keeps sessions also says no when it is full: past its load limit (`--load-limit`, 80%
+A Mac that keeps sessions also says no when it is full: past its load limit (`--load-limit`, 90%
 processor or memory use by default, or `off`) it hands out no free device, it starts one device at
 a time, and agents may keep only so many devices started (`--agent-devices`, by default half the
 Mac's memory in gigabytes, 1 to 8). You can also limit how many simulators and emulators run, whoever

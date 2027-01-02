@@ -39,7 +39,7 @@ public enum SessionWording {
         + "The hold has ended. Take a device again before you go on."
 
     /// Why the Mac hands out no free device now: "This Mac is too busy to take another device
-    /// now: its processor is over 80% in use. Try again later, or pick another Mac."
+    /// now: its processor is over 90% in use. Try again later, or pick another Mac."
     public static func busy(_ overload: SessionOverload) -> String {
         let what = switch (overload.cpu, overload.memory) {
         case (true, true): "its processor and memory are over \(overload.limit)% in use"

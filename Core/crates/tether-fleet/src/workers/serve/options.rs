@@ -89,7 +89,7 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "load-limit",
         "percent",
-        "Give nobody the device above this processor or memory use, or off (default 80). The \
+        "Give nobody the device above this processor or memory use, or off (default 90). The \
          hub's own limit replaces it.",
     ),
     Opt::value(
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn a_worker_reads_its_options_and_their_defaults() {
         let plain = parse(&[]).unwrap().unwrap();
-        assert_eq!(plain.load_limit, Some(80));
+        assert_eq!(plain.load_limit, Some(90));
         assert_eq!(
             (plain.memory_limit, plain.max_lease, plain.idle),
             (None, None, None)

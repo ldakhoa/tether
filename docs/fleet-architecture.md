@@ -350,7 +350,7 @@ before changing a threshold.
 | How long can control last? | A pool's optional `max_lease_seconds` starts at circuit dispatch, includes the handshake and excludes prior queue time. Renewal, Watch and reporting cannot extend it. |
 | Can another disposable guest exist? | The daemon reserves a local filesystem slot across provisioning, warmup, use and retirement. This cap only covers participating processes. |
 
-At the default 80% limit, CPU pressure can stop new grants. A person may still use an
+At the default 90% limit, CPU pressure can stop new grants. A person may still use an
 already running guest under memory pressure alone. Agents do not get this exception.
 The live admission checks and the dashboard's load colors serve different purposes.
 See [sessions][sessions] and [pool configuration][control] for the precise rules.

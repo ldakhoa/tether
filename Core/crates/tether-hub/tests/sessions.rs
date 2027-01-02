@@ -380,7 +380,7 @@ async fn shows_no_sessions_for_a_mac_from_before_them() {
         serde_json::json!(["load", "sessions", "admission"])
     );
     assert_eq!(welcome["session_grace_seconds"], 90);
-    assert_eq!(welcome["load_limit_percent"], 80);
+    assert_eq!(welcome["load_limit_percent"], 90);
 
     // Whatever it says about sessions is not shown.
     let devices = serde_json::json!({"type": "devices", "devices": [
@@ -532,7 +532,7 @@ async fn ends_a_members_own_session_on_the_mac_and_no_one_elses() {
     assert_eq!(
         *mac.admissions.lock().unwrap(),
         [FleetAdmission {
-            load_limit_percent: Some(80),
+            load_limit_percent: Some(90),
             agent_devices: None
         }]
     );
@@ -563,7 +563,7 @@ async fn ends_a_members_own_session_on_the_mac_and_no_one_elses() {
     let host = fleet.get("/api/fleet", &cookie).await.json()["hosts"][0].clone();
     assert_eq!(host["ends_sessions"], true);
     assert_eq!(host["admission"], true);
-    assert_eq!(host["load_limit"], 80);
+    assert_eq!(host["load_limit"], 90);
 
     // The hub refuses a device-only end from anyone except the reported owner.
     let refused = end_request(
@@ -687,7 +687,7 @@ async fn shows_which_mac_is_over_the_limit_and_asks_an_old_one_for_nothing_new()
     })
     .await;
     new_mac
-        .send(Message::Text(load(95.0, 90.0, true).into()))
+        .send(Message::Text(load(95.0, 95.0, true).into()))
         .await
         .unwrap();
     eventually("memory over the limit is seen", async || {
