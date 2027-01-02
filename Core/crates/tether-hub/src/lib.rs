@@ -328,7 +328,7 @@ pub struct Hub {
     webhooks: Option<JoinHandle<()>>,
     status: Option<JoinHandle<()>>,
     socket: Option<SocketFile>,
-    _folder: Arc<std::fs::File>,
+    folder: Arc<std::fs::File>,
 }
 
 /// Remove only the socket this run bound, including on a failed start.
@@ -644,7 +644,7 @@ impl Hub {
             webhooks,
             status,
             socket,
-            _folder: folder,
+            folder,
         })
     }
 
@@ -688,6 +688,14 @@ impl Hub {
         .await
         {
             log_error(&format!("could not write the load history: {error}"));
+        }
+        // A concurrent fork can keep a copy of this descriptor until exec.
+        // Release the lock once the listener and the final writes are done,
+        // even when that copy outlives this hub.
+        if let Some(folder) = Arc::into_inner(self.folder)
+            && let Err(error) = folder.unlock()
+        {
+            log_error(&format!("could not unlock the state folder: {error}"));
         }
         log_open(LogLevel::Info, "the hub stopped");
     }
@@ -792,6 +800,22 @@ mod tests {
             settings: Default::default(),
             operations: Default::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn shutdown_releases_the_folder_even_while_a_child_holds_a_duplicate() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = config("127.0.0.1:0", None);
+        config.state_dir = folder.path().to_owned();
+        let hub = Hub::start(config).await.unwrap();
+        // A concurrent fork can retain the open file description until exec.
+        let inherited = hub.folder.try_clone().unwrap();
+        assert!(status::claim(folder.path()).is_err());
+        hub.shutdown().await;
+        let next = status::claim(folder.path()).unwrap();
+        drop(inherited);
+        assert!(status::claim(folder.path()).is_err());
+        drop(next);
     }
 
     #[test]
