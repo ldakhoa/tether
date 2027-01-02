@@ -108,6 +108,9 @@ enum Preferences {
     /// sidebar (Remove from List). They are not deleted, agents still see them, and one that runs
     /// still shows. Not registered: missing means none. Read by `DeviceListModel`.
     static let hiddenDevices = "HiddenDevices"
+    /// Array of `DeviceID` raw values: the real devices whose mirror was stopped and not started
+    /// since. Not registered: missing means none. Kept by `StoppedMirrors`, only in the live app.
+    static let stoppedMirrors = "StoppedMirrors"
 
     /// Dictionary `[hardware UDID: Tether device ID]`: the real iPhones and iPads the person set
     /// up for control (Set Up Control…). Tether installs its test runner only on these. Not

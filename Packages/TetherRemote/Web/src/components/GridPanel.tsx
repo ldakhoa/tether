@@ -23,7 +23,7 @@ interface GridPanelProps {
   waitingMessage: string;
   bootingIds: ReadonlySet<string>;
   shuttingDownIds: ReadonlySet<string>;
-  stoppedMirrorId?: string | null;
+  stoppedMirrorIds?: ReadonlySet<string>;
   onFocus: (deviceId: string) => void;
   onBoot: (device: Device) => void;
   onShutdown: (device: Device) => void;
@@ -152,7 +152,7 @@ function GridTile({
 
 export function GridPanel({
   devices, connection, protocol, codecPreference, waiting, waitingMessage, bootingIds, shuttingDownIds,
-  stoppedMirrorId = null, onFocus, onBoot, onShutdown,
+  stoppedMirrorIds, onFocus, onBoot, onShutdown,
 }: GridPanelProps) {
   const [requestedPage, setRequestedPage] = useState(0);
   const page = useMemo(() => gridPage(devices, requestedPage), [devices, requestedPage]);
@@ -201,7 +201,7 @@ export function GridPanel({
               protocol={protocol}
               codecPreference={codecPreference}
               shuttingDown={shuttingDownIds.has(device.id)}
-              mirrorStopped={stoppedMirrorId === device.id}
+              mirrorStopped={stoppedMirrorIds?.has(device.id) ?? false}
               onFocus={onFocus}
               onShutdown={onShutdown}
             />

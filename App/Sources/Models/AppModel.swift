@@ -106,6 +106,7 @@ final class AppModel {
 
     /// One mirror per booted device, shared by every window that shows it.
     private(set) var mirrors: [DeviceID: MirrorModel] = [:]
+    @ObservationIgnored private let stoppedMirrors: StoppedMirrors
     @ObservationIgnored private var recordings: [DeviceID: Recording] = [:]
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var approvalPanel: ApprovalPanelController?
@@ -120,6 +121,7 @@ final class AppModel {
         // The demo and the test host remember neither switch.
         let options = LaunchOptions.current
         let store: UserDefaults? = options.usesDemo ? nil : .standard
+        stoppedMirrors = StoppedMirrors(store: store)
         // `-DemoRemote` turns the fake on; it never starts the real server.
         let fleet = environment.fleet.map {
             FleetModel(
@@ -289,7 +291,7 @@ final class AppModel {
         if let device = devices.device(id), let refusal = device.unpairRefusal {
             throw DeviceError.operationFailed(refusal)
         }
-        existingMirror(for: id)?.stopMirroring()
+        existingMirror(for: id)?.stopMirroring(remembered: false)
         try await devices.unpairDevice(id)
         // The device is not running any more; its mirror goes with it.
         syncMirrors(with: devices.devices)
@@ -335,13 +337,16 @@ final class AppModel {
 
     private func makeMirror(for device: DeviceDescriptor) -> MirrorModel {
         let environment = environment
+        let stoppedMirrors = stoppedMirrors
         let mirror = MirrorModel(
             device: device,
             registry: environment.registry,
             recorder: environment.recording,
             copiesScreenshotsToClipboard: { environment.copiesScreenshotsToClipboard() },
             usbMirror: { Preferences.usbMirror() },
-            clipboard: environment.clipboard
+            clipboard: environment.clipboard,
+            startsStopped: stoppedMirrors.contains(device),
+            stoppedDidChange: { stoppedMirrors.set($0, for: device) }
         )
         mirror.recordingDidChange(recordings[device.id])
         return mirror
@@ -352,7 +357,7 @@ final class AppModel {
         for mirror in mirrors.values { mirror.applyUSBMirrorPreference() }
     }
 
-    private func syncMirrors(with list: [DeviceDescriptor]) {
+    func syncMirrors(with list: [DeviceDescriptor]) {
         let booted = Dictionary(uniqueKeysWithValues: list.filter(\.isBooted).map { ($0.id, $0) })
         // A mirror is only valid while its device stays booted; the registry closes the session.
         var next = mirrors.filter { booted[$0.key] != nil }

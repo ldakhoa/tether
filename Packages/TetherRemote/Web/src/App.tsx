@@ -177,6 +177,7 @@ import { canInspectViews } from './lib/viewInspector.ts';
 import { MacTooltipProvider } from './ui/MacTooltip.tsx';
 import { errorMessage } from './types.ts';
 import { forPeople, inputRefusedNotice } from './lib/wording.ts';
+import { forgetStopped, readStoppedMirrors, rememberStopped } from './lib/stoppedMirrors.ts';
 import { CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/selection.ts';
 import { AgentStore } from './lib/agents.ts';
 import { openURL, openURLRefusal, openedMessage } from './lib/openURL.ts';
@@ -468,9 +469,11 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
   const [nameAsked, setNameAsked] = useState<{ id: string; kind: 'rename' | 'clone' } | null>(null);
   /** The device whose destructive action is waiting for confirmation. */
   const [eraseAsked, setEraseAsked] = useState<{ id: string; kind: EraseKind } | null>(null);
-  /** The device whose mirror the person stopped; it stays stopped until Start Mirroring. */
-  const [stoppedMirrorId, setStoppedMirrorId] = useState<string | null>(null);
-  const stoppedMirrorIdRef = useRef<string | null>(null);
+  /** The devices whose mirror the person stopped; each stays stopped until Start Mirroring. */
+  const [stoppedMirrorIds, setStoppedMirrorIds] = useState<ReadonlySet<string>>(
+    () => (booked ? new Set() : readStoppedMirrors()),
+  );
+  const stoppedMirrorIdsRef = useRef(stoppedMirrorIds);
   /** Simulators this page muted, with the volume each had (null when it was not known). */
   const [mutedVolumes, setMutedVolumes] = useState(() => new Map<string, number | null>());
   /** Devices whose Mute or Unmute is still stepping the volume. */
@@ -740,7 +743,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
       // Being restarted or erased: the page says so in place of the picture, so there is none to
       // show behind that, or to touch.
       streamable: !gridActiveRef.current && !canvasActiveRef.current && device?.state === 'booted'
-        && connection.isConnected && device.id !== stoppedMirrorIdRef.current && !cyclesRef.current.has(device.id),
+        && connection.isConnected && !stoppedMirrorIdsRef.current.has(device.id) && !cyclesRef.current.has(device.id),
       session: device ? pageSessions.book.session(device.id) : undefined,
       shown: mirror.deviceId,
       status: mirror.status,
@@ -1695,7 +1698,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
 
   const deviceActions = useCallback((device: Device): DeviceAction[] => {
     const mirroring = mirrorView.deviceId === device.id && mirrorView.status !== 'idle';
-    const mirrorStopped = stoppedMirrorId === device.id && selectedId === device.id;
+    const mirrorStopped = stoppedMirrorIds.has(device.id) && selectedId === device.id;
     const canCopy = globalThis.isSecureContext && typeof navigator.clipboard?.writeText === 'function';
     const busy = bootingIds.has(device.id) || shuttingDownIds.has(device.id) || cycles.has(device.id);
     const entries = deviceRowMenu(device, {
@@ -1713,7 +1716,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
         reason: entry.reason,
         onClick: () => runRowActionRef.current(device, entry.action),
       }));
-  }, [controlStates, toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorId, selectedId, bootingIds, shuttingDownIds, cycles, canvas, sessionsSnapshot]);
+  }, [controlStates, toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorIds, selectedId, bootingIds, shuttingDownIds, cycles, canvas, sessionsSnapshot]);
 
   const emulatorSaved = useCallback((message: string) => {
     setEditingEmulator(null);
@@ -2035,7 +2038,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
       }
     } else {
       device = mirrorView.status === 'live' ? null : selectedDevice;
-      if (stoppedMirrorId === selectedDevice.id) {
+      if (stoppedMirrorIds.has(selectedDevice.id)) {
         title = 'Mirroring Stopped';
         text = 'The device keeps running, and agents can still use it.';
         button = { label: 'Start Mirroring', action: () => runRowActionRef.current(selectedDevice, 'reconnect') };
@@ -2063,7 +2066,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
     return { visible: Boolean(title || text || button || link), title, text, button, secondary, link, device, style };
   }, [
     fatalError, connected, fleet, devicesReady, selectedId, selectedDevice, unopened, canvasActive, mirrorView.status, mirrorView.reason,
-    connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId, cycles, putCycle,
+    connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorIds, cycles, putCycle,
     sessionsSnapshot, sessionNow, endedHere, reviewDevice, qaMember, qaRefusal, resumeOnly, build,
   ]);
 
@@ -2955,9 +2958,12 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
     const mirror = mirrorRef.current;
     if (!id || (!mirror && !canvasActiveRef.current)) return;
     pageSessions.open(id);
-    if (stoppedMirrorIdRef.current === id) {
-      stoppedMirrorIdRef.current = null;
-      setStoppedMirrorId(null);
+    if (stoppedMirrorIdsRef.current.has(id)) {
+      const next = new Set(stoppedMirrorIdsRef.current);
+      next.delete(id);
+      stoppedMirrorIdsRef.current = next;
+      setStoppedMirrorIds(next);
+      if (!booked) forgetStopped(id);
     }
     if (canvasActiveRef.current) {
       activeEngine()?.restart();
@@ -2970,8 +2976,10 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
 
   /** The Mac's Stop Mirroring: the picture stops and the device keeps running. */
   const stopMirroring = useCallback((device: Device) => {
-    stoppedMirrorIdRef.current = device.id;
-    setStoppedMirrorId(device.id);
+    const next = new Set(stoppedMirrorIdsRef.current).add(device.id);
+    stoppedMirrorIdsRef.current = next;
+    setStoppedMirrorIds(next);
+    if (!booked) rememberStopped(device);
     inputRef.current?.cancelAll();
     const shown = mirrorRef.current;
     if (shown?.deviceId === device.id) {
@@ -3700,7 +3708,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
               waitingMessage={connected ? 'Loading devices…' : connectionState.message}
               bootingIds={bootingIds}
               shuttingDownIds={shuttingDownIds}
-              stoppedMirrorId={stoppedMirrorId}
+              stoppedMirrorIds={stoppedMirrorIds}
               onFocus={selectDevice}
               onBoot={bootDevice}
               onShutdown={askToShutDown}
@@ -3720,7 +3728,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
               capturesKeyboard={capturesKeyboard}
               bootingIds={bootingIds}
               shuttingDownIds={shuttingDownIds}
-              stoppedMirrorId={stoppedMirrorId}
+              stoppedMirrorIds={stoppedMirrorIds}
               stageMode={stageMode}
               mediaDeviceId={mediaDeviceId}
               mediaInputRef={mediaInputRef}
@@ -3764,7 +3772,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
               gridActive: gridActiveRef.current,
               canvasActive: canvasActiveRef.current,
               selectedId: selectedIdRef.current,
-              stoppedMirrorId: stoppedMirrorIdRef.current,
+              mirrorStopped: stoppedMirrorIdsRef.current.has(id),
               cycling: cyclesRef.current.has(id),
               mainMirror: mainMirrorRef.current,
               hasCanvasEngine: canvasEnginesRef.current.has(id),
@@ -3911,7 +3919,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
         onClose={() => setControlId(null)}
         onChange={id => {
           if (canvasActiveRef.current) canvasEnginesRef.current.get(id)?.restart();
-          else if (selectedIdRef.current === id && stoppedMirrorIdRef.current !== id) reconnectMirror();
+          else if (selectedIdRef.current === id && !stoppedMirrorIdsRef.current.has(id)) reconnectMirror();
         }}
       />}
       <EditEmulatorDialog

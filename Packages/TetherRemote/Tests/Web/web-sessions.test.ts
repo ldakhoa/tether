@@ -1003,7 +1003,7 @@ test('Take Control restarts only the stream that still shows that device across 
     gridActive: false,
     canvasActive: false,
     selectedId: D,
-    stoppedMirrorId: null as string | null,
+    mirrorStopped: false,
     cycling: false,
     mainMirror: { deviceId: D, status: 'ended' as const },
     hasCanvasEngine: false,
@@ -1013,7 +1013,7 @@ test('Take Control restarts only the stream that still shows that device across 
   assert.deepEqual(takeControlStreamStep(base), { main: 'restart', canvasId: null, clearEndedStream: false });
   assert.deepEqual(takeControlStreamStep({ ...base, mainMirror: { deviceId: null, status: 'idle' } }), { main: 'restart', canvasId: null, clearEndedStream: false });
   assert.deepEqual(takeControlStreamStep({ ...base, selectedId: B, mainMirror: { deviceId: B, status: 'live' } }), { main: 'leave', canvasId: null, clearEndedStream: false });
-  assert.deepEqual(takeControlStreamStep({ ...base, stoppedMirrorId: D }), { main: 'leave', canvasId: null, clearEndedStream: false });
+  assert.deepEqual(takeControlStreamStep({ ...base, mirrorStopped: true }), { main: 'leave', canvasId: null, clearEndedStream: false });
   assert.deepEqual(takeControlStreamStep({ ...base, cycling: true }), { main: 'leave', canvasId: null, clearEndedStream: false });
   assert.deepEqual(takeControlStreamStep({ ...base, deviceState: 'shutdown' }), { main: 'leave', canvasId: null, clearEndedStream: false });
 
@@ -1060,7 +1060,7 @@ test('Take Control restarts only the stream that still shows that device across 
   );
   // Expressly stopped, cycling, or non-booted devices never clear endedStreams in Grid.
   assert.deepEqual(
-    takeControlStreamStep({ ...base, gridActive: true, stoppedMirrorId: D, mainMirror: { deviceId: null, status: 'idle' }, endedStream: true }),
+    takeControlStreamStep({ ...base, gridActive: true, mirrorStopped: true, mainMirror: { deviceId: null, status: 'idle' }, endedStream: true }),
     { main: 'leave', canvasId: null, clearEndedStream: false },
   );
   assert.deepEqual(
@@ -1101,7 +1101,7 @@ test('Canvas spectator stream ending then moving to Grid before confirmed Take C
       gridActive: true,
       canvasActive: false,
       selectedId: D,
-      stoppedMirrorId: null,
+      mirrorStopped: false,
       cycling: false,
       mainMirror: { deviceId: null, status: 'idle' },
       hasCanvasEngine: false,
@@ -1153,7 +1153,7 @@ test('refused, stale, late, removed, or expressly ended Canvas->Grid takeovers n
         gridActive: true,
         canvasActive: false,
         selectedId: D,
-        stoppedMirrorId: null,
+        mirrorStopped: false,
         cycling: false,
         mainMirror: { deviceId: null, status: 'idle' },
         hasCanvasEngine: false,
@@ -1210,10 +1210,10 @@ test('Automatic previews take no free device on a sessions host, even before the
   assert.equal(mayPreview(snapshot.session(D), true), true, 'watch an agent');
 });
 
-test('GridPanel and App wire endedStreams and stoppedMirrorId guards alongside targeted clearEndedStream', () => {
+test('GridPanel and App wire endedStreams and stoppedMirrorIds guards alongside targeted clearEndedStream', () => {
   const gridSource = readFileSync(new URL('../../Web/src/components/GridPanel.tsx', import.meta.url), 'utf8');
   assert.match(gridSource, /useEndedStreams/, 'GridPanel reads endedStreams so ended devices do not resume in Grid');
-  assert.match(gridSource, /stoppedMirrorId/, 'GridPanel respects stoppedMirrorId so expressly stopped devices do not resume in Grid');
+  assert.match(gridSource, /stoppedMirrorIds/, 'GridPanel respects stoppedMirrorIds so expressly stopped devices do not resume in Grid');
   assert.match(gridSource, /keepsEnded:\s*\(\)\s*=>\s*pageSessions\.keepsSessions/, 'GridTile Mirror preserves host-ended streams on a sessions host');
   assert.match(gridSource, /onEnded:\s*\(deviceId,\s*reason\)\s*=>\s*pageSessions\.streamEnded\(deviceId,\s*reason\)/, 'GridTile Mirror reports stream ends to pageSessions');
 
@@ -1221,7 +1221,7 @@ test('GridPanel and App wire endedStreams and stoppedMirrorId guards alongside t
   assert.match(appSource, /endedStream:\s*pageSessions\.endedStreams\.getSnapshot\(\)\.has\(id\)/, 'App passes endedStream for targeted Canvas->Grid cleanup');
   assert.match(appSource, /if\s*\(step\.clearEndedStream\)\s*pageSessions\.streamEnded\(id,\s*null\)/, 'App clears only the confirmed device endedStreams entry');
   assert.match(appSource, /<GridPanel[^>]*waiting=\{!connected \|\| !devicesReady \|\| canvas\.waitingForSessions\}/, 'Grid waits for the same session report as Canvas');
-  assert.match(appSource, /<GridPanel[\s\S]*stoppedMirrorId=\{stoppedMirrorId\}/, 'App passes stoppedMirrorId to GridPanel');
+  assert.match(appSource, /<GridPanel[\s\S]*stoppedMirrorIds=\{stoppedMirrorIds\}/, 'App passes stoppedMirrorIds to GridPanel');
 });
 
 test('streamStep waits for in-flight Take Over cleanup before starting a previously unshown mirror', () => {
@@ -1351,7 +1351,7 @@ test('end-to-end Take Control flow coordinates confirmation, stream restart and 
       gridActive: false,
       canvasActive: true,
       selectedId: A,
-      stoppedMirrorId: null,
+      mirrorStopped: false,
       cycling: false,
       mainMirror: { deviceId: null, status: 'idle' },
       hasCanvasEngine: true,
