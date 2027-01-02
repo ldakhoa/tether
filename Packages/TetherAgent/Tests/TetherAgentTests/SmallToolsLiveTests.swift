@@ -67,11 +67,14 @@ private enum ProbeApp {
         try Data(
             """
             import UIKit
-            @main final class AppDelegate: UIResponder, UIApplicationDelegate, UITextFieldDelegate {
+            @main final class AppDelegate: UIResponder, UIApplicationDelegate {}
+
+            final class SceneDelegate: UIResponder, UIWindowSceneDelegate, UITextFieldDelegate {
                 var window: UIWindow?
                 let label = UILabel(frame: CGRect(x: 20, y: 200, width: 360, height: 40))
-                func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-                    let window = UIWindow(frame: UIScreen.main.bounds)
+                func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+                    guard let scene = scene as? UIWindowScene else { return }
+                    let window = UIWindow(windowScene: scene)
                     let controller = UIViewController()
                     controller.view.backgroundColor = .white
                     let label = self.label
@@ -162,7 +165,6 @@ private enum ProbeApp {
                     window.rootViewController = controller
                     window.makeKeyAndVisible()
                     self.window = window
-                    return true
                 }
                 func textFieldShouldReturn(_ textField: UITextField) -> Bool {
                     label.text = "submitted-" + (textField.accessibilityIdentifier ?? "unknown")
@@ -189,6 +191,18 @@ private enum ProbeApp {
             <key>MinimumOSVersion</key><string>26.0</string>
             <key>UIDeviceFamily</key><array><integer>1</integer></array>
             <key>UILaunchScreen</key><dict/>
+            <key>UIApplicationSceneManifest</key>
+            <dict>
+                <key>UIApplicationSupportsMultipleScenes</key><false/>
+                <key>UISceneConfigurations</key>
+                <dict>
+                    <key>UIWindowSceneSessionRoleApplication</key>
+                    <array><dict>
+                        <key>UISceneConfigurationName</key><string>Default</string>
+                        <key>UISceneDelegateClassName</key><string>Probe.SceneDelegate</string>
+                    </dict></array>
+                </dict>
+            </dict>
             </dict></plist>
             """.utf8
         ).write(to: app.appending(path: "Info.plist"))

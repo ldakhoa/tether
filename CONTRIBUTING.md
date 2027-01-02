@@ -53,14 +53,17 @@ the emulator. It needs the Google APIs ARM64 image, Android SDK build tools and 
 checks fail if the selected tests don't run. See [CLI flow checks](Core/README.md#checks) for
 the corresponding iPhone and Android tests through MCP.
 
-`make test-flow-keyboard FLOW_IOS=26-3` checks a UIKit field that refuses one code and accepts
+With Node.js 24 or later on `PATH`, run `make test-flow-keyboard FLOW_IOS=26-3`.
+It checks a UIKit field that refuses one code and accepts
 another. It also checks direct Unicode input in a native field, secure field, text view and
 SwiftUI binding, including controls that override Paste and a delegate that edits the field
 itself. A local WKWebView fixture checks focus changes, cancellation, length limits, page
 resets, multiline text and password entry. Both apps exercise direct replacement, including
 edits the app refuses. A canceled web edit must preserve the selection as well as the text.
 Another test verifies that resetting the last keyboard on the disposable iPhone simulator
-leaves its language list intact. These tests use no pasteboard.
+leaves its language list intact. These tests use no pasteboard. Before the tests start,
+the runner waits up to seven minutes for three consecutive read-only preference queries
+on the new simulator to finish in under a second each.
 
 With Flutter on `PATH`, run `make test-flow-flutter FLOW_IOS=26-3`. The test
 generates an unsigned app in a temporary folder, builds it with the Flutter

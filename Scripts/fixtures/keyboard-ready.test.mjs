@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { spareCores, waitForKeyboardGuest, waitForKeyboardHost } from './keyboard-ready.mjs'
 
 const id = '12345678-1234-1234-1234-123456789ABC'
@@ -10,6 +12,7 @@ const env = {
     TETHER_SIM_UDID: id, TETHER_SIM_UDIDS: id,
 }
 const target = { name, udid: id, dataPath: `/tmp/set/${id}/data`, state: 'Booted' }
+const localEnv = { ...env, GITHUB_ACTIONS: undefined, RUNNER_ENVIRONMENT: undefined }
 
 function fixture(times, row = () => target, listings = []) {
     let elapsed = 0
@@ -42,8 +45,8 @@ function fixture(times, row = () => target, listings = []) {
     }
     return {
         probes, budgets, listedAt,
-        start: ({ settleBeforeProbes, idle = ms => ms } = {}) => waitForKeyboardGuest(name, env, {
-            run, settleBeforeProbes, now: () => elapsed, wait: ms => { elapsed += ms },
+        start: ({ settleBeforeProbes, idle = ms => ms, local = false } = {}) => waitForKeyboardGuest(name, local ? localEnv : env, {
+            run, local, settleBeforeProbes, now: () => elapsed, wait: ms => { elapsed += ms },
             sample: () => ({ count: 3, idle: idle(elapsed), total: elapsed * 3 }),
         }),
     }
@@ -52,6 +55,40 @@ function fixture(times, row = () => target, listings = []) {
 const stalled = Object.assign(new Error('private details'), {
     code: 'ETIMEDOUT',
     stdout: JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-5': [target] } }),
+})
+
+test('the local command refuses to start without the simulator and build locks', () => {
+    const script = fileURLToPath(new URL('./keyboard-ready.mjs', import.meta.url))
+    const result = spawnSync(process.execPath, [script, name, 'local'], { env: {}, encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /both locks/)
+    assert.equal(result.stdout, '')
+})
+
+test('a local keyboard run waits for three quick guest reads and skips hosted CPU sampling', async () => {
+    const guest = fixture([200, 300, 3500, 200, 300, 400])
+    const result = await guest.start({ local: true, idle: () => assert.fail('unexpected host sample') })
+    assert.deepEqual(result, { guestMs: 24_900 })
+    assert.equal(guest.probes.length, 6)
+    assert.equal(guest.listedAt.at(-1), 24_900)
+})
+
+test('the final local identity check must match and finish within the guest budget', async () => {
+    const changed = fixture([100, 100, 100], n => n === 3 ? { ...target, name: 'other' } : target)
+    await assert.rejects(changed.start({ local: true }), /identity changed/)
+    const late = fixture([100, 100, 100], undefined, [119_000, 119_000, 119_000, 54_700])
+    await assert.rejects(late.start({ local: true }), /readiness timed out/)
+    assert.equal(late.budgets.at(-1), 54_700)
+})
+
+test('local probes require both locks and one isolated guest and cannot replace hosted checks', async () => {
+    const unexpected = () => assert.fail('unexpected probe')
+    const options = { local: true, run: unexpected, sample: unexpected, wait: unexpected }
+    for (const key of Object.keys(localEnv).filter(key => key.startsWith('TETHER_'))) {
+        await assert.rejects(waitForKeyboardGuest(name, { ...localEnv, [key]: '' }, options), /both locks/)
+    }
+    await assert.rejects(waitForKeyboardGuest(name, env, options), /both locks/)
+    await assert.rejects(waitForKeyboardGuest(name, localEnv, { ...options, settleBeforeProbes: true }), /both locks/)
 })
 
 test('a staged build waits for spare CPU before listing a busy guest and checks again after the probes', async () => {
