@@ -191,8 +191,9 @@ class Runtime:
         added = [(HERE / Path(name).name).read_text() for name in ADDED]
         # Which build this is. Code that is linked for one does not fit another. `patched` names its
         # copy after some of the same, so the kit never points into an older one.
-        self.key = hashlib.sha256(repr((build.RUNTIME_COMMIT, build.RUNTIME_PATCH.read_text(), build.MANIFEST, build.FRAMEWORKS,
-                                        build.SDK, RUNTIME_CHANGES, added, LIBRARIES, OPTIMIZED, STUB, KIT)).encode()).hexdigest()
+        self.key = hashlib.sha256(repr((build.RUNTIME_COMMIT, build.RUNTIME_PATCH.read_text(),
+                                        build.manifest(Path(), build.TRAITS, build.FRAMEWORKS), build.SDK, RUNTIME_CHANGES,
+                                        added, LIBRARIES, OPTIMIZED, STUB, KIT)).encode()).hexdigest()
         with alone(self.folder):
             self.source = patched(cache)
             found = subprocess.run(["swift", "sdk", "configure", build.SDK, TARGET, "--show-configuration"],
@@ -233,6 +234,8 @@ class Runtime:
         _, symbols, memory, table = read_module(wasm)
         # Only what compiling an app needs is kept. The rest is more than a gigabyte.
         shutil.rmtree(self.kit, ignore_errors=True)
+        # Compiled for an earlier one (library.py).
+        shutil.rmtree(self.folder / "packages", ignore_errors=True)
         for pattern, place in KIT.items():
             for path in (project / ".build/wasm").glob(pattern):
                 target = self.kit / place / path.name
@@ -250,10 +253,10 @@ class Runtime:
         script = build.bundle_script(self.kit / "package", hot=True)
         return build.page(name, script, (self.kit / "wasm.txt").read_text(), build.no_assets(self.source), self.notices)
 
-    def assets(self, source):
-        """The app's images, colors, fonts and strings, as the page reads them."""
+    def assets(self, source, modules=()):
+        """The images, colors, fonts, strings and files of the app and its packages, as the page reads them."""
         with tempfile.TemporaryDirectory() as work:
-            manifest = build.read_assets(self.source, source, Path(work))["manifest"]
+            manifest = build.read_assets(self.source, source, Path(work), modules)["manifest"]
         return json.dumps(manifest, separators=(",", ":")).encode()
 
     def arguments(self, modules):

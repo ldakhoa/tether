@@ -79,9 +79,11 @@ printed:
 build/tether-preview --swift-port 3211 --build-id "$build" --name Stay
 ```
 
-Pass one Swift file, or the source folder of one app target. Its asset catalogs, fonts and Core Data
-models come along, and colors and images have the names that Xcode gives them, such as
-`Color(.accent)`. After an edit, build again and serve the new ID on another port. A failed build
+Pass one Swift file, or the source folder of one app target. Its asset catalogs, fonts, strings, Core
+Data models and other files come along, and colors and images have the names that Xcode gives them,
+such as `Color(.accent)`. If there is an Xcode project around the folder, the target's Swift files
+that are kept elsewhere, such as one that it shares with a widget, are compiled too, and files that
+only another target has are not. After an edit, build again and serve the new ID on another port. A failed build
 leaves the earlier ones as they were.
 
 The source is compiled as for an iPhone simulator: `#if os(iOS)` and
@@ -90,6 +92,37 @@ import most of Apple's frameworks that SwiftUI apps use, among them Charts, MapK
 StoreKit, WidgetKit, AVFoundation, SceneKit and CryptoKit. They come from SwiftUIWeb as well. Some
 work, such as Charts, and others only let the app compile, such as HealthKit. SwiftUIWeb's
 [support table](https://iamcgn.github.io/swiftui-web/progress/) says which.
+
+### Swift packages
+
+The packages that the app imports are compiled with it ([packages.py](packages.py)):
+
+- packages in the app's own repository
+- packages that its Xcode project gets from GitHub or another Git server, in the versions of its
+  `Package.resolved`, or else the newest ones that the project allows
+
+An app without an Xcode project names them in a `Package.swift` beside or above the folder of its
+source, which is one of the targets:
+
+```swift
+// swift-tools-version: 6.1
+import PackageDescription
+
+let package = Package(
+    name: "Notes",
+    dependencies: [.package(url: "https://github.com/apple/swift-collections", from: "1.3.0")],
+    targets: [
+        .executableTarget(name: "Notes", dependencies: [.product(name: "OrderedCollections", package: "swift-collections")],
+                          path: "Notes"),
+    ]
+)
+```
+
+SwiftPM gets them, so the computer has to reach the servers that they are on. A package has to be
+Swift or C. One that is a compiled binary, a macro or Objective-C is left out, and the compiler's
+error says so if the app needs it. One that calls the Objective-C runtime, for example with
+`#selector`, does not compile. Firebase, MapLibre, SDWebImage and Sentry are among all those, and
+SwiftUIWeb has stand-ins of its own for them.
 
 Each device keeps its edges clear as iOS does: bars, sheets and text stay below the Dynamic Island
 and above the home indicator, while backgrounds and lists go on under them.
@@ -121,7 +154,9 @@ new app opens in seconds.
 Text, layout, logic and assets are the quickest to change. New stored properties, enum cases and
 edits to the `App` take longer, because more of the app is compiled again. A changed property starts
 from its new value, and reloading the tab starts the latest version from its beginning. An app with
-an application delegate, a `main.swift` or a UIKit start is opened again for many edits.
+an application delegate, a `main.swift` or a UIKit start is opened again for many edits. An edit to a
+package in the app's repository loads too, and opens the app again if it is more than a change to
+what functions do.
 [How it works](hot/README.md) has the details.
 
 This works wherever the app runs: on this computer in Live mode, which is the default, and in the
@@ -168,7 +203,9 @@ Use `export` for a finished app that has to load fast.
 
 ## Limits
 
-- Package dependencies, Xcode build settings and more than one target are not read.
+- Of Xcode's build settings, only the compilation conditions and the settings for concurrency are
+  read. Extensions, such as widgets, are not shown.
+- A Swift package that is a compiled binary, a macro or Objective-C [is left out](#swift-packages).
 - WebAssembly has no Objective-C, so code with `#selector` does not compile.
 - The page has no network access: a map has no tiles and a web view stays empty. UserDefaults and
   files last until the app is reloaded.
@@ -180,7 +217,7 @@ Use `export` for a finished app that has to load fast.
 
 ```sh
 cd Tools/tether-preview/swiftui
-python3 -B -m unittest test_build test_hot
+python3 -B -m unittest test_build test_hot test_packages
 node --test viewer.test.mjs
 ```
 

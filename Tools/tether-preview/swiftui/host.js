@@ -37,6 +37,20 @@ window.fetch = (input, options) => {
   return body === undefined ? request(input, options) : Promise.resolve(new Response(body));
 };
 
+// A file in the app's `Bundle`, which Foundation asks for at once. Each byte is one character.
+class FileRequest extends XMLHttpRequest {
+  #file;
+  open(method, address, ...rest) {
+    this.#file = window.__swiftuiwebAssets.contents?.[address.replace(/^assets\//, '')];
+    if (this.#file === undefined) super.open(method, address, ...rest);
+  }
+  overrideMimeType(type) { if (this.#file === undefined) super.overrideMimeType(type); }
+  send(body) { if (this.#file === undefined) super.send(body); }
+  get status() { return this.#file === undefined ? super.status : 200; }
+  get responseText() { return this.#file === undefined ? super.responseText : atob(this.#file); }
+}
+window.XMLHttpRequest = FileRequest;
+
 // Set by build.py: whether the app and its edits are loaded into this page (hot/engine.py).
 const hot = HOT && hotReload(fail);
 let stopped = false;

@@ -62,27 +62,41 @@ let package = Package(
         .executableTarget(
             name: "PreviewApp",
             dependencies: [
-                .product(name: "SwiftUI", package: "SwiftUIWeb"),
                 .product(name: "SwiftUIWebCanvas", package: "SwiftUIWeb"),
-                .product(name: "Foundation", package: "Shadows", condition: .when(platforms: [.wasi])),
-                .product(name: "Combine", package: "Shadows", condition: .when(platforms: [.wasi])),
-%(frameworks)s            ],
-            swiftSettings: [.swiftLanguageMode(.v5), .enableUpcomingFeature("BareSlashRegexLiterals")],
+%(needs)s            ],
+            swiftSettings: [.swiftLanguageMode(.v5), .enableUpcomingFeature("BareSlashRegexLiterals")%(settings)s],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-z", "-Xlinker", "stack-size=4194304"],
                                           .when(platforms: [.wasi]))]
         ),
-    ]
+%(packages)s    ]
 )
 """
+# The same for a target of a package that the app uses (packages.py).
+SWIFT_TARGET = """\
+        .target(
+            name: "%(name)s",
+            dependencies: [
+%(needs)s            ],
+            swiftSettings: [.swiftLanguageMode(.v5)%(settings)s]
+        ),
+"""
+C_TARGET = """\
+        .target(name: "%(name)s", dependencies: [%(needs)s], %(parts)spublicHeadersPath: "%(headers)s", cSettings: [%(settings)s]),
+"""
+# On iOS a file sees the C library without importing it.
+IMPLICIT = ["-Xfrontend", "-import-module", "-Xfrontend", "WASILibc"]
 
-# SwiftUIWeb's stand-ins for Apple's other frameworks, by the package that has them.
+# SwiftUIWeb's stand-ins for Apple's other frameworks, by the package that has them, and for some packages
+# that have no source to compile.
 FRAMEWORKS = {name: package for package, names in {
     "SwiftUIWeb": """
         ActivityKit AppIntents ARKit AudioToolbox AuthenticationServices AVFAudio AVFoundation AVKit BackgroundTasks
         Charts CloudKit Contacts ContactsUI CoreHaptics CoreMotion CoreSpotlight CoreTelephony CoreTransferable CryptoKit
         EventKit EventKitUI FoundationModels GameKit HealthKit Intents IntentsUI JavaScriptCore LinkPresentation MapKit
         MediaPlayer NaturalLanguage PDFKit PencilKit Photos PhotosUI QuickLook SceneKit Speech SpriteKit SQLite3 StoreKit
-        SwiftData TipKit Translation WatchConnectivity WeatherKit WebKit WidgetKit""",
+        SwiftData TipKit Translation WatchConnectivity WeatherKit WebKit WidgetKit
+        Firebase FirebaseAnalytics FirebaseAuth FirebaseCore FirebaseFirestore FirebaseFirestoreSwift MapLibre SDWebImage
+        SDWebImageSwiftUI SDWebImageWebPCoder Sentry SentrySwiftUI""",
     "Shadows": """
         Accelerate CommonCrypto Compression CoreData CoreFoundation CoreGraphics CoreImage CoreServices CoreText Dispatch
         ImageIO LocalAuthentication Metal MetalKit MobileCoreServices Network os OSLog QuartzCore SafariServices Security
@@ -95,6 +109,25 @@ IMPORT = re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|interna
 
 CONDITION = re.compile(rb"^[ \t]*#(?:if|elseif)\b.*", re.M)
 SIMULATOR = re.compile(rb"\bos\(\s*iOS\s*\)|\btargetEnvironment\(\s*simulator\s*\)")
+# The compiler for WebAssembly comes with them, and the runtime does not have them.
+TESTING = re.compile(rb"\bcanImport\(\s*(?:XCTest|Testing)\s*\)")
+# What is false in a file that imports the module: the first is not the runtime's, and the second is for
+# a look at the running program, which packages take in debug builds.
+ONLY_WITH = {"XCTest": re.compile(rb"\bos\(\s*WASI\s*\)"), "MachO": re.compile(rb"\bDEBUG\b")}
+# What stands in the way where there is no Objective-C, and what the file has in its place.
+WITHOUT_OBJC = [
+    # The runtime can only make an object of a class that is final.
+    (re.compile(rb"^((?:[ \t]*@\w+(?:\([^)\n]*\))?\s+)*[ \t]*(?:(?:public|internal|fileprivate|private)\s+)?)"
+                rb"(class\s+\w+\s*:[^{\n]*\bUI(?:Application|WindowScene|Scene)Delegate\b)", re.M), rb"\1final \2"),
+    (re.compile(rb"@objc(?:Members|\([\w:]+\))?(?![\w(])"), lambda name: b" " * len(name[0])),
+    # A protocol has no optional methods, so the question mark of a call is an error.
+    (re.compile(rb"(?<=\.)(urlSession|tableView|collectionView)\?(?=\()"), rb"\1 "),
+]
+# There is also no NSNumber in an `Any` that has a number, and SwiftyJSON would have no numbers.
+AMENDED = {"SwiftyJSON.swift": (b"        return d\n    default:", b"        return d\n    default: "
+           b"if let value = object as? Bool { return NSNumber(value: value) }; "
+           b"if let value = object as? any BinaryInteger { return NSNumber(value: Int(value)) }; "
+           b"if let value = object as? any BinaryFloatingPoint { return NSNumber(value: Double(value)) }")}
 
 
 def run(*command, cwd=None, capture=False):
@@ -123,26 +156,37 @@ def swift_sources(source):
         relative = path.relative_to(source)
         if SKIPPED.intersection(relative.parts) or not path.is_file():
             continue
-        if path.name == "Package.swift":
-            raise ValueError(f"{relative} is a package manifest. Pass the app target's own folder.")
-        files[relative] = path
+        if relative == Path("Package.swift"):
+            raise ValueError(f"{source} is a package. Pass the folder of its app target.")
+        # A package in the app's own folder is one of its packages, and not its source.
+        if not any((source / folder / "Package.swift").is_file() for folder in relative.parents if folder != Path(".")):
+            files[relative] = path
     if not files:
         raise ValueError(f"There are no Swift files in {source}.")
     return files
 
 
-def read_source(path):
+def read_source(path, c_modules=frozenset()):
     """A Swift file as Xcode compiles it for an iPhone simulator. Here `os(iOS)` would be false, because
-    the code becomes WebAssembly. Every line and column stays where it is."""
-    return CONDITION.sub(lambda line: SIMULATOR.sub(lambda name: b"true".ljust(len(name[0])), line[0]),
-                         path.read_bytes())
+    the code becomes WebAssembly. Every line stays where it is. A file without an interface that uses one
+    of `c_modules` stays as it is: their headers see no Apple platform, and both have to agree."""
+    text = path.read_bytes().replace(*AMENDED.get(path.name, (b"", b"")))
+    for known, instead in WITHOUT_OBJC:
+        text = known.sub(instead, text)
+    imported = set(IMPORT.findall(text.decode(errors="replace")))
+    if imported & c_modules and not imported & {"SwiftUI", "UIKit"}:
+        return text
+    false = [TESTING, *(names for module, names in ONLY_WITH.items() if module in imported)]
+    for known, value in (SIMULATOR, b"true"), *((names, b"false") for names in false):
+        text = CONDITION.sub(lambda line: known.sub(lambda name: value.ljust(len(name[0])), line[0]), text)
+    return text
 
 
 # What Xcode writes for a target beside its source: the names of its colors and images, and the classes
-# of its Core Data models. The runtime has a tool for each. Tool: options, what comes before the files
-# it reads, and their kinds.
-GENERATORS = {"AssetSymbolsGen": (["--extensions"], [], {".xcassets"}),
-              "CoreDataModelGen": ([], ["PreviewApp"], {".xcdatamodeld", ".xcdatamodel", ".xcmappingmodel"})}
+# of its Core Data models. The runtime has a tool for each. Tool: options, whether it is told the name of
+# the module, and the kinds of files it reads.
+GENERATORS = {"AssetSymbolsGen": (["--extensions"], False, {".xcassets"}),
+              "CoreDataModelGen": ([], True, {".xcdatamodeld", ".xcdatamodel", ".xcmappingmodel"})}
 COLORS = re.compile(r"^[ \t]*(?:\w+\s+)*extension\s+(?:SwiftUI\.)?(?:Color|ShapeStyle)\b[^{]*\{", re.M)
 BRACE = re.compile(r"[{}]")
 STATIC = re.compile(r"\bstatic\s+(?:let|var)\s+`?(\w+)")
@@ -173,17 +217,17 @@ def generator(runtime, name):
     return tool
 
 
-def generated_sources(runtime, source, files, folder):
+def generated_sources(runtime, source, files, folder, module="PreviewApp"):
     """Like `swift_sources`, for what Xcode adds to the app. It is written to `folder`."""
     made = {}
-    for name, (options, before, kinds) in GENERATORS.items() if source.is_dir() else ():
+    for name, (options, named, kinds) in GENERATORS.items() if source.is_dir() else ():
         found = sorted(path for path in source.rglob("*") if path.suffix in kinds and path.parent.suffix not in kinds
                        and not SKIPPED.intersection(path.relative_to(source).parts))
         if not found:
             continue
         path = folder / f"Tether{name}.swift"
         folder.mkdir(parents=True, exist_ok=True)
-        run(str(generator(runtime, name)), *options, str(path), *before, *map(str, found))
+        run(str(generator(runtime, name)), *options, str(path), *([module] if named else []), *map(str, found))
         made[Path(path.name)] = path
     symbols = made.get(Path("TetherAssetSymbolsGen.swift"))
     if symbols:
@@ -205,7 +249,7 @@ def check_entry(files):
         raise ValueError("The source has no @main App.")
 
 
-def sync(files, target):
+def sync(files, target, c_modules=frozenset()):
     """Copy only what changed, so that SwiftPM rebuilds only that."""
     target.mkdir(parents=True, exist_ok=True)
     for path in sorted(target.rglob("*"), reverse=True):
@@ -215,7 +259,7 @@ def sync(files, target):
         elif path.relative_to(target) not in files:
             path.unlink()
     for name, path in files.items():
-        data, copy = read_source(path), target / name
+        data, copy = read_source(path, c_modules), target / name
         if not copy.is_file() or copy.read_bytes() != data:
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.write_bytes(data)
@@ -227,16 +271,36 @@ def needed_frameworks(files):
     return {PRODUCTS.get(name, name) for name in imported} & set(FRAMEWORKS)
 
 
-def manifest(runtime, traits, frameworks=()):
-    only = {"Shadows": ", condition: .when(platforms: [.wasi])"}
+def manifest(runtime, traits, frameworks=(), modules=(), settings=()):
+    """`modules` are the targets of the app's packages, and `settings` are the app's own (packages.py)."""
     def listed(package):
         names = [name for name, packages in traits.items() if package in packages]
         return ", traits: " + json.dumps(names) if names else ""
+    def needs(frameworks, names):
+        only = {"Shadows": ", condition: .when(platforms: [.wasi])"}
+        products = [("SwiftUI", "SwiftUIWeb"), ("Foundation", "Shadows"), ("Combine", "Shadows"),
+                    *((name, FRAMEWORKS[name]) for name in sorted(frameworks))]
+        return "".join(f'                .product(name: "{name}", package: "{package}"{only.get(package, "")}),\n'
+                       for name, package in products) + "".join(f'                "{name}",\n' for name in names)
+    def written(settings):
+        known = {"define": ".define(%s)", "headerSearchPath": ".headerSearchPath(%s)",
+                 "enableUpcomingFeature": ".enableUpcomingFeature(%s)", "enableExperimentalFeature": ".enableExperimentalFeature(%s)",
+                 "defaultIsolation": '.unsafeFlags(["-default-isolation", %s])'}
+        return [known[kind] % json.dumps(value) for kind, value in settings if kind in known]
+    def target(module):
+        settings = written(module.settings)
+        if module.is_c:
+            parts = f"sources: {json.dumps(list(map(str, module.parts)))}, " if module.parts else ""
+            return C_TARGET % {"name": module.name, "needs": ", ".join(f'"{name}"' for name in module.needs),
+                               "parts": parts, "headers": module.headers, "settings": ", ".join(settings)}
+        settings.append(f".unsafeFlags({json.dumps(IMPLICIT)})")
+        return SWIFT_TARGET % {"name": module.name, "needs": needs(needed_frameworks(module.files), module.needs),
+                               "settings": "".join(", " + text for text in settings)}
     return MANIFEST % {
         "runtime": json.dumps(str(runtime)), "shadows": json.dumps(str(runtime / "Packages/Shadows")),
         "ui_traits": listed("SwiftUIWeb"), "shadow_traits": listed("Shadows"),
-        "frameworks": "".join(f'                .product(name: "{name}", package: "{FRAMEWORKS[name]}"{only.get(FRAMEWORKS[name], "")}),\n'
-                              for name in sorted(frameworks)),
+        "needs": needs(frameworks, [module.name for module in modules]), "packages": "".join(map(target, modules)),
+        "settings": "".join(", " + text for text in written(settings)),
     }
 
 
@@ -382,13 +446,34 @@ def no_assets(runtime):
             "files": {"symbol-metrics.txt": symbols.read_text()}}
 
 
-def read_assets(runtime, source, work):
+def read_assets(runtime, source, work, modules=()):
+    """The images, colors, fonts, strings and other files of an app and the targets of its packages. Of two
+    with the same name the page has the app's."""
+    from packages import content, has_assets, resources
     assets = no_assets(runtime)
-    if source.is_dir():
-        run(sys.executable, "-I", str(runtime / "scripts/assets.py"), str(source),
-            "--json", str(work / "assets.json"), "--out", str(work / "assets"))
-        (work / "assets").mkdir(exist_ok=True)
-        assets["manifest"] = embed_assets(json.loads((work / "assets.json").read_text()), work / "assets")
+    for number, folder in enumerate([source, *(module.folder for module in modules if not module.is_c)]):
+        if not folder.is_dir() or number and not has_assets(folder):
+            continue
+        place = work / str(number)
+        run(sys.executable, "-I", str(runtime / "scripts/assets.py"), str(folder),
+            "--json", str(work / "assets.json"), "--out", str(place))
+        place.mkdir(exist_ok=True)
+        found = embed_assets(json.loads((work / "assets.json").read_text()), place)
+        for kind, items in found.items():
+            kept = assets["manifest"].get(kind)
+            if isinstance(items, dict):
+                assets["manifest"][kind] = {**items, **(kept or {})}
+            elif isinstance(items, list):
+                assets["manifest"][kind] = sorted({*(kept or []), *items})
+            else:
+                assets["manifest"][kind] = kept or items
+    files = {}
+    for found in [resources(source) if source.is_dir() else {}, *(module.resources for module in modules)]:
+        for name, path in found.items():
+            files.setdefault(name, []).append(path)
+    # What the app's `Bundle` has (host.js).
+    assets["manifest"]["resources"] = sorted(files)
+    assets["manifest"]["contents"] = {name: base64.b64encode(content(name, files[name])).decode() for name in sorted(files)}
     return assets
 
 
@@ -530,10 +615,14 @@ def export(viewer, notices, output, name, device, tether, more={}):
 
 
 def build(source, output, name, debug):
+    from packages import Packages, sources
     source = source.resolve(strict=True)
-    files = swift_sources(source)
-    check_entry(files)
     check_tools()
+    packages = Packages(source, swift_sources(source))
+    files = packages.files
+    check_entry(files)
+    for reason in packages.problems.values():
+        print(f"{reason}, so it is left out.", file=sys.stderr)
     cache = cache_folder()
     runtime = patched_runtime(cache)
     # One project for each app and configuration, so that the next build only compiles the edit.
@@ -541,7 +630,12 @@ def build(source, output, name, debug):
     project = cache / "apps" / key
     files |= generated_sources(runtime, source, files, project / "Generated")
     sync(files, project / "Sources/PreviewApp")
-    text = manifest(runtime, needed_traits(runtime, source), needed_frameworks(files))
+    traits = needed_traits(runtime, source)
+    c_modules = {module.name for module in packages.modules if module.is_c}
+    for module in packages.modules:
+        sync(sources(runtime, module, project / "Generated" / module.name), project / "Sources" / module.name, c_modules)
+        traits |= needed_traits(runtime, module.folder)
+    text = manifest(runtime, traits, needed_frameworks(files), packages.modules, packages.settings)
     if not (project / "Package.swift").is_file() or (project / "Package.swift").read_text() != text:
         (project / "Package.swift").write_text(text)
     package = compile_app(runtime, project, debug)
@@ -550,8 +644,8 @@ def build(source, output, name, debug):
         raise ValueError("The compiler did not produce a WebAssembly module.")
     wasm = strip(wasm)
     with tempfile.TemporaryDirectory() as work:
-        assets = read_assets(runtime, source, Path(work))
-    notices = licenses(runtime, project / ".build/wasm/checkouts/JavaScriptKit/LICENSE")
+        assets = read_assets(runtime, source, Path(work), packages.modules)
+    notices = licenses(runtime, project / ".build/wasm/checkouts/JavaScriptKit/LICENSE") + packages.licenses()
     viewer = page(name, bundle_script(package), pack(wasm), assets, notices)
     if output:
         output.parent.mkdir(parents=True, exist_ok=True)

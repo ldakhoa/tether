@@ -80,7 +80,7 @@ Tether 把 Swift 源代码编译成 WebAssembly，并在浏览器标签页里的
 - **Codex Cloud：** 要使用热重载，请让 Codex [设置 Tether 自己的编译器](Tools/tether-preview/swiftui/README.md#set-up-once)，并使用 `--browser` 运行 [`build.py watch`](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app)。[Tether Preview 插件](Tools/tether-preview/README.md#with-the-tether-preview-plugin)也能打开应用，但它使用 Codex 的编译器，每次修改都需要重新构建。
 - **自己的 Linux 电脑：** [设置编译器](Tools/tether-preview/swiftui/README.md#set-up-once)，然后[监视源代码](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app)。
 
-应用界面由独立实现的 SwiftUI 绘制，不是 Apple 的 SwiftUI，只支持部分 API。暂不支持 Swift 软件包依赖和包含多个 target 的项目。发布前，请在模拟器中检查应用。[全部限制](Tools/tether-preview/swiftui/README.md#limits)
+应用界面由独立实现的 SwiftUI 绘制，不是 Apple 的 SwiftUI，只支持部分 API。应用使用的 Swift 软件包会一起编译，但只提供二进制文件或宏的软件包除外。发布前，请在模拟器中检查应用。[全部限制](Tools/tether-preview/swiftui/README.md#limits)
 
 ## Tether Fleet
 

@@ -392,13 +392,13 @@ def entry(files):
     starts = f"""
 @_expose(wasm, "tether_hot_launch")
 @_cdecl("tether_hot_launch")
-public func __hotLaunch() {{ MainActor.assumeIsolated {{ {app.path}.main() }} }}
+public nonisolated func __hotLaunch() {{ MainActor.assumeIsolated {{ {app.path}.main() }} }}
 """ if app else ""
     if takes_over(files):
         starts += f"""
 @_expose(wasm, "tether_hot_take_over")
 @_cdecl("tether_hot_take_over")
-public func __hotTakeOver() {{ MainActor.assumeIsolated {{ _tetherHotTakeOver({app.path}.self) }} }}
+public nonisolated func __hotTakeOver() {{ MainActor.assumeIsolated {{ _tetherHotTakeOver({app.path}.self) }} }}
 """
     calls = "".join(f"        __hotFile{index}(hot)\n" for index, file in enumerate(files) if file.name != "main.swift")
     return f"""import SwiftUI
@@ -415,7 +415,7 @@ public func __hotTakeOver() {{ MainActor.assumeIsolated {{ _tetherHotTakeOver({a
 
 @_expose(wasm, "tether_hot_register")
 @_cdecl("tether_hot_register")
-public func __hotRegister() {{
+public nonisolated func __hotRegister() {{
     MainActor.assumeIsolated {{
         let hot = __Hot()
 {calls}    }}

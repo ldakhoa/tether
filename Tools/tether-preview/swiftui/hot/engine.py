@@ -7,6 +7,9 @@ starts. After that an edit becomes one of these:
 - a whole version: the app's module again, which takes over from the one that runs and keeps its
   state (HotReload.swift). Only the files that the edit affects are compiled;
 - new assets, which the app that runs reads again.
+
+The app's Swift packages are a module before it (library.py). An edit in one is a patch too, or else the
+packages and the app are compiled again and the app is opened again.
 """
 
 from dataclasses import dataclass, field
@@ -20,14 +23,14 @@ import shutil
 import subprocess
 
 import build
+from packages import Packages
 from hot import plan
+from hot.library import JOBS, REPLACEABLE, Library, driver, flags_for, read
 from hot.runtime import PAGE, TARGET, Runtime, read_module
 
 # Kept free for modules after the runtime's own memory and function table (hot.js).
 ROOM_PAGES, ROOM_TABLE = 2048, 200_000
-JOBS = 4
 MODULE = "PreviewApp"
-REPLACEABLE = ["-enable-implicit-dynamic", "-enable-private-imports"]
 SKIPPED_ASSETS = {".swift", ".md", ".txt"}
 
 
@@ -43,7 +46,7 @@ class NoRoom(Exception):
 class Part:
     """One thing for the page to load. With the parts before it, it makes the current app."""
     number: int
-    kind: str  # assets, app (the whole app) or edit (a patch, with everything since the app it is for)
+    kind: str  # assets, library (its packages), app (the whole app) or edit (a patch, with everything since the app it is for)
     data: bytes
     forget: list = field(default_factory=list)
 
@@ -77,8 +80,10 @@ class Engine:
         self.work, self.lock = work, None
         # `starts` counts how often the app had to be opened again.
         self.count = self.starts = 0
+        self.memory = self.table = None
         self.parsed, self.assets, self.app, self.patch = {}, None, None, None
         self.others = self.latest = self.compiled = None
+        self.library, self.folders, self.settings = Library(), [], []
         # The running version as a module that a patch imports: the folder it is in, and the compiler
         # that may still be writing it.
         self.module = None
@@ -87,13 +92,13 @@ class Engine:
 
     def start(self):
         """Compile the app for the first time. Returns the page to load it into, and its licenses."""
-        files = build.swift_sources(self.source)
-        build.check_entry(files)
         build.check_tools()
+        packages = Packages(self.source, build.swift_sources(self.source))
+        build.check_entry(packages.files)
         if not self.work:
             self.take_folder()
         self.resume()
-        page = self.runtime.page(self.name), self.runtime.notices.encode()
+        page = self.runtime.page(self.name), (self.runtime.notices + packages.licenses()).encode()
         self.update()
         return page
 
@@ -126,21 +131,21 @@ class Engine:
 
     def parts(self):
         """What a page needs, in this order."""
-        return [part for part in (self.assets, self.app, self.patch) if part]
+        return [part for part in (self.assets, self.library.part, self.app, self.patch) if part]
 
     def next(self):
         self.count += 1
         return self.count
 
-    def read_assets(self):
-        found = {} if self.source.is_file() else {
-            path: path.stat().st_mtime_ns for path in self.source.rglob("*")
-            if path.is_file() and path.suffix not in SKIPPED_ASSETS and not path.name.startswith(".")
-            and not build.SKIPPED.intersection(path.relative_to(self.source).parts)}
+    def read_assets(self, modules):
+        found = {path: path.stat().st_mtime_ns for folder in [self.source, *(module.folder for module in modules)]
+                 if folder.is_dir() for path in folder.rglob("*")
+                 if path.is_file() and path.suffix not in SKIPPED_ASSETS and not path.name.startswith(".")
+                 and not build.SKIPPED.intersection(path.relative_to(folder).parts)}
         if found == self.others:
             return
         try:
-            data = self.runtime.assets(self.source)
+            data = self.runtime.assets(self.source, modules)
         except (subprocess.CalledProcessError, ValueError, KeyError) as error:
             raise CompileError(f"The app's assets could not be read ({type(error).__name__}). "
                                "The output of the watch command says why.") from None
@@ -181,60 +186,122 @@ class Engine:
     def update(self):
         """Compile what changed. Afterwards `parts` has it. Returns why the app has to be opened again
         to load it, or None."""
-        self.read_assets()
-        files = build.swift_sources(self.source)
+        packages = Packages(self.source, build.swift_sources(self.source))
+        # Where else an edit can be.
+        self.folders = packages.folders()
+        self.settings = flags_for(packages.settings)
+        try:
+            return self.update_to(packages.files, packages.modules)
+        except CompileError as error:
+            raise CompileError(str(error) + packages.why(str(error))) from None
+
+    def update_to(self, files, modules):
+        self.read_assets(modules)
         files |= self.generated(files)
         now = self.parse(files)
         texts = self.texts()
-        if self.latest is not None and texts == self.latest_texts:
+        found = read(self.runtime, modules, self.work)
+        if self.latest is not None and texts == self.latest_texts and self.library.is_latest(found):
             return None
         try:
-            if self.latest is None or plan.unseen(self.latest, now, self.latest_texts, texts):
+            if self.latest is None:
+                raise plan.Whole("it is new")
+            library, touched = self.library.edit(found, self.work)
+        except (plan.Whole, CompileError):
+            return self.compile_all(files, now, found)
+        try:
+            if plan.unseen(self.latest, now, self.latest_texts, texts):
                 raise plan.Whole("something other than a declaration changed")
-            if now == self.latest:
-                return None
             changes, replaced = plan.patch(self.running, now, self.touched)
             # A module can hold code that is no longer in the source, so nothing to change is a change.
-            if changes:
-                self.patch = Part(self.next(), "edit", self.compile_patch(changes, now))
+            if changes or library != self.library.changes:
+                edited = {MODULE: (changes, now)} if changes else {}
+                self.patch = Part(self.next(), "edit", self.compile_patch({**edited, **library}))
                 self.touched |= replaced
             self.latest, self.latest_texts = now, texts
-            return None
+            reason = None
         except (plan.Whole, CompileError):
             # The whole app also has the last word on whether the source compiles.
-            return self.compile_app(files, now)
+            try:
+                # A patch of a package has to compile before anything takes the place of what runs.
+                edited = self.compile_changes(library) if library else []
+                reason = self.compile_app(files, now)
+                if library:
+                    self.patch = Part(self.next(), "edit", self.link_patch(edited))
+            except (CompileError, plan.Whole):
+                if not library:
+                    raise
+                # It may use something that is new in a package.
+                return self.compile_all(files, now, found)
+        self.library.changes, self.library.touched, self.library.latest = library, touched, found
+        return reason
+
+    def compile_all(self, files, now, found):
+        """The app with its packages, for a page that is opened again. If either does not compile,
+        everything stays as it is."""
+        before = self.library, self.memory, self.table
+        self.library = Library()
+        try:
+            objects = self.library.compile(self.runtime, found, self.arguments)
+            if objects:
+                try:
+                    data = self.link(objects, first=True)
+                except NoRoom:
+                    raise CompileError("The app's packages are too large for the preview.") from None
+                self.library.part = Part(self.next(), "library", data)
+                self.library.symbols = read_module(data)[1]
+                self.library.memory, self.library.table = self.memory, self.table
+            return self.compile_app(files, now, "one of its packages changed" if self.app else None)
+        except (CompileError, subprocess.CalledProcessError):
+            self.library, self.memory, self.table = before
+            raise
 
     # A patch
 
-    def compile_patch(self, changes, now):
+    def compile_patch(self, changes):
+        """`changes` has, for the app and each package's module, what to replace and its declarations."""
         imports, written = self.module
         if written.wait():
             raise CompileError("The app's own module could not be written.")
-        folder = self.work / "patch"
-        shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir()
-        module = f"{MODULE}{self.count}"
-        for name, text in plan.render(changes, now, MODULE, self.count).items():
-            (folder / str(name).replace("/", "_")).write_text(text)
-        added = [item for made in changes.values() for _, item, replaces in made
+        return self.link_patch(self.compile_changes(changes, ["-I", str(imports)]))
+
+    def compile_changes(self, changes, imports=()):
+        """One object file for each module, because each has settings of its own."""
+        shutil.rmtree(self.work / "patch", ignore_errors=True)
+        added = [item for made in changes.get(MODULE, [{}])[0].values() for _, item, replaces in made
                  if item.kind == "type" and item.node not in ("extension_decl", "protocol") and not item.generic
                  and not re.match(r"(\w+ )*(fileprivate|private)\b", item.head)]
         calls = "\n".join(f'        _tetherHotType("{item.path}", {item.path}.self)' for item in added)
-        (folder / "TetherHotEntry.swift").write_text(
-            "import SwiftUI\n"
-            '@_expose(wasm, "tether_hot_register")\n@_cdecl("tether_hot_register")\n'
-            f"public func __hotRegister{self.count}() {{\n    MainActor.assumeIsolated {{\n{calls}\n    }}\n}}\n")
-        self.compile(["swiftc", "-frontend", "-c", "-module-name", module, *self.arguments, "-parse-as-library",
-                      "-I", str(imports), "-disable-previous-implementation-calls-in-dynamic-replacements",
-                      *sorted(map(str, folder.glob("*.swift"))), "-o", str(folder / "app.o")], folder)
+        entry = ("import SwiftUI\n"
+                 '@_expose(wasm, "tether_hot_register")\n@_cdecl("tether_hot_register")\n'
+                 f"public nonisolated func __hotRegister{self.count}() {{\n    MainActor.assumeIsolated {{\n{calls}\n    }}\n}}\n")
+        settings = {MODULE: self.settings, **{item.module.name: flags_for(item.module.settings) for item in self.library.compiled}}
+        objects = []
+        for module, (files, now) in changes.items():
+            folder = self.work / "patch" / module
+            folder.mkdir(parents=True)
+            for name, text in plan.render(files, now, module, self.count).items():
+                (folder / str(name).replace("/", "_")).write_text(text)
+            if not objects:
+                # The app's own module comes first.
+                (folder / "TetherHotEntry.swift").write_text(entry)
+            self.compile(["swiftc", "-frontend", "-c", "-module-name", f"{module}{self.count}", *self.arguments, *settings[module],
+                          *self.library.imports, "-parse-as-library", *imports,
+                          "-disable-previous-implementation-calls-in-dynamic-replacements",
+                          *sorted(map(str, folder.glob("*.swift"))), "-o", str(folder / "app.o")], folder)
+            objects.append(folder / "app.o")
+        return objects
+
+    def link_patch(self, objects):
         try:
-            return self.link([folder / "app.o"], self.app_symbols)
+            return self.link(objects, self.app_symbols)
         except NoRoom as error:
             raise plan.Whole(str(error)) from None
 
     # The whole app
 
-    def compile_app(self, files, now):
+    def compile_app(self, files, now, reason=None):
+        """Returns why the app has to be opened again for it, if it has to. There can be a `reason` already."""
         build.check_entry(files)
         try:
             objects, module = self.compile_version(files, now)
@@ -248,7 +315,7 @@ class Engine:
                 self.registers = True
                 raise
         try:
-            data, reason = self.link_app(objects, now)
+            data, reason = self.link_app(objects, now, reason)
         except (CompileError, subprocess.CalledProcessError):
             module[1].wait()
             shutil.rmtree(module[0])
@@ -262,11 +329,10 @@ class Engine:
         self.latest, self.latest_texts = now, self.texts()
         return reason
 
-    def link_app(self, objects, now):
+    def link_app(self, objects, now, reason):
         """Returns the module, and why the app has to be opened again for it, if it has to. When it
         cannot be linked, everything stays as it is for the version that runs."""
-        reason = None
-        if self.app:
+        if self.app and not reason:
             if plan.takes_over(now):
                 try:
                     return self.link(objects), None
@@ -321,10 +387,7 @@ class Engine:
         (self.work / "outputs.json").write_text(json.dumps(outputs))
         shared = ["-module-name", MODULE, *([] if Path("main.swift") in files else ["-parse-as-library"])]
         frontend = [part for flag in REPLACEABLE for part in ("-Xfrontend", flag)]
-        arguments, parts = [], iter(self.arguments)
-        for part in parts:
-            # The driver has no use for plugins itself.
-            arguments += ["-Xfrontend", part, "-Xfrontend", next(parts)] if "-plugin-" in part else [part]
+        arguments = [*self.arguments, *self.settings, *self.library.imports]
         # An older version's, or from a run that was stopped. The one that a kept engine knows stays
         # until a later run, because this one may be stopped too.
         for path in self.work.glob("module*"):
@@ -334,12 +397,12 @@ class Engine:
         imports = self.work / f"module{self.next()}"
         imports.mkdir()
         written = subprocess.Popen(
-            ["swiftc", "-frontend", "-emit-module", *shared, *self.arguments, *REPLACEABLE,
+            ["swiftc", "-frontend", "-emit-module", *shared, *arguments, *REPLACEABLE,
              "-experimental-skip-non-inlinable-function-bodies-without-types", *map(str, sources),
              "-o", str(imports / f"{MODULE}.swiftmodule")], stderr=subprocess.DEVNULL)
         try:
             self.compile(["swiftc", "-c", "-incremental", "-enable-batch-mode", "-j", str(min(JOBS, os.cpu_count() or 1)),
-                          "-output-file-map", str(self.work / "outputs.json"), *shared, *arguments, *frontend,
+                          "-output-file-map", str(self.work / "outputs.json"), *shared, *driver(arguments), *frontend,
                           *map(str, sources)], self.work / "source")
         except CompileError:
             written.wait()
@@ -354,11 +417,12 @@ class Engine:
             raise CompileError(readable(made.stderr + made.stdout, folder))
 
     def link(self, objects, symbols=frozenset(), first=False):
-        """Link at a fixed address after everything the page already has, which is only the runtime for
-        the `first` module. (`-shared` writes Swift's relative pointers wrong.) Every module has a stack
-        of its own. `symbols` are what there is beside the runtime's."""
+        """Link at a fixed address after everything the page already has, which is only the runtime and the
+        packages for the `first` module. (`-shared` writes Swift's relative pointers wrong.) Every module has a stack
+        of its own. `symbols` are what there is beside the runtime's and the packages'."""
         output = self.work / "app.wasm"
-        memory, table = (self.runtime.memory, self.runtime.table) if first else (self.memory, self.table)
+        before = self.library if self.library.part else self.runtime
+        memory, table = (before.memory, before.table) if first else (self.memory, self.table)
         whole = not symbols
         subprocess.run(["wasm-ld", "--no-entry", "--experimental-pic", "--import-memory", "--import-table", "-s",
                         "--unresolved-symbols=import-dynamic", f"--global-base={memory}",
@@ -371,7 +435,7 @@ class Engine:
         needs, _, memory, table = read_module(data)
         if (memory > self.runtime.memory + ROOM_PAGES * PAGE or table > self.runtime.table + ROOM_TABLE):
             raise NoRoom("there is no room for more code beside what is loaded")
-        missing = needs - self.runtime.symbols - symbols - {"__stack_pointer"}
+        missing = needs - self.runtime.symbols - self.library.symbols - symbols - {"__stack_pointer"}
         if missing:
             raise CompileError("The app uses something that the preview does not have: " + ", ".join(sorted(missing)[:5]))
         self.memory, self.table = memory, table

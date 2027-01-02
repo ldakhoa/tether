@@ -247,6 +247,7 @@ class EngineTests(unittest.TestCase):
         made.module, made.app, made.patch = (old, engine.Finished(0)), engine.Part(4, "app", b"old"), None
         made.latest = made.running = app(STATE)
         made.latest_texts, made.touched, made.app_symbols = {}, set(), set()
+        made.library, made.settings = engine.Library(), []
         made.compile = lambda *_: None
         for change in (unittest.mock.patch.object(engine.build, "check_entry"),
                        unittest.mock.patch.object(engine.subprocess, "Popen", lambda *_, **__: engine.Finished(0))):
@@ -466,7 +467,7 @@ class FakeEngine:
     KEY, next, why = "a build", [], None
 
     def __init__(self, source=None, name=None, work=None):
-        self.source, self.name, self.starts, self.made = source, name, 0, []
+        self.source, self.name, self.starts, self.made, self.folders = source, name, 0, [], []
 
     def resume(self):
         self.runtime = unittest.mock.Mock(key=self.KEY)
