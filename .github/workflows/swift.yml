@@ -122,12 +122,12 @@ jobs:
           echo "prefix=xcode-v1-$BUILD-" >> "$GITHUB_OUTPUT"
           echo "key=xcode-v1-$BUILD-$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: ${{ !cancelled() && steps.compiled.outcome == 'success' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') }}
+        if: ${{ !cancelled() && steps.compiled.outcome == 'success' && github.ref == 'refs/heads/main' }}
         with:
           path: ${{ runner.temp }}/xcode-cache
           key: ${{ steps.compiled.outputs.key }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: ${{ !cancelled() && steps.compiled.outcome == 'success' && github.ref != 'refs/heads/main' && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && steps.compiled.outcome == 'success' && github.ref != 'refs/heads/main' }}
         with:
           path: ${{ runner.temp }}/xcode-cache
           key: ${{ steps.compiled.outputs.key }}
