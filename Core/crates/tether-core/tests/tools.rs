@@ -440,7 +440,7 @@ async fn a_text_field_is_found_by_its_placeholder_when_it_has_no_label() {
         .await;
     assert_eq!(
         text,
-        "Filled TextField \"Full name\" with \"Ada\".\nFilled SecureTextField \"password\" with \"x\"."
+        "Filled TextField \"Full name\" with \"Ada\".\nFilled SecureTextField \"password\" with hidden text."
     );
     let waited = h
         .text("wait_for", json!({"label": "Full name", "timeout_ms": 500}))
@@ -1139,7 +1139,7 @@ async fn fills_fields_in_order() {
         .await;
     assert_eq!(
         text,
-        "Filled \"Email\" with \"ab\".\nFilled \"Password\" with \"c\".\nPressed Return."
+        "Filled \"Email\" with \"ab\".\nFilled \"Password\" with hidden text.\nPressed Return."
     );
     let events = h.phone().events();
     let taps: Vec<Point> = events

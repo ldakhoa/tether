@@ -164,6 +164,17 @@ impl Command {
     }
 }
 
+impl Command {
+    /// The command written out without the text it types, which may be a password.
+    pub(crate) fn without_typed_text(&self) -> String {
+        match self {
+            Self::Fill(target, _) => format!("fill {target} (text hidden)"),
+            Self::Type(_) => "type (text hidden)".into(),
+            _ => self.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for Command {
     /// The command written out again in its canonical form.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -225,7 +236,7 @@ pub fn parse(tool: &str, text: &str) -> Result<Vec<Line>, ToolFailure> {
             Ok(None) => {}
             Err(reason) => wrong.push(format!(
                 "line {number} ({}) {reason}",
-                quote(&shorten(raw.trim(), 60))
+                quote(&shown_line(raw, 60))
             )),
         }
     }
@@ -373,6 +384,9 @@ pub fn parse_line(raw: &str) -> Result<Option<Command>, String> {
             [Token::Quoted(reason)] => Command::Handoff(reason.clone()),
             _ => return usage("handoff \"<reason>\""),
         },
+        _ if !is_plain_word(&verb) => {
+            return Err("is not a command: it does not start with one".into());
+        }
         _ => {
             return Err(format!(
                 "is not a command: {} is not one of the commands",
@@ -488,6 +502,25 @@ pub fn quote(text: &str) -> String {
     }
     quoted.push('"');
     quoted
+}
+
+/// A line that could not be read, as a refusal quotes it: whole when it starts with a command
+/// that types nothing, and otherwise only its first word, since the rest may hold a password.
+pub(crate) fn shown_line(raw: &str, limit: usize) -> String {
+    let line = strip_marker(raw.trim());
+    let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    match word.to_ascii_lowercase().as_str() {
+        "tap" | "back" | "hide_keyboard" | "scroll" | "wait" | "alert" | "launch" | "done"
+        | "handoff" => shorten(line, limit),
+        _ if !is_plain_word(word) => "…".into(),
+        _ if rest.is_empty() => shorten(word, limit),
+        _ => format!("{} …", shorten(word, limit)),
+    }
+}
+
+/// Whether a word reads as the name of a command. Anything else may be part of typed text.
+fn is_plain_word(word: &str) -> bool {
+    !word.is_empty() && word.chars().all(|c| c.is_alphabetic() || c == '_')
 }
 
 fn shorten(text: &str, limit: usize) -> String {
@@ -702,7 +735,7 @@ mod tests {
         let ToolFailure::Invalid(message) = error else {
             panic!("a refusal is an invalid call");
         };
-        assert!(message.starts_with("run_steps: line 2 (\"please tap the button\") is not a command: \"please\" is not one of the commands; line 4 (\"scroll sideways\") is not a scroll command: write scroll <down|up|left|right> [until <target>]."), "{message}");
+        assert!(message.starts_with("run_steps: line 2 (\"please …\") is not a command: \"please\" is not one of the commands; line 4 (\"scroll sideways\") is not a scroll command: write scroll <down|up|left|right> [until <target>]."), "{message}");
         assert!(
             message.contains("The commands are: tap <target>; fill"),
             "{message}"

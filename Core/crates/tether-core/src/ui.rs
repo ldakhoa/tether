@@ -524,6 +524,24 @@ pub(crate) fn is_text_field(element: &UiElement) -> bool {
     )
 }
 
+/// A field for a password or another secret, which hides what it holds.
+pub(crate) fn is_secure_field(element: &UiElement) -> bool {
+    role_key(&element.role) == "securetextfield"
+        || element
+            .traits
+            .iter()
+            .any(|name| matches!(role_key(name).as_str(), "secure" | "securetextfield"))
+}
+
+/// Whether text typed into `target` may be a secret, so that no result repeats it. When the
+/// device does not say which field takes the text, any secure field on the screen might.
+pub(crate) fn may_take_a_secret(target: Option<&UiElement>, screen: &UiElement) -> bool {
+    let within = target
+        .filter(|element| is_text_field(element))
+        .unwrap_or(screen);
+    within.flattened().into_iter().any(is_secure_field)
+}
+
 /// Elements whose text equals `wanted`, ignoring case and accents; failing that, those whose
 /// text contains it.
 fn exact_then_contains<'a>(

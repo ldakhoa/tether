@@ -35,6 +35,7 @@ use std::sync::Mutex;
 use serde_json::{Map, Value, json};
 
 use super::super::call::ParsedCall;
+use super::super::exec::CallReport;
 use super::super::step_text::{AlertAnswer, Command, Line, Target};
 use super::super::{Content, Tool, ToolFailure, ToolOutput, look, navigation, steps};
 use super::{
@@ -306,11 +307,18 @@ impl<'a> StepRun<'a> {
             .map(|line| self.portable(&line.command))
             .collect();
         let numbers = span(group);
-        let written = group
-            .iter()
-            .map(|line| line.command.to_string())
-            .collect::<Vec<_>>()
-            .join("; ");
+        // Typed text is repeated only for a field known to take no secret. A group of fills is
+        // one call, with a field for each line.
+        let written = |report: Option<&CallReport>| {
+            let lines = group.iter().enumerate().map(|(field, line)| {
+                if report.is_some_and(|report| report.may_repeat_text(field)) {
+                    line.command.to_string()
+                } else {
+                    line.command.without_typed_text()
+                }
+            });
+            lines.collect::<Vec<_>>().join("; ")
+        };
         self.lines_run += group.len();
         let parsed = match self.call_for(group) {
             Ok(parsed) => parsed,
@@ -319,7 +327,7 @@ impl<'a> StepRun<'a> {
             // reported with the ones that ran before it.
             Err(failure) => {
                 return self
-                    .fail(&numbers, &written, failure.to_string(), None)
+                    .fail(&numbers, &written(None), failure.to_string(), None)
                     .await;
             }
         };
@@ -363,6 +371,7 @@ impl<'a> StepRun<'a> {
         };
         self.ran += 1;
         let report = &context.report;
+        let written = written(Some(report));
         let action = report.action();
         let action = action.as_deref().map(without_receipt);
         if let Some(sentence) = report.withheld.get() {
@@ -566,7 +575,8 @@ impl<'a> StepRun<'a> {
         self.stop = Some(Stop {
             line: format!(
                 "Stopped before line {} ({}): {why}.",
-                line.number, line.command
+                line.number,
+                line.command.without_typed_text()
             ),
             summary: format!("Stopped before line {}", line.number),
             failed: false,
@@ -590,7 +600,11 @@ impl<'a> StepRun<'a> {
         } else {
             let (at, summary) = match line {
                 Some(line) => (
-                    format!("Stopped before line {} ({})", line.number, line.command),
+                    format!(
+                        "Stopped before line {} ({})",
+                        line.number,
+                        line.command.without_typed_text()
+                    ),
                     format!("Stopped before line {}: {NO_LONGER_HELD}", line.number),
                 ),
                 None => ("Stopped".to_owned(), format!("Stopped: {NO_LONGER_HELD}")),

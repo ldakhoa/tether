@@ -791,7 +791,8 @@ fn device_runs(args: &Args<'_>) -> Result<Vec<DeviceRun>, ToolFailure> {
         {
             return Err(ToolFailure::Invalid(format!(
                 "{TOOL}: line {} ({}) of the shared commands uses a ref, which belongs to one device's screen. Use an identifier or label, or put it in that device's own commands. Nothing was done.",
-                line.number, line.command
+                line.number,
+                line.command.without_typed_text()
             )));
         }
         runs.push(DeviceRun {

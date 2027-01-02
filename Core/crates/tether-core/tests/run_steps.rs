@@ -188,15 +188,77 @@ async fn a_tap_that_opens_another_page_stops_the_rest_without_an_error() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_run_never_repeats_a_password() {
+    let h = Harness::new(vec![]);
+    let password = UiElement::new("SecureTextField", Rect::new(25., 260., 350., 40.))
+        .identifier("password")
+        .traits(&["focused"]);
+    h.phone()
+        .set_ui_tree(screen(vec![field("email", 200.), password]));
+    let run = async |commands: &str| {
+        let result = h.call("run_steps", json!({"commands": commands})).await;
+        let text = match result {
+            Ok(output) => output.joined_text(),
+            Err(failure) => failure.to_string(),
+        };
+        // Without the screen: a real secure field reports no text, and the fake one does.
+        text.split("\n\nScreen ").next().unwrap().to_owned()
+    };
+
+    let filled = run("fill #email \"ada\"\nfill #password \"hunter2\"\ntype \"hunter2\"").await;
+    assert!(
+        filled.starts_with("1–2. fill #email \"ada\"; fill #password (text hidden): Filled"),
+        "{filled}"
+    );
+    assert!(
+        filled.contains(
+            "\n3. type (text hidden): Typed hidden text into SecureTextField \"password\"."
+        ),
+        "{filled}"
+    );
+    // A field that is not there could be a mistyped name of the password's.
+    let missing = run("fill #pasword \"hunter2\"").await;
+    assert!(missing.contains("fill #pasword (text hidden)"), "{missing}");
+    for text in [filled, missing] {
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+    for (line, shown) in [
+        ("fill #password hunter2", "fill …"),
+        ("- fill #password hunter2", "fill …"),
+        ("1. type \"hunter2", "type …"),
+        ("2) Type hunter2", "Type …"),
+        ("type_text \"hunter2\"", "type_text …"),
+        ("hunter2\"", "…"),
+        ("type:hunter2", "…"),
+    ] {
+        let refused = run(line).await;
+        assert!(
+            refused.contains(&format!("line 1 (\"{shown}\") ")),
+            "{refused}"
+        );
+        assert!(!refused.contains("hunter2"), "{refused}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_missing_or_disabled_element_stops_before_its_command() {
-    for (command, why) in [
-        ("tap \"Annual\"", "\"Annual\" is not on the current screen"),
-        ("tap \"Restore\"", "\"Restore\" is disabled"),
+    for (command, shown, why) in [
+        (
+            "tap \"Annual\"",
+            "tap \"Annual\"",
+            "\"Annual\" is not on the current screen",
+        ),
+        (
+            "tap \"Restore\"",
+            "tap \"Restore\"",
+            "\"Restore\" is disabled",
+        ),
         (
             "fill #coupon \"SAVE\"",
+            "fill #coupon (text hidden)",
             "#coupon is not on the current screen",
         ),
-        ("tap @e99", "@e99 is not on the current screen"),
+        ("tap @e99", "tap @e99", "@e99 is not on the current screen"),
     ] {
         let h = Harness::new(vec![]);
         h.phone().set_ui_tree(first_page());
@@ -211,7 +273,7 @@ async fn a_missing_or_disabled_element_stops_before_its_command() {
         let all = output.joined_text();
         assert!(
             all.contains(&format!(
-                "\nStopped before line 2 ({command}): {why}. The remaining 2 commands, from line 2, did not run."
+                "\nStopped before line 2 ({shown}): {why}. The remaining 2 commands, from line 2, did not run."
             )),
             "{all}"
         );
@@ -234,7 +296,7 @@ async fn a_failing_command_stops_the_run_with_its_error() {
         .unwrap();
     assert!(output.is_error);
     let all = output.joined_text();
-    assert!(all.contains("\n2. type \"hello\": failed. "), "{all}");
+    assert!(all.contains("\n2. type (text hidden): failed. "), "{all}");
     assert!(
         all.contains(
             "\nStopped at line 2: it failed, and nothing was sent again. The remaining 1 command, from line 3, did not run."
@@ -266,7 +328,7 @@ async fn a_line_that_is_not_a_command_refuses_everything() {
         panic!("expected a refusal");
     };
     assert!(
-        message.starts_with("run_steps: line 2 (\"now press the yearly button\") is not a command"),
+        message.starts_with("run_steps: line 2 (\"now …\") is not a command"),
         "{message}"
     );
     assert!(message.ends_with("Nothing was done."), "{message}");
