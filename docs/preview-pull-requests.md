@@ -48,9 +48,12 @@ The app is one Swift file, or the source folder of one app target. It needs no X
 there is one, its [Swift packages](../Tools/tether-preview/swiftui/README.md#swift-packages) are found
 through it. To stay on one version of Tether, write a commit in place of `main`, the same one twice.
 
-The first run builds the runtime that every app shares and takes about 13 minutes. Later ones take
-about 2 for a small app, as GitHub keeps the runtime. A pull request can use what a run on `main` has
-kept. That is why the workflow also runs there, where it takes no pictures.
+A run takes about 2 minutes for a small app. The runtime that every app shares is downloaded. Right
+after Tether has changed it, there may be
+[no build of it yet](../Tools/tether-preview/swiftui/hot/README.md#the-runtime-is-built-once). The
+first run then builds it and takes about 13 minutes. GitHub keeps the runtime for later runs. A pull
+request can use what a run on `main` has kept. That is why the workflow also runs there, where it
+takes no pictures.
 
 | Input of `preview-pictures` | What it is |
 | --- | --- |

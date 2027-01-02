@@ -1,1 +1,8 @@
-{}
+{
+  "files": {
+    "linux-aarch64.tar.xz": "222a2f9cedd34e52d831398c63b4ace2cc1f49275678d864fda738a9cd98ffef",
+    "linux-x86_64.tar.xz": "b69ab27d49a03c91b116336e8ec5de7b92b2fde076fb332cd7e0a15d3e4afcb7"
+  },
+  "key": "91618dbd29dd315876a5638b2d7bcf2f4eedea8cbc327dbab0e3296ca247ad01",
+  "url": "https://github.com/ldakhoa/tether/releases/download/preview-runtime-91618dbd29dd3158"
+}
