@@ -68,6 +68,17 @@ export type AppCommand = AppScreen & (AppRequest | PictureRequest);
 /** One of the things that make up an app whose source is followed (swiftui/hot/engine.py). */
 export interface AppPart { kind: 'assets' | 'library' | 'app' | 'edit' | 'lines'; code: string; forget: string[] }
 
+interface ArtifactAnchor { path: string; x: number; y: number }
+/** The comments on a Claude Artifact. The error of a refused call has a `code`. */
+interface ArtifactComments {
+  canSendToClaude(): Promise<'available' | 'writers_only' | 'no_session' | 'off'>;
+  anchorFor(element: Element): Promise<ArtifactAnchor>;
+  create(comment: { anchor: ArtifactAnchor; text: string }): Promise<{ threadId: string }>;
+  reply(threadId: string, text: string): Promise<unknown>;
+  /** Posts a comment, and Claude answers it. */
+  sendToClaude(comment: ({ anchor: ArtifactAnchor } | { threadId: string }) & { text: string }): Promise<{ threadId: string }>;
+}
+interface ArtifactAssets { upload(file: Blob): Promise<{ id: string }>; delete(id: string): Promise<unknown> }
 interface ArtifactDocument { exists: boolean; data(): unknown }
 interface ArtifactData {
   doc(path: string): { get(): Promise<ArtifactDocument> };
@@ -117,6 +128,10 @@ declare global {
      */
     tetherPicture?: (command: AppScreen & PictureRequest) => Promise<Picture | null>;
     /** There in a Claude Artifact. The database has the edits of a shared app (swiftui/hosted.js). */
-    claude?: { use(name: 'db'): Promise<ArtifactData | null> };
+    claude?: {
+      use(name: 'db'): Promise<ArtifactData | null>;
+      use(name: 'comments'): Promise<ArtifactComments | null>;
+      use(name: 'assets'): Promise<ArtifactAssets | null>;
+    };
   }
 }

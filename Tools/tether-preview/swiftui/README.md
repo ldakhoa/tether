@@ -222,7 +222,7 @@ browser: each simulator that is started gets its own copy, out of sight, and Tet
 picture on the device and passes on touches and keys ([hosted.js](hosted.js), [screen.js](screen.js)). A new
 picture is shown at each refresh of the display, as far as the browser can draw the app that fast. In a Claude Code cloud session, ask for a preview of a SwiftUI app: the
 [ios-preview](../claude-plugin/skills/ios-preview/SKILL.md) skill builds it, checks it and puts
-these files in a private Artifact. Notes can't be saved for an agent from an exported page.
+these files in a private Artifact.
 
 ## Change a shared page while it is open
 
@@ -244,6 +244,29 @@ says so if there is nothing to do. How an open page gets the edit depends on whe
 
 The app keeps its state, as with `watch`. Whoever opens the page later starts with the latest edit.
 Use `export` for a finished app that has to load fast.
+
+## Send notes from a shared page
+
+In a Claude Artifact, a review reaches Claude. Choose **More Actions → Review Screen** in the page,
+draw on the app, write a note for each mark and choose **Save**. The page posts the notes as one
+comment on the Artifact and sends it to Claude, which changes the app and answers under the comment.
+Each note names the view that it marks with its Swift file and line, and the comment names a picture
+of the screen with the marks. If you edit the review, the new text goes under the same comment.
+
+For this, declare `comments` and `assets` for the Artifact, beside its database:
+
+```json
+{"comments": {}, "assets": {}}
+```
+
+Claude asks once whether the page may comment for you. Only people who can edit the Artifact can send
+notes to Claude. From others who may comment, a review is posted as a comment that the owner can send
+on. Everyone who can open the Artifact can read its comments. If there is no way to comment, the page
+says so, and **Copy Prompt** in the **Review** tab copies the notes for your agent. On any other host a
+review stays in the page.
+
+[claudeNotes.ts](../../../Packages/TetherRemote/Web/src/preview/claudeNotes.ts) does this in Tether's
+page. In Live mode an agent reads the same notes, also with their lines of code, with `get_review`.
 
 ## Limits
 

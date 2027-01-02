@@ -7,6 +7,7 @@ import { usageForCode } from '../lib/hid.ts';
 import type { Posture } from '../types.ts';
 import { PreviewDevice, Stream } from './device.ts';
 import { listen } from './agent.ts';
+import { prepareNotes } from './claudeNotes.ts';
 import { editEvent, editNews, onEditNews } from './edits.ts';
 import { persist, simulators, source } from './live.ts';
 import { closePictures } from './previews.ts';
@@ -21,6 +22,7 @@ const keys = ['Backspace', 'Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'Ar
 
 export function startHost(): DemoHostLike {
   watchTab(source);
+  prepareNotes();
   const devices = new Map(simulators.items.map(sim => [sim.id, new PreviewDevice(sim)]));
   onEditNews(() => {
     for (const device of devices.values()) {

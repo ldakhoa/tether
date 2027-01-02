@@ -150,11 +150,14 @@ compiled to WebAssembly for pricing. It lets you test Tether without the Cloud c
    **Open** below the device.
 5. Ask for a change in the same session. Claude loads it into the page you have open, and the app
    stays on its screen with its state. The link stays the same.
+6. Or mark the change on the page, also on a phone: choose **More Actions → Review Screen**, draw on
+   the app, write what to change and choose **Save**. Claude gets
+   [the notes](swiftui/README.md#send-notes-from-a-shared-page) as a comment, changes the app and
+   answers there.
 
 In a session on Tether itself, the skill is already there. The first preview takes several minutes.
-A page from Claude has no **Agent** connection and can't save a review for an agent, so describe the
-change in the chat instead. The [guide to the compiler](swiftui/README.md) has the commands and the
-limits.
+A page from Claude has no **Agent** connection, so Claude can't use the app in your tab. The
+[guide to the compiler](swiftui/README.md) has the commands and the limits.
 
 ## Use another simulator
 

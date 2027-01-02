@@ -3,17 +3,20 @@ import { test } from 'node:test';
 import { uprightToNative } from '../../Web/src/demo/geometry.ts';
 import { selectedDevice, target } from '../../Web/src/preview/agent.ts';
 import type { CodeView } from '../../Web/src/preview/appScreen.ts';
-import { pick, viewCode } from '../../Web/src/preview/code.ts';
+import { forgetNotes, pieces, sendNotes } from '../../Web/src/preview/claudeNotes.ts';
+import { markedView, pick, viewCode } from '../../Web/src/preview/code.ts';
 import type { PreviewDevice } from '../../Web/src/preview/device.ts';
 import { audit, describe, type Snapshot } from '../../Web/src/preview/elements.ts';
 import { display, pictureDensity, pointer, Screen, written } from '../../Web/src/preview/screen.ts';
 import { EditedApps, type EditsAnswer } from '../../Web/src/preview/followEdits.ts';
 import { editEvent, editNews, firstProblem, onEditNews, readEditNews, setEditNews } from '../../Web/src/preview/edits.ts';
+import { prepare } from '../../Web/src/preview/live.ts';
 import { ScreenNetwork } from '../../Web/src/preview/network.ts';
 import { usageForCode } from '../../Web/src/lib/hid.ts';
 import { inspectorTabs } from '../../Web/src/lib/tools.ts';
 import { DISPLAYS, displayOf, languageFor, lookNow, looks, otherLanguages, preferencesFor } from '../../Web/src/preview/looks.ts';
 import { previewEvent, previewRequest, previewTabs, recentEvents } from '../../Web/src/preview/diagnostics.ts';
+import { review } from '../../Web/src/preview/reviews.ts';
 import {
   displaySearch, layoutFor, runnerControls, viewerChange, reviewDocument, type Sheet, type Source,
 } from '../../Web/src/preview/preview.ts';
@@ -540,4 +543,91 @@ test('a look that does not exist is refused with what can be chosen', () => {
   assert.throws(() => preferencesFor(plain, { text_size: 'huge' }), /accessibility-large/);
   assert.throws(() => preferencesFor(plain, { language: 'Arabic please' }), /code such as/);
   assert.deepEqual(preferencesFor(plain, {}), plain);
+});
+
+test('a mark is about the view that it covers best', () => {
+  const view = (name: string, x: number, y: number, width: number, height: number): CodeView =>
+    ({ name, file: 'Home.swift', line: 1, mark: 1, frame: { x, y, width, height } });
+  const views = [view('Text', 40, 108, 60, 20), view('Button', 20, 100, 100, 36), view('VStack', 0, 0, 402, 800)];
+  assert.equal(markedView(views, { x: 12, y: 92, width: 118, height: 52 })?.name, 'Button', 'a box drawn around it');
+  assert.equal(markedView(views, { x: 42, y: 106, width: 50, height: 20 })?.name, 'Text');
+  assert.equal(markedView(views, { x: 10, y: 20, width: 380, height: 700 })?.name, 'VStack');
+  assert.equal(markedView([], { x: 0, y: 0, width: 1, height: 1 }), undefined);
+});
+
+test('notes on a shared page go to Claude, and later ones under the same comment', async t => {
+  const told: unknown[] = [], stored: Blob[] = [], picture = Promise.resolve(new Blob(['picture']));
+  let allowed = 'available', refusal: string | undefined, gone = '';
+  const answer = (name: string) => async (...args: any[]) => {
+    told.push([name, ...args]);
+    if (refusal) throw { code: refusal };
+    if (gone && [args[0], args[0].threadId].includes(gone)) throw { code: 'not_found' };
+    return { threadId: 'thread' };
+  };
+  const comments = { canSendToClaude: async () => allowed, anchorFor: async () => 'stage',
+    create: answer('create'), reply: answer('reply'), sendToClaude: answer('send') };
+  const assets = { upload: async (file: Blob) => { stored.push(file); return { id: 'a1' }; } };
+  const { window: page, document: tree } = globalThis;
+  t.after(() => { Object.assign(globalThis, { window: page, document: tree }); });
+  const claude = { use: async (name: string): Promise<unknown> => name === 'comments' ? comments : assets };
+  Object.assign(globalThis, { window: { claude }, document: { getElementById: () => ({}) } });
+  const none = Promise.resolve(null), sent = () => told.splice(0);
+
+  assert.match(await sendNotes('r1', 'Larger', picture), /^Sent to Claude/);
+  assert.deepEqual(sent(), [['send', { anchor: 'stage', text: 'Larger\n\nPicture with the marks: asset a1' }]]);
+  assert.equal(stored.length, 1);
+  await sendNotes('r1', 'Smaller', none);
+  assert.deepEqual(sent(), [['send', { threadId: 'thread', text: 'Smaller' }]]);
+  await sendNotes('r2', `${'a'.repeat(3000)}\n${'b'.repeat(3000)}`, none);
+  assert.deepEqual(sent().map(([name, first]: any) => [name, first.text[0], first.threadId]), [['create', 'a', undefined], ['send', 'b', 'thread']]);
+
+  // Someone deletes the comment, or the review, whose name the next one gets.
+  gone = 'thread';
+  assert.match(await sendNotes('r1', 'Green', none), /^Sent to Claude/);
+  assert.deepEqual(sent(), [['send', { threadId: 'thread', text: 'Green' }], ['send', { anchor: 'stage', text: 'Green' }]]);
+  gone = '';
+  forgetNotes('r1');
+  await sendNotes('r1', 'Another', none);
+  assert.deepEqual(sent(), [['send', { anchor: 'stage', text: 'Another' }]]);
+
+  allowed = 'writers_only';
+  assert.match(await sendNotes('r3', 'Blue', none), /for the owner/);
+  assert.deepEqual(sent(), [['create', { anchor: 'stage', text: 'Blue' }]]);
+  refusal = 'consent_required';
+  await assert.rejects(sendNotes('r4', 'Red', none), /Allow this page to comment/);
+  refusal = 'forbidden';
+  assert.match(await sendNotes('r5', 'Red', none), /on this page only/);
+  claude.use = async () => null;
+  assert.match(await sendNotes('r6', 'Red', none), /on this page only/);
+});
+
+test('a saved note keeps its line of code while its words change and it gets more marks', async t => {
+  const { window: page, location: address } = globalThis;
+  t.after(() => { Object.assign(globalThis, { window: page, location: address }); });
+  Object.assign(globalThis, { window: {}, location: new URL('http://localhost/') });
+  prepare({ kind: 'swift', name: 'App', build: 'b', reviewToken: null } as Source);
+  let line = 7;
+  const frame = { x: 0, y: 0, width: 402, height: 874 };
+  const device = {
+    sim: { id: 'sim', name: 'iPhone' }, display: display('phone', true, 'portrait'), logs: [],
+    screen: { request: async () => new Blob([JSON.stringify([{ name: 'Text', file: 'Home.swift', line, mark: line, frame }])]) },
+  } as unknown as PreviewDevice;
+  const context = { includeScreenshot: false, includeCrops: false, includeElements: true };
+  const save = async (shapes: object[], args = {}) =>
+    JSON.parse((await review(device, 'save_review', { notes: [{ text: 'A note', shapes }], context, ...args })).text);
+  const words = { kind: 'text', at: { x: 20, y: 40 }, text: 'Larger', color: '#ff3b30' };
+  const saved = await save([words]);
+  assert.equal(saved.notes[0].code, 'Text in Home.swift:7');
+  // The app shows something else by now, and the note is still about what it was drawn on.
+  line = 9;
+  const edit = { review_id: saved.id, edit_token: saved.editToken };
+  const edited = await save([{ ...words, text: 'Much larger' }, { kind: 'rect', frame: { x: 1, y: 1, width: 9, height: 9 }, color: '#ff3b30' }], edit);
+  assert.equal(edited.notes[0].code, 'Text in Home.swift:7');
+});
+
+test('a long note is split without losing or breaking a character', () => {
+  const line = '😀'.repeat(40);
+  const parts = pieces(`One\nTwo\n${line}\nEnd`, 64);
+  assert.ok(parts.every(part => new TextEncoder().encode(part).length <= 64));
+  assert.equal(parts.join('').replaceAll('\n', ''), `OneTwo${line}End`);
 });

@@ -2383,8 +2383,10 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
     setReviewDraftRequest(resolvedRequest);
     setReviewLimits(undefined);
     setReviewActive(true);
-    setToolsOpen(true);
-    try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
+    // On a phone, the inspector would leave the screen too small to draw on.
+    const narrow = matchMedia(COMPACT_LAYOUT).matches;
+    setToolsOpen(!narrow);
+    if (!narrow) try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
     setToolsTabRequest({ id: 'review' });
 
     const isStillCurrent = () => isSavedReviewEditCurrent(session, currentReviewSnapshot());
@@ -2587,10 +2589,10 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
       if (request) {
         removeLocalReviewPending(request.id);
       }
-      if (isUpdate) showToast(saved ? `Review ${saved.id} Updated.` : 'Review Updated.');
+      if (isUpdate) showToast(saved?.sent || (saved ? `Review ${saved.id} Updated.` : 'Review Updated.'));
       else if (outcomeKind === 'approved') showToast('Review Approved.');
       else if (outcomeKind === 'declined') showToast('Review Declined.');
-      else showToast(saved ? `Review ${saved.id} Saved.` : 'Review Saved.');
+      else showToast(saved?.sent || (saved ? `Review ${saved.id} Saved.` : 'Review Saved.'));
       return saved;
     } finally {
       if (submittingReview.current === expected) {
@@ -3694,6 +3696,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
                 onCancelAddRegion={() => setReviewAddingToId(null)}
                 onCloseEditor={() => setReviewEditingId(null)}
                 onDone={endReview}
+                savesHere={!inspectorShown}
                 onApprove={() => void submitReview('approved', reviewDraftRequest?.id ?? null)}
                 onSend={() => void submitReview('submitted', reviewEditingReviewId ? undefined : (reviewDraftRequest?.id ?? null))}
                 onDecline={() => void submitReview('declined', reviewDraftRequest?.id ?? null)}
