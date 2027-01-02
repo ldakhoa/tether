@@ -1,0 +1,14 @@
+{
+  "name": "tether-devices",
+  "version": "1.0.0",
+  "description": "Set up Tether, the all-in-one device app for the Mac, and let Claude use it to see, drive and debug apps on iOS simulators, Android emulators and real iPhones, iPads and Android devices.",
+  "author": {
+    "name": "Tether contributors",
+    "url": "https://github.com/ldakhoa/tether"
+  },
+  "homepage": "https://tethercli.space/",
+  "repository": "https://github.com/ldakhoa/tether",
+  "license": "GPL-3.0-only",
+  "icon": "./icon.png",
+  "keywords": ["ios", "android", "simulator", "emulator", "mobile", "testing"]
+}

@@ -265,6 +265,8 @@ package until approval.
   `SimulatorSandbox` shows what an app in a simulator reaches on the Mac, with and without a sandbox;
   `BaselineTiming` compares how fast a lease gets a device from a recipe and from a saved device;
   `fleet-docs` builds the VitePress documentation site for Tether Fleet;
+  `tether-devices-plugin` is the plugin for Claude's directory, one skill that helps people set up
+  Tether;
   `tether-preview` opens a SwiftUI app in Tether without a Mac, and holds its compiler and the
   Claude Code and Codex plugins;
   `panel-preview` builds the optional helper that starts and stops CoreDevice display streams
