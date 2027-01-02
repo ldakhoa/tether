@@ -196,6 +196,20 @@ app keeps its state. An agent asks for one look with the `display`, `appearance`
 
 An app with an application delegate or a UIKit start is opened again for another language.
 
+## Compare two versions in pictures
+
+```sh
+./build.py pictures path/to/App changes --before path/to/the/earlier/App --look light dark
+```
+
+This writes a picture of the app's first screen and of each `#Preview` that is not the same in both
+versions, and `index.html`, which shows them beside each other. Without `--before`, it writes every
+picture. It needs Playwright and Chromium or Chrome. On GitHub, an action does this for
+[each pull request](../../../docs/preview-pull-requests.md) and shows the pictures in a comment.
+
+Each picture comes from a page of its own, where time and random numbers are always the same
+([still.js](pictures/still.js)).
+
 ## Find the code of a view
 
 Choose **Select View** in the inspector's **Code** tab, and then a view on the screen. The tab lists that
@@ -285,7 +299,7 @@ page. In Live mode an agent reads the same notes, also with their lines of code,
 
 ```sh
 cd Tools/tether-preview/swiftui
-python3 -B -m unittest test_build test_hot test_packages
+python3 -B -m unittest test_build test_hot test_packages test_pictures
 node --test viewer.test.mjs
 ```
 

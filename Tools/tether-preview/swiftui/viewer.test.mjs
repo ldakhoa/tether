@@ -261,3 +261,44 @@ test('a preview that stops says so, and the next one opens', async () => {
   assert.equal((await show('Fine', 2)).status, 200);
   assert.deepEqual(told, ['open Broken:1', 'open Fine:2', 'preview Fine:2']);
 });
+
+test('an app whose picture is taken has the same time and the same random numbers each time', async () => {
+  const code = await readFile(new URL('./pictures/still.js', import.meta.url), 'utf8');
+  async function run(busy) {
+    const seen = [], listeners = {};
+    const window = {
+      Date, Image: class {}, performance: {}, crypto: {}, Math: Object.create(Math), setTimeout, Map, Set, Promise,
+      requestAnimationFrame() {}, reportError: error => seen.push(error.message),
+      document: { addEventListener: (type, heard) => { listeners[type] = heard; } },
+    };
+    window.window = window;
+    runInNewContext(code, window);
+    const began = window.Date.now();
+    // How many frames an app needs to open is up to the computer. They take no time.
+    await new Promise(opened => {
+      const frame = left => window.requestAnimationFrame(now => {
+        assert.equal(now, 0);
+        if (left) return frame(left - 1);
+        listeners.swiftuiwebready();
+        opened();
+      });
+      frame(busy);
+    });
+    const animate = now => { seen.push(Math.round(now)); if (now < 60) window.requestAnimationFrame(animate); };
+    window.requestAnimationFrame(animate);
+    // The page's own clock, not the computer's.
+    const { setTimeout: later } = window;
+    later(name => seen.push(name), 40, 'later');
+    later(name => seen.push(name), 20, 'sooner');
+    later(() => { throw new Error('stopped'); }, 30);
+    const never = later(() => seen.push('never'), 10);
+    window.clearTimeout(never);
+    const every = window.setInterval(() => { seen.push('again'); if (seen.length > 8) window.clearInterval(every); }, 25);
+    await window.tetherPass(100);
+    return [...seen, new window.Date().getTime() - began, new window.Date(5).getTime(), window.Math.random(),
+      ...window.crypto.getRandomValues(new Uint8Array(4))];
+  }
+  const first = await run(1);
+  assert.deepEqual(first.slice(0, 11), [17, 'sooner', 'again', 'stopped', 33, 'later', 'again', 50, 67, 'again', 100]);
+  assert.deepEqual(await run(9), first);
+});

@@ -33,12 +33,25 @@ struct StayView: View {
             .navigationTitle("Lakeside Cabin")
         }
         .sheet(isPresented: $reserved) {
-            VStack(spacing: 16) {
-                Image(systemName: "checkmark.circle.fill").font(.largeTitle)
-                Text("See you soon, \(guest)").font(.title2)
-                Button("Done") { reserved = false }
-            }
-            .padding()
+            ReservedView(guest: guest) { reserved = false }
         }
     }
+}
+
+struct ReservedView: View {
+    let guest: String
+    let done: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "checkmark.circle.fill").font(.largeTitle)
+            Text("See you soon, \(guest)").font(.title2)
+            Button("Done", action: done)
+        }
+        .padding()
+    }
+}
+
+#Preview("Reserved") {
+    ReservedView(guest: "Robin") {}
 }

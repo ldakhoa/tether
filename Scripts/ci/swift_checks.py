@@ -31,10 +31,10 @@ READ_BY_TESTS = {
 }
 # What no Swift test reaches: other workflows check it, most of them on Linux.
 NO_SWIFT = re.compile(r"""
-    docs/ | \.claude/ | \.github/ISSUE_TEMPLATE/ | \.github/actions/fleet-flow/
+    docs/ | \.claude/ | \.github/ISSUE_TEMPLATE/ | \.github/actions/(fleet-flow|preview-pictures|preview-comment)/
     | \.github/workflows/(?!swift\.yml$|fleet-host\.yml$)
     | Fleet/(?!Web/) | Scripts/fixtures/ | Scripts/check-rules\.mjs$
-    | Tools/(tether-middleware|tether-distribution|fleet-docs)/
+    | Tools/(tether-middleware|tether-distribution|fleet-docs|tether-preview)/
     | Packages/TetherRemote/Tests/Web/
     | Core/crates/[^/]+/(tests|web)/
     | [^/]+\.md$ | (Core|Fleet|Packages/[^/]+|Core/crates/[^/]+|Tools/[^/]+)/README\.md$

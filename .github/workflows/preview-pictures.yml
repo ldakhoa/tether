@@ -1,0 +1,56 @@
+# Shows what a pull request changes on the screens of the small app in Tools/tether-preview, with the
+# two actions that any repository can use for its own app (docs/preview-pull-requests.md).
+name: Preview pictures
+
+on:
+  pull_request:
+    paths:
+      - "Tools/tether-preview/swiftui/**"
+      - ".github/actions/preview-pictures/**"
+      - ".github/actions/preview-comment/**"
+      - ".github/workflows/preview-pictures.yml"
+  # Only keeps the runtime, for the pull requests after it.
+  push:
+    branches: [main]
+    paths:
+      - "Tools/tether-preview/swiftui/**"
+      - ".github/actions/preview-pictures/**"
+      - ".github/actions/preview-comment/**"
+      - ".github/workflows/preview-pictures.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-pictures-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pictures:
+    name: Pictures of the sample app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/preview-pictures
+        with:
+          app: Tools/tether-preview/swiftui/sample/Stay.swift
+          looks: light dark
+
+  comment:
+    name: Comment with the pictures
+    if: github.event_name == 'pull_request'
+    needs: pictures
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/preview-comment
