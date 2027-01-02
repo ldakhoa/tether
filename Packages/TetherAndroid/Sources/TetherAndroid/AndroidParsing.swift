@@ -35,16 +35,6 @@ public enum AndroidParsing {
         return result
     }
 
-    /// Lines of `getprop`: `[ro.build.version.release]: [10]`.
-    public static func systemProperties(_ text: String) -> [String: String] {
-        var result: [String: String] = [:]
-        for line in text.split(whereSeparator: \.isNewline) {
-            guard let match = line.firstMatch(of: /^\[([^\]]+)\]:\s*\[(.*)\]\s*$/) else { continue }
-            result[String(match.1)] = String(match.2)
-        }
-        return result
-    }
-
     /// The Android release for an API level, for when the device is not running to ask.
     public static func androidVersion(apiLevel: Int) -> String {
         let releases: [Int: String] = [

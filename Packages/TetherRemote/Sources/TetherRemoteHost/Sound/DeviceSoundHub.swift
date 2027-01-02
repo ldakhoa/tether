@@ -20,7 +20,6 @@ public actor DeviceSoundHub {
         public static let realDevice = "Tether does not capture the sound of a real device."
         public static let noCapture = "Tether cannot capture this device's sound."
         public static let notRunning = "The device is not running."
-        public static let encoderMissing = "This Mac could not start its sound encoder."
     }
 
     private let registry: DeviceRegistry

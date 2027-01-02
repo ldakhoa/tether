@@ -482,11 +482,7 @@ struct AVDTests {
         #expect(!SystemImage(path: "", apiLevel: 35, tag: "", tagDisplay: "", abi: incompatible).runsNatively)
     }
 
-    @Test func systemProperties() throws {
-        let properties = AndroidParsing.systemProperties(try Fixture.text("getprop.txt"))
-        #expect(properties["ro.build.version.release"] == "10")
-        #expect(properties["ro.build.version.sdk"] == "29")
-        #expect(properties["sys.boot_completed"] == "1")
+    @Test func androidVersions() {
         #expect(AndroidParsing.androidVersion(apiLevel: 29) == "10")
         #expect(AndroidParsing.androidVersion(apiLevel: 99) == "API 99")
     }
