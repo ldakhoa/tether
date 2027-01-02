@@ -199,6 +199,14 @@ impl DeviceSession for UprightSession {
         self.inner.check_auto_replacement(text).await
     }
 
+    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<i32>> {
+        self.inner.auto_replacement_target(text).await
+    }
+
+    async fn replace_text_in_app(&self, text: &str, process_id: i32) -> DeviceResult<()> {
+        self.inner.replace_text_in_app(text, process_id).await
+    }
+
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
         self.inner.type_text(text).await
     }

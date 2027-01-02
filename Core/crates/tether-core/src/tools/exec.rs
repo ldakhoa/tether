@@ -974,7 +974,8 @@ impl Executor<'_> {
             } => {
                 let before = session.ui_tree().await.ok();
                 let automatic = *clear && *typing == TypingRoute::Auto && hardware.is_none();
-                self.before_typing(session, &device.id, automatic.then_some(text))
+                let target = self
+                    .before_typing(session, &device.id, automatic.then_some(text))
                     .await?;
                 type_text(
                     session,
@@ -982,6 +983,7 @@ impl Executor<'_> {
                     text,
                     hardware.as_ref(),
                     *typing,
+                    target,
                     *submit,
                     *clear,
                     &mut after,
@@ -2140,12 +2142,17 @@ impl Executor<'_> {
                 };
                 pause(focus).await?;
                 let replace = field.clear && needs_clear;
-                self.before_typing(session, device_id, replace.then_some(&field.text))
+                let target = self
+                    .before_typing(session, device_id, replace.then_some(&field.text))
                     .await?;
-                if replace {
-                    clear_with_layout(session, KeyboardLayout::Us, self, device_id).await?;
+                if let Some(pid) = target {
+                    session.replace_text_in_app(&field.text, pid).await?;
+                } else {
+                    if replace {
+                        clear_with_layout(session, KeyboardLayout::Us, self, device_id).await?;
+                    }
+                    session.type_text(&field.text).await?;
                 }
-                session.type_text(&field.text).await?;
                 Ok(format!(
                     "Filled {name} with {}.",
                     shown_text(&field.text, secret)
@@ -2243,10 +2250,10 @@ impl Executor<'_> {
         session: &dyn DeviceSession,
         device_id: &str,
         replacement: Option<&str>,
-    ) -> Result<(), ToolFailure> {
+    ) -> Result<Option<i32>, ToolFailure> {
         let ready = match replacement {
-            Some(text) => session.check_auto_replacement(text).await,
-            None => Ok(()),
+            Some(text) => session.auto_replacement_target(text).await,
+            None => Ok(None),
         };
         self.before_input(device_id).await?;
         ready.map_err(ToolFailure::from)
@@ -3103,6 +3110,7 @@ async fn type_text(
     text: &str,
     hardware: Option<&HardwareText>,
     typing: TypingRoute,
+    replacement_target: Option<i32>,
     submit: bool,
     clear: bool,
     observed: &mut Option<UiElement>,
@@ -3141,6 +3149,8 @@ async fn type_text(
                 }
             })
             .await?;
+    } else if let Some(pid) = replacement_target {
+        session.replace_text_in_app(text, pid).await?;
     } else if clear && typing == TypingRoute::Direct {
         // Only the app can say whether it accepts a direct edit. Never send Delete first.
         session
@@ -3209,9 +3219,10 @@ async fn type_text(
             "Sent the keystrokes for {shown}. This device cannot report which element has keyboard focus and the screen could not be read to check, so it is not confirmed that any field received the text."
         )
     };
-    let sentence = if clear && typing == TypingRoute::Direct && !dropped {
+    let in_app = typing == TypingRoute::Direct || replacement_target.is_some();
+    let sentence = if clear && in_app && !dropped {
         "Replaced the focused field.".to_owned()
-    } else if clear && !text.is_empty() && typing != TypingRoute::Direct {
+    } else if clear && !text.is_empty() && !in_app {
         format!("Cleared the field first. {sentence}")
     } else {
         sentence

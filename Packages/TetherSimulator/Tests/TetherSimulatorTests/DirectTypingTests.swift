@@ -32,11 +32,10 @@ struct DirectTypingTests {
     }
 
     @Test func distinguishesAnUnreachableHelperFromAnUnfocusedField() {
-        let warning = "If you used clear with auto or fill, the field may already be empty."
-        #expect(throws: DeviceError.operationFailed("Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input. \(warning)")) {
+        #expect(throws: DeviceError.operationFailed("Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input.")) {
             try DirectTyping.confirm(.helperUnavailable, sandboxed: true)
         }
-        #expect(throws: DeviceError.operationFailed("Tether could not connect to the app's typing helper. Launch the app through Tether. \(warning)")) {
+        #expect(throws: DeviceError.operationFailed("Tether could not connect to the app's typing helper. Launch the app through Tether.")) {
             try DirectTyping.confirm(.helperUnavailable)
         }
         #expect(throws: DeviceError.operationFailed("Launch the app through Tether and focus an editable field for direct typing.")) {

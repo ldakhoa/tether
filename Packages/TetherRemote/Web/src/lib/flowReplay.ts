@@ -351,8 +351,8 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
           if (response.reason === 'typing-focus') result.message = 'Focus a field in an app enabled for direct typing on this Mac.';
           if (response.reason === 'typing-unsupported') result.message = 'Direct typing requires a native text field or text view.';
           if (response.reason === 'typing-unavailable') result.message = 'Launch the app through Tether and focus an editable field for direct typing.';
-          if (response.reason === 'typing-helper-unavailable') result.message = "Tether could not connect to the app's typing helper. Launch the app through Tether. If you used clear with auto or fill, the field may already be empty.";
-          if (response.reason === 'typing-sandbox') result.message = "Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input. If you used clear with auto or fill, the field may already be empty.";
+          if (response.reason === 'typing-helper-unavailable') result.message = "Tether could not connect to the app's typing helper. Launch the app through Tether.";
+          if (response.reason === 'typing-sandbox') result.message = "Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input.";
           if (response.reason === 'typing-unknown') result.message = 'Direct typing was not confirmed. Check the field before trying again.';
         }
       } else if (mode === 'verify' && press?.expect && result.evidence.reach && result.evidence.effect === 'failed') {

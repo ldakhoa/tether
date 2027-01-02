@@ -190,6 +190,11 @@ public protocol DeviceSession: AnyObject, Sendable {
     func press(_ keystroke: Keystroke) async throws
     /// Refuse an unsupported automatic replacement before the caller clears the field. Sends no input.
     func checkAutoReplacement(_ text: String) async throws
+    /// Returns the foreground process that can replace the field in one edit. A nil result
+    /// keeps the usual keyboard or paste route. A refusal throws before any input.
+    func autoReplacementTarget(_ text: String) async throws -> Int32?
+    /// Replace the focused field only if the checked process still owns it. Never clear first.
+    func replaceTextInApp(_ text: String, processID: Int32) async throws
     /// Types into whatever has keyboard focus on the device. The default covers the US keyboard
     /// layout; a backend that can enter any text (accents, emoji, CJK) overrides it.
     func typeText(_ text: String) async throws
@@ -459,6 +464,15 @@ extension DeviceSession {
     }
 
     public func checkAutoReplacement(_ text: String) async throws {}
+
+    public func autoReplacementTarget(_ text: String) async throws -> Int32? {
+        try await checkAutoReplacement(text)
+        return nil
+    }
+
+    public func replaceTextInApp(_ text: String, processID: Int32) async throws {
+        throw DeviceError.unsupported("replacing text in an app")
+    }
 
     public func typeText(_ text: String, route: TypingRoute) async throws {
         guard route == .keys else {

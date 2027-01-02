@@ -27,8 +27,13 @@ const DIRECT_FOCUS: &str = "Focus a field in an app enabled for direct typing on
 const DIRECT_UNSUPPORTED: &str = "Direct typing requires a native text field or text view.";
 const DIRECT_UNAVAILABLE: &str =
     "Launch the app through Tether and focus an editable field for direct typing.";
-const DIRECT_HELPER_UNAVAILABLE: &str = "Tether could not connect to the app's typing helper. Launch the app through Tether. If you used clear with auto or fill, the field may already be empty.";
-const DIRECT_SANDBOX: &str = "Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input. If you used clear with auto or fill, the field may already be empty.";
+const DIRECT_HELPER_UNAVAILABLE: &str =
+    "Tether could not connect to the app's typing helper. Launch the app through Tether.";
+const DIRECT_SANDBOX: &str =
+    "Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input.";
+// A standalone client can talk to a host that still clears the field first.
+const LEGACY_DIRECT_HELPER_UNAVAILABLE: &str = "Tether could not connect to the app's typing helper. Launch the app through Tether. If you used clear with auto or fill, the field may already be empty.";
+const LEGACY_DIRECT_SANDBOX: &str = "Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input. If you used clear with auto or fill, the field may already be empty.";
 const DIRECT_UNKNOWN: &str =
     "Direct typing was not confirmed. Check the field before trying again.";
 
@@ -49,7 +54,9 @@ pub fn paste_warning(tool: &str, message: &str) -> Option<&'static str> {
         ("type_text", DIRECT_UNSUPPORTED) => Some(DIRECT_UNSUPPORTED),
         ("type_text", DIRECT_UNAVAILABLE) => Some(DIRECT_UNAVAILABLE),
         ("type_text", DIRECT_HELPER_UNAVAILABLE) => Some(DIRECT_HELPER_UNAVAILABLE),
+        ("type_text", LEGACY_DIRECT_HELPER_UNAVAILABLE) => Some(LEGACY_DIRECT_HELPER_UNAVAILABLE),
         ("type_text", DIRECT_SANDBOX) => Some(DIRECT_SANDBOX),
+        ("type_text", LEGACY_DIRECT_SANDBOX) => Some(LEGACY_DIRECT_SANDBOX),
         ("type_text", DIRECT_UNKNOWN) => Some(DIRECT_UNKNOWN),
         ("type_text", DIRECT_NOT_LISTED) => Some(DIRECT_NOT_LISTED),
         ("type_text", DIRECT_ELSEWHERE) => Some(DIRECT_ELSEWHERE),

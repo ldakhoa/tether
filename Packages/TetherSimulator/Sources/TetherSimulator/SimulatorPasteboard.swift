@@ -327,9 +327,13 @@ extension SimulatorSession {
     }
 
     public func checkAutoReplacement(_ text: String) async throws {
+        _ = try await autoReplacementTarget(text)
+    }
+
+    public func autoReplacementTarget(_ text: String) async throws -> Int32? {
         try checkOpen()
         try Task.checkCancellation()
-        try await DirectTyping.checkReplacement(
+        return try await DirectTyping.checkReplacement(
             text, policy: directTyping, sandboxed: capabilities.contains(.sandboxed), clipboard: clipboardAccess
         ) { try await self.foregroundApp() }
     }

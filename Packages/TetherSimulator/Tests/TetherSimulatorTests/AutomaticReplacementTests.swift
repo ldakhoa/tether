@@ -18,8 +18,9 @@ struct AutomaticReplacementTests {
                 try await DirectTyping.checkReplacement("Café", policy: nil, sandboxed: sandboxed, clipboard: synced) { nil }
             }
             let separate = SimulatorClipboardAccess(platform: .iPadOS) { false }
-            try await DirectTyping.checkReplacement("Café", policy: nil, sandboxed: sandboxed, clipboard: separate) { nil }
-            try await DirectTyping.checkReplacement("OK", policy: nil, sandboxed: sandboxed, clipboard: synced) { nil }
+            let paste = try await DirectTyping.checkReplacement("Café", policy: nil, sandboxed: sandboxed, clipboard: separate) { nil }
+            let keys = try await DirectTyping.checkReplacement("OK", policy: nil, sandboxed: sandboxed, clipboard: synced) { nil }
+            #expect(paste == nil && keys == nil)
         }
     }
 
@@ -28,16 +29,36 @@ struct AutomaticReplacementTests {
         for app: AppInfo? in [
             AppInfo(bundleID: "dev.other", name: "Other", processID: 2),
             AppInfo(bundleID: "dev.native", name: "System", isSystemApp: true, processID: 3),
+            AppInfo(bundleID: "dev.native", name: "Invalid process", processID: 0),
             AppInfo(bundleID: "dev.native", name: "No process"), nil,
         ] {
             await #expect(throws: focus) {
                 try await DirectTyping.checkReplacement("đổi", policy: policy, sandboxed: false, clipboard: clipboard) { app }
             }
         }
+    }
+
+    @Test func onlyApprovedInAppEditsReturnAProcessAndReplaceOnce() async throws {
+        let policy = try #require(DirectTyping("dev.native", webApps: "dev.web"))
         let native = AppInfo(bundleID: "dev.native", name: "Native", processID: 1)
         let web = AppInfo(bundleID: "dev.web", name: "Web", processID: 2)
-        try await DirectTyping.checkReplacement("đổi", policy: policy, sandboxed: false, clipboard: clipboard) { native }
-        try await DirectTyping.checkReplacement("abcd", policy: policy, sandboxed: false, clipboard: clipboard) { web }
+        for (text, app, isWeb) in [("đổi", native, false), ("東京🙂", web, true), ("abcd", web, true)] {
+            let target = try await DirectTyping.checkReplacement(text, policy: policy, sandboxed: false, clipboard: clipboard) { app }
+            let pid = try #require(target)
+            #expect(pid == app.processID)
+            var calls = 0
+            try await DirectTyping.replaceInApp(text, processID: pid, policy: policy, sandboxed: false) {
+                app
+            } replace: { bundle, useWeb in
+                calls += 1
+                #expect(bundle == app.bundleID)
+                #expect(useWeb == isWeb)
+                return .changed
+            }
+            #expect(calls == 1)
+        }
+        let keys = try await DirectTyping.checkReplacement("abcd", policy: policy, sandboxed: false, clipboard: clipboard) { native }
+        #expect(keys == nil)
     }
 
     @Test func aSandboxCannotUseDirectTypingForNonKeyboardText() async throws {
@@ -74,13 +95,57 @@ struct AutomaticReplacementTests {
     }
 
     @Test func aPreviousCheckDoesNotAuthorizeTheNextApp() async throws {
-        let policy = try #require(DirectTyping("dev.native"))
-        let app = AppInfo(bundleID: "dev.native", name: "Native", processID: 1)
-        try await DirectTyping.checkReplacement("東京", policy: policy, sandboxed: false, clipboard: clipboard) { app }
-        await #expect(throws: focus) {
-            try await policy.automaticTarget(for: "東京", keyboard: false) {
-                AppInfo(bundleID: "dev.other", name: "Other", processID: 2)
+        let policy = try #require(DirectTyping("dev.native", webApps: "dev.web"))
+        let original = AppInfo(bundleID: "dev.native", name: "Native", processID: 1)
+        let target = try await DirectTyping.checkReplacement("東京", policy: policy, sandboxed: false, clipboard: clipboard) { original }
+        let pid = try #require(target)
+        for app: AppInfo? in [
+            AppInfo(bundleID: "dev.native", name: "Relaunched", processID: 2),
+            AppInfo(bundleID: "dev.web", name: "Also allowed", processID: 3),
+            AppInfo(bundleID: "dev.other", name: "Other", processID: 4), nil,
+        ] {
+            await #expect(throws: focus) {
+                try await DirectTyping.replaceInApp("東京", processID: pid, policy: policy, sandboxed: false) {
+                    app
+                } replace: { _, _ in
+                    Issue.record("The foreground process changed.")
+                    return .changed
+                }
             }
         }
+        let routes: [(String, DirectTyping?)] = [("東京", nil), ("東京", DirectTyping("dev.other")), ("1234", policy)]
+        for (text, current) in routes {
+            await #expect(throws: focus) {
+                try await DirectTyping.replaceInApp(text, processID: pid, policy: current, sandboxed: false) {
+                    original
+                } replace: { _, _ in
+                    Issue.record("The app no longer qualifies for this route.")
+                    return .changed
+                }
+            }
+        }
+        await #expect(throws: refusal) {
+            try await DirectTyping.replaceInApp("東京", processID: pid, policy: policy, sandboxed: true) {
+                Issue.record("Sandboxed input must stop before a foreground lookup.")
+                return original
+            } replace: { _, _ in
+                Issue.record("Sandboxed input reached the helper.")
+                return .changed
+            }
+        }
+    }
+
+    @Test func anUnconfirmedReplacementIsNeverRetried() async throws {
+        let app = AppInfo(bundleID: "dev.native", name: "Native", processID: 1)
+        var calls = 0
+        await #expect(throws: DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")) {
+            try await DirectTyping.replaceInApp("東京", processID: 1, policy: DirectTyping("dev.native"), sandboxed: false) {
+                app
+            } replace: { _, _ in
+                calls += 1
+                return .unknown
+            }
+        }
+        #expect(calls == 1)
     }
 }

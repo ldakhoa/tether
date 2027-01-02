@@ -453,6 +453,18 @@ pub trait DeviceSession: Send + Sync {
         Ok(())
     }
 
+    /// Return the app process that can replace the whole field in one edit, or use the
+    /// ordinary keyboard path. Reject unsupported input before either path sends anything.
+    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<i32>> {
+        self.check_auto_replacement(text).await?;
+        Ok(None)
+    }
+
+    /// Recheck the selected process before dispatch. Never fall back to deletion or typing.
+    async fn replace_text_in_app(&self, _text: &str, _process_id: i32) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("in-app replacement".into()))
+    }
+
     /// Types into whatever has keyboard focus.
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
         let Some(strokes) = keystrokes_for(text) else {

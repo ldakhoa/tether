@@ -2,7 +2,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -19,6 +19,7 @@ use tether_core::testing::{FakeBackend, FakeEvent, FakeSession};
 struct Form {
     phone: Arc<FakeSession>,
     selected: AtomicBool,
+    app_edits: AtomicUsize,
     lose_reply: bool,
 }
 
@@ -51,7 +52,32 @@ impl DeviceSession for Form {
     }
 
     async fn check_auto_replacement(&self, text: &str) -> DeviceResult<()> {
+        if matches!(text, "é0" | "Đặng") {
+            return Ok(());
+        }
         self.phone.check_auto_replacement(text).await
+    }
+
+    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<i32>> {
+        self.check_auto_replacement(text).await?;
+        Ok(matches!(text, "é0" | "Đặng").then_some(42))
+    }
+
+    async fn replace_text_in_app(&self, text: &str, process_id: i32) -> DeviceResult<()> {
+        assert_eq!(process_id, 42);
+        self.app_edits.fetch_add(1, Ordering::Relaxed);
+        if text == "é0" {
+            return Err(DeviceError::OperationFailed("App refused the edit.".into()));
+        }
+        let mut tree = self.ui_tree().await?;
+        let field = tree
+            .children
+            .iter_mut()
+            .find(|field| !field.traits.is_empty())
+            .unwrap();
+        field.value = Some(text.into());
+        self.phone.set_ui_tree(tree);
+        Ok(())
     }
 
     async fn press(&self, stroke: Keystroke) -> DeviceResult<()> {
@@ -95,7 +121,7 @@ impl DeviceBackend for Backend {
     }
 }
 
-fn form(lose_reply: bool) -> (Harness, Arc<FakeSession>) {
+fn form(lose_reply: bool) -> (Harness, Arc<FakeSession>, Arc<Form>) {
     let phone = FakeBackend::new().fake_session("FAKE-IPHONE").unwrap();
     let field = |label: &str, y: f64, value: &str| {
         UiElement::new("TextField", Rect::new(20., y, 300., 40.))
@@ -113,13 +139,14 @@ fn form(lose_reply: bool) -> (Harness, Arc<FakeSession>) {
     let form = Arc::new(Form {
         phone: phone.clone(),
         selected: AtomicBool::new(false),
+        app_edits: AtomicUsize::new(0),
         lose_reply,
     });
     let harness = Harness::with(vec![], |host| {
-        host.registry = DeviceRegistry::new(vec![Arc::new(Backend(form))]);
+        host.registry = DeviceRegistry::new(vec![Arc::new(Backend(form.clone()))]);
         host.command_timeout = Some(Duration::from_secs(10));
     });
-    (harness, phone)
+    (harness, phone, form)
 }
 
 async fn values(phone: &FakeSession) -> Vec<String> {
@@ -135,7 +162,7 @@ async fn values(phone: &FakeSession) -> Vec<String> {
 
 #[tokio::test(start_paused = true)]
 async fn a_rejected_second_replacement_leaves_its_value_and_reports_only_the_first_edit() {
-    let (h, phone) = form(false);
+    let (h, phone, _) = form(false);
     let failure = h
         .call(
             "fill",
@@ -183,7 +210,7 @@ async fn a_rejected_second_replacement_leaves_its_value_and_reports_only_the_fir
 #[tokio::test(start_paused = true)]
 async fn only_a_focused_field_receives_select_all_delete_and_the_replacement() {
     for route in ["auto", "keys"] {
-        let (h, phone) = form(false);
+        let (h, phone, _) = form(false);
         let args = json!({"text":"ab","typing":route,"clear":true});
         let failure = h.call("type_text", args.clone()).await.unwrap_err();
         assert!(
@@ -200,7 +227,7 @@ async fn only_a_focused_field_receives_select_all_delete_and_the_replacement() {
 
 #[tokio::test(start_paused = true)]
 async fn a_lost_typing_reply_calls_for_a_fresh_read_without_a_second_edit_or_submit() {
-    let (h, phone) = form(true);
+    let (h, phone, _) = form(true);
     h.text("tap", json!({"label":"Name"})).await;
     let failure = h
         .call("type_text", json!({"text":"b","clear":true,"submit":true}))
@@ -232,4 +259,38 @@ async fn a_lost_typing_reply_calls_for_a_fresh_read_without_a_second_edit_or_sub
             HidKey(5)
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_can_refuse_an_automatic_replacement_before_any_delete() {
+    for tool in ["type_text", "fill"] {
+        let (h, phone, app) = form(false);
+        h.text("tap", json!({"label":"Name"})).await;
+        let args = |text: &str, submit: bool| {
+            if tool == "fill" {
+                json!({"fields":[{"label":"Name","text":text,"clear":true}],"submit":submit})
+            } else {
+                json!({"text":text,"clear":true,"submit":submit})
+            }
+        };
+        let error = h.call(tool, args("é0", true)).await.unwrap_err();
+        assert_eq!(values(&phone).await, ["old", "kept", "untouched"]);
+        assert!(
+            error.to_string().contains("App refused the edit."),
+            "{error}"
+        );
+        assert_eq!(app.app_edits.load(Ordering::Relaxed), 1);
+        let reply = h.text(tool, args("Đặng", false)).await;
+        if tool == "type_text" {
+            assert_eq!(reply, "Replaced the focused field.");
+        }
+        assert_eq!(values(&phone).await, ["Đặng", "kept", "untouched"]);
+        assert_eq!(app.app_edits.load(Ordering::Relaxed), 2);
+        assert!(
+            phone
+                .events()
+                .iter()
+                .all(|e| matches!(e, FakeEvent::Touch(..)))
+        );
+    }
 }

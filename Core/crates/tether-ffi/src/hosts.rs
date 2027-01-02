@@ -386,7 +386,12 @@ pub trait FfiSessionHost: Send + Sync {
 
     async fn send_key(&self, key: u16, phase: FfiKeyPhase) -> Result<(), FfiDeviceError>;
     async fn press(&self, keystroke: FfiKeystroke) -> Result<(), FfiDeviceError>;
-    async fn check_auto_replacement(&self, text: String) -> Result<(), FfiDeviceError>;
+    async fn check_auto_replacement(&self, text: String) -> Result<Option<i32>, FfiDeviceError>;
+    async fn replace_text_in_app(
+        &self,
+        text: String,
+        process_id: i32,
+    ) -> Result<(), FfiDeviceError>;
     async fn type_text(&self, text: String) -> Result<(), FfiDeviceError>;
     async fn type_text_routed(
         &self,
@@ -978,10 +983,22 @@ impl DeviceSession for SessionAdapter {
     }
 
     async fn check_auto_replacement(&self, text: &str) -> DeviceResult<()> {
-        if self.device().kind == DeviceKind::Simulator {
-            self.0.check_auto_replacement(text.to_owned()).await?;
+        self.auto_replacement_target(text).await.map(|_| ())
+    }
+
+    async fn auto_replacement_target(&self, text: &str) -> DeviceResult<Option<i32>> {
+        if self.device().kind != DeviceKind::Simulator {
+            return Ok(None);
         }
-        Ok(())
+        Ok(self.0.check_auto_replacement(text.to_owned()).await?)
+    }
+
+    async fn replace_text_in_app(&self, text: &str, process_id: i32) -> DeviceResult<()> {
+        let _span = trace::span("input_dispatch");
+        Ok(self
+            .0
+            .replace_text_in_app(text.to_owned(), process_id)
+            .await?)
     }
 
     async fn type_text(&self, text: &str) -> DeviceResult<()> {

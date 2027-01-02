@@ -249,3 +249,24 @@ async fn a_layout_enters_its_own_characters_with_keys_and_clear() {
     .unwrap();
     assert!(!host.phone().events().is_empty());
 }
+
+#[test]
+fn preserve_only_exact_direct_typing_warnings_from_current_and_older_hosts() {
+    use tether_core::flow::paste_warning;
+    for reason in [
+        "Tether could not connect to the app's typing helper. Launch the app through Tether.",
+        "Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input.",
+    ] {
+        let older = format!(
+            "{reason} If you used clear with auto or fill, the field may already be empty."
+        );
+        for warning in [reason, older.as_str()] {
+            assert_eq!(paste_warning("type_text", warning), Some(warning));
+            assert_eq!(
+                paste_warning("type_text", &format!("{warning} private")),
+                None
+            );
+            assert_eq!(paste_warning("press_key", warning), None);
+        }
+    }
+}
