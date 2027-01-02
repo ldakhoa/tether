@@ -610,8 +610,19 @@ pub fn resolve<'a>(query: &ElementQuery, root: &'a UiElement) -> Result<&'a UiEl
     Ok(element)
 }
 
-/// The element that has keyboard focus, when the device reports focus at all (physical devices
-/// mark it with a `focused` trait; the simulator's accessibility tree does not).
+/// Only trust the field in this read. Multiple focus markers cannot prove which field has the selection.
+pub(crate) fn only_focused_field(root: &UiElement, field: &UiElement) -> bool {
+    let marked = |e: &UiElement| e.traits.iter().any(|t| t.eq_ignore_ascii_case("focused"));
+    marked(field)
+        && is_text_field(field)
+        && root
+            .flattened()
+            .into_iter()
+            .filter(|e| marked(e))
+            .eq([field])
+}
+
+/// The element that has keyboard focus, when the device reports it.
 pub fn focused(root: &UiElement) -> Option<&UiElement> {
     root.flattened()
         .into_iter()

@@ -113,7 +113,7 @@ pub(super) async fn known_ref(
     refs: &RefOwner,
     session: &dyn DeviceSession,
     id: u64,
-) -> Result<Option<(UiElement, Rect)>, ToolFailure> {
+) -> Result<Option<(UiElement, Rect, bool)>, ToolFailure> {
     if !enabled(session) || session.display_still_for().is_none_or(|s| s < SETTLED) {
         return Ok(None);
     }
@@ -136,7 +136,11 @@ pub(super) async fn known_ref(
     let clip = ax_refs::clipped_elements(&tree)
         .find_map(|(element, clip)| std::ptr::eq(element, target).then_some(clip))
         .unwrap_or(tree.frame);
-    Ok(Some((target.clone(), clip)))
+    Ok(Some((
+        target.clone(),
+        clip,
+        ui::only_focused_field(&tree, target),
+    )))
 }
 
 /// Whether live hit tests find the element where `tree` has it, at once and a moment after that

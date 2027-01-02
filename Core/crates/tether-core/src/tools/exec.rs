@@ -69,6 +69,16 @@ struct RefTouch {
     note: String,
     /// The element as the read that confirmed it had it.
     element: UiElement,
+    /// The same read showed keyboard focus on this field alone.
+    focused: bool,
+}
+
+struct FillTarget {
+    point: Point,
+    name: String,
+    needs_clear: bool,
+    secret: bool,
+    focused: Option<UiElement>,
 }
 
 /// Whoever holds a device for the agents, asked again partway through a call that has a long
@@ -2009,7 +2019,7 @@ impl Executor<'_> {
         } else {
             super::tap::known_ref(self.host, self.refs, session, id).await?
         };
-        if let Some((element, clip)) = known {
+        if let Some((element, clip, focused)) = known {
             let rest = reach::Rest::Proven;
             let (point, verified) =
                 reach::touch(session, &element, clip, element.tap_point(), rest).await?;
@@ -2019,6 +2029,7 @@ impl Executor<'_> {
                 name: ui::display_name(&element),
                 note: String::new(),
                 element,
+                focused,
             });
         }
         let resolve = |tree: &UiElement| -> Result<(Rect, Option<Rect>), ToolFailure> {
@@ -2077,7 +2088,53 @@ impl Executor<'_> {
             name: ui::display_name(element),
             note: super::targeting::bar_note(&tree, element, point),
             element: element.clone(),
+            focused: ui::only_focused_field(&tree, element),
         })
+    }
+
+    async fn fill_target(
+        &self,
+        session: &dyn DeviceSession,
+        device_id: &str,
+        selector: &TapTarget,
+    ) -> Result<FillTarget, ToolFailure> {
+        match selector {
+            TapTarget::Ref(reference) => {
+                // A ref takes the checks a tap by ref takes; its point is the confirmed one.
+                let found = self
+                    .resolve_ref(session, device_id, reference, None, None)
+                    .await?;
+                let name = format!("{reference} {}", ui::display_name_with_role(&found.element));
+                let field = &found.element;
+                // Without the screen, a control that is no text field may pass the text
+                // on to a secure one.
+                let secret = !ui::is_text_field(field) || ui::may_take_a_secret(Some(field), field);
+                Ok(FillTarget {
+                    point: found.point,
+                    name,
+                    needs_clear: needs_clearing(field),
+                    secret,
+                    focused: found.focused.then_some(found.element),
+                })
+            }
+            TapTarget::Element(query) => {
+                let (tree, _) = tree_with_element_at_rest(session, query).await?;
+                let element =
+                    resolve_clear_of_keyboard(query, &tree).map_err(ToolFailure::Failed)?;
+                let element = field_around(element, &tree);
+                super::targeting::check_point(session, &tree, element, element.center()).await?;
+                Ok(FillTarget {
+                    point: element.center(),
+                    name: element_name(element, query),
+                    needs_clear: needs_clearing(element),
+                    secret: ui::may_take_a_secret(Some(element), &tree),
+                    focused: ui::only_focused_field(&tree, element).then(|| element.clone()),
+                })
+            }
+            TapTarget::Point(_) | TapTarget::RefAt(..) | TapTarget::ElementAt(..) => Err(
+                ToolFailure::Invalid("fill: a field is found by label, identifier or ref.".into()),
+            ),
+        }
     }
 
     async fn fill(
@@ -2090,63 +2147,61 @@ impl Executor<'_> {
         let mut lines = Vec::new();
         for (index, field) in fields.iter().enumerate() {
             let result: Result<String, ToolFailure> = async {
-                let (point, name, needs_clear, secret) = match &field.target {
-                    TapTarget::Ref(reference) => {
-                        // A ref takes the checks a tap by ref takes; its point is the confirmed one.
-                        let found = self
-                            .resolve_ref(session, device_id, reference, None, None)
-                            .await?;
-                        let name =
-                            format!("{reference} {}", ui::display_name_with_role(&found.element));
-                        let field = &found.element;
-                        // Without the screen, a control that is no text field may pass the text
-                        // on to a secure one.
-                        let secret =
-                            !ui::is_text_field(field) || ui::may_take_a_secret(Some(field), field);
-                        (found.point, name, needs_clearing(field), secret)
-                    }
-                    TapTarget::Element(query) => {
-                        let (tree, _) = tree_with_element_at_rest(session, query).await?;
-                        let element =
-                            resolve_clear_of_keyboard(query, &tree).map_err(ToolFailure::Failed)?;
-                        let element = field_around(element, &tree);
-                        super::targeting::check_point(session, &tree, element, element.center())
-                            .await?;
-                        (
-                            element.center(),
-                            element_name(element, query),
-                            needs_clearing(element),
-                            ui::may_take_a_secret(Some(element), &tree),
-                        )
-                    }
-                    TapTarget::Point(_) | TapTarget::RefAt(..) | TapTarget::ElementAt(..) => {
-                        return Err(ToolFailure::Invalid(
-                            "fill: a field is found by label, identifier or ref.".into(),
-                        ));
-                    }
-                };
+                let target = self.fill_target(session, device_id, &field.target).await?;
+                let FillTarget {
+                    point,
+                    name,
+                    needs_clear,
+                    secret,
+                    focused,
+                } = target;
                 if !secret {
                     self.report.takes_plain_text(index);
                 }
-                self.before_input(device_id).await?;
-                session.tap(point).await?;
-                self.report
-                    .sent_so_far(fill_receipt(index + 1, fields.len()));
-                // Give the field a moment to take keyboard focus. A Compose text field on Android
-                // moves the cursor to the touch only once Android's double-tap time (300 ms) is
-                // over, which would undo a selection made before then by the clear.
-                let focus = if session.device().platform == DevicePlatform::Android {
-                    Duration::from_millis(350)
-                } else {
-                    Duration::from_millis(250)
-                };
-                pause(focus).await?;
                 let replace = field.clear && needs_clear;
-                let target = self
-                    .before_typing(session, device_id, replace.then_some(&field.text))
-                    .await?;
+                // A second tap can collapse the selection even if the app refuses the edit.
+                // A keyboard or paste route still takes the ordinary tap and focus checks.
+                let mut target = None;
+                if replace
+                    && focused.is_some()
+                    && super::settings::is_ios_simulator(&session.device())
+                {
+                    target = self
+                        .before_typing(session, device_id, Some(&field.text))
+                        .await?;
+                    // The form can change while checking which process can accept the edit.
+                    let current = self.fill_target(session, device_id, &field.target).await?;
+                    if current.focused != focused
+                        || current.secret != secret
+                        || current.point != point
+                    {
+                        return Err(ToolFailure::Failed(
+                            "The field or its focus changed. Check the form before trying again."
+                                .into(),
+                        ));
+                    }
+                }
+                self.before_input(device_id).await?;
+                if target.is_none() {
+                    session.tap(point).await?;
+                    self.report
+                        .sent_so_far(fill_receipt(index + 1, fields.len()));
+                    // Compose can move the cursor until Android's 300 ms double-tap window
+                    // closes, undoing a selection made before then.
+                    let focus = if session.device().platform == DevicePlatform::Android {
+                        Duration::from_millis(350)
+                    } else {
+                        Duration::from_millis(250)
+                    };
+                    pause(focus).await?;
+                    target = self
+                        .before_typing(session, device_id, replace.then_some(&field.text))
+                        .await?;
+                }
                 if let Some(pid) = target {
                     session.replace_text_in_app(&field.text, pid).await?;
+                    self.report
+                        .sent_so_far(fill_receipt(index + 1, fields.len()));
                 } else {
                     if replace {
                         clear_with_layout(session, KeyboardLayout::Us, self, device_id).await?;
@@ -3005,7 +3060,7 @@ fn typed_receipt(clear: bool, text: &str) -> &'static str {
     }
 }
 
-/// The receipt of a fill that has tapped `done` of its `total` fields.
+/// The receipt of a fill that has sent input to `done` of its `total` fields.
 fn fill_receipt(done: usize, total: usize) -> String {
     match done {
         _ if done == total => "Sent input to the requested fields.".to_owned(),
