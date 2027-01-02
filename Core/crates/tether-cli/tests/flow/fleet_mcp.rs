@@ -177,6 +177,8 @@ pub(super) fn catalog(socket: &Path) -> Vec<Value> {
             "mcp",
             "fleet",
             "http://127.0.0.1",
+            "--build-project",
+            "notes@ABCDEFGHIJKLMNOPQRSTUV",
             "--allow-devices",
             "--allow-clear-state",
             "--allow-files",
@@ -1886,4 +1888,61 @@ fn a_capture_survives_a_lost_connection_for_the_same_agent_only() {
     let none = other.tool("list_captured_steps", list.clone()).to_string();
     assert!(none.contains("No capture is open"), "{none}");
     host.abort();
+}
+
+#[test]
+fn private_watch_refuses_a_team_link_and_never_retries_with_wider_sharing() {
+    use tether_hub_link::agent::{self, Reply, Request};
+    let world = allow();
+    let listener = world
+        .runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let host = world.runtime.spawn(async move {
+        let mut stream = accept_device(&listener).await;
+        agent::send(&mut stream, &Reply::Ready, agent::MAX_REPLY)
+            .await
+            .unwrap();
+        let request = agent::receive::<Request>(&mut stream, agent::MAX_REQUEST)
+            .await
+            .unwrap();
+        assert_eq!(request.tool, agent::SHARE);
+        assert_eq!(json!(request.arguments), json!({"ownerOnly":true}));
+        agent::send(
+            &mut stream,
+            &Reply::Watching {
+                id: RUN.into(),
+                origin: None,
+            },
+            agent::MAX_REPLY,
+        )
+        .await
+        .unwrap();
+        let next = tokio::time::timeout(
+            Duration::from_secs(5),
+            agent::receive::<Request>(&mut stream, agent::MAX_REQUEST),
+        )
+        .await
+        .unwrap();
+        assert!(next.is_err());
+    });
+    let mut command = cli(
+        &world.socket,
+        &[
+            "mcp",
+            "fleet",
+            &origin,
+            "--allow-devices",
+            "--watch-private",
+        ],
+    );
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut client) = Agent::start(command, "tether-fleet");
+    let result = client.tool("connect_device", json!({"sessionId":"A".repeat(43)}));
+    assert_eq!(result["result"]["isError"], true, "{result}");
+    assert!(
+        result.to_string().contains("Private Watch") && !result.to_string().contains("/watch#")
+    );
+    world.runtime.block_on(host).unwrap();
 }

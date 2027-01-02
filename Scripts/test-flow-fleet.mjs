@@ -326,7 +326,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             await response.body?.cancel()
             assert.equal(response.status, 403)
         }
-        return { credential, role, denied, replace: async () => (await issue(false)).credential }
+        const login = page => page.login(origin, { action: 'sign_in', email, password })
+        return { credential, role, denied, login, replace: async () => (await issue(false)).credential }
     }
     async function switchToQA() {
         // Keep the QA cookie for subsequent report tokens. The hub only
@@ -1075,15 +1076,15 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.equal(reply.status, 200)
         return (await reply.json()).items
     }
-    async function captureAgent({ grid = false, uploadBuild = true, newToken = false, credential = control, pulseScreenshots = false, installs = false } = {}) {
+    async function captureAgent({ grid = false, ownerOnly = false, uploadBuild = true, newToken = false, credential = control, pulseScreenshots = false, installs = false } = {}) {
         if (installs) assert.ok(!liveName, 'demo install agent only')
         const buildId = !liveName && uploadBuild ? await uploadFixture() : undefined
         if (newToken) credential = await account({ action: 'token', name: 'Second control token', host: false, write: false, devices: true })
-        const agent = start('tether-fleet', ['mcp', '--hub', origin, '--allow-devices', '--share-live',
+        const agent = start('tether-fleet', ['mcp', '--hub', origin, '--allow-devices', ownerOnly ? '--watch-private' : '--share-live',
             ...(installs ? ['--allow-installs'] : []),
             ...(grid ? ['--live-grid'] : []),
             ...(pulseScreenshots ? ['--allow-screenshots'] : []),
-            ...(liveName ? [] : ['--allow-clear-state', '--share-verified-flows'])], {
+            ...(liveName || ownerOnly ? [] : ['--allow-clear-state', '--share-verified-flows'])], {
             TETHER_HUB_API_TOKEN: credential.token,
         })
         let sequence = 0
@@ -2461,6 +2462,41 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === 'dashboard') {
 
 if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
     dashboardTests(false)
+
+    test('private Watch shows the agent’s screen only to its owner and ends on disconnect', async context => {
+        const { browser } = await import('./fixtures/fleet-browser.mjs')
+        const { devices, account, qaAccess, captureAgent, assertWatchEnded, origin } = await fleet(context)
+        const owner = await qaAccess()
+        const invitation = await account({ action: 'invite', email: 'colleague@example.com', role: 'qa' })
+        const agent = await captureAgent({ uploadBuild: false, credential: owner.credential, ownerOnly: true })
+        const member = browser()
+        const other = browser()
+        const ended = page => page.evaluate('document.querySelector("#watch-status")?.dataset.state === "ended"')
+        try {
+            owner.login(member)
+            other.login(origin, { action: 'accept', secret: invitation.link.split('#')[1], name: 'Colleague', password: randomBytes(24).toString('hex') })
+            const { sessionId, revision } = (await devices()).find(row => row.state === 'booted')
+            const hold = await agent.call(sessionId, 'connect_device', { revision })
+            assert.equal(hold.watchAudience, 'owner')
+            assert.equal(new URL(hold.watchUrl).origin, origin)
+            try {
+                other.run(['open', hold.watchUrl])
+                await until('an ended link for a different member', () => ended(other))
+                assert.ok(other.evaluate('document.querySelector("#watch-canvas").hidden'))
+                // The administrator cannot view this link either.
+                await assertWatchEnded(hold.watchUrl)
+                member.run(['open', hold.watchUrl])
+                await until('a decoded frame in the owner’s browser', () => member.evaluate(
+                    'document.querySelector("#watch-status")?.dataset.state === "live" && !!document.querySelector("#watch-canvas:not([hidden])")?.offsetWidth'))
+                assert.ok(ended(other))
+            } finally {
+                await agent.call(sessionId, 'disconnect_device')
+            }
+            await until('owner Watch ending with its hold', () => ended(member))
+        } finally {
+            try { member.run(['close']) } finally { other.run(['close']) }
+        }
+    })
 
     test('an offline Mac stops offering devices to browsers, CLI, MCP and parallel flows', async context => {
         const { browser } = await import('./fixtures/fleet-browser.mjs')

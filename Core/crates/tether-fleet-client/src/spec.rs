@@ -65,7 +65,9 @@ pub struct FleetDeviceAccess {
     /// Let a download by URL go to this machine and private networks, from
     /// `--allow-private-downloads`.
     pub private_downloads: bool,
+    /// Any screen sharing, including an owner-only watch.
     pub share_live: bool,
+    pub watch_private: bool,
     pub live_grid: bool,
     pub share_verified_flows: bool,
     /// `--physical`: offer and claim only the enrolled lab phones the token's device pool names,
@@ -74,6 +76,23 @@ pub struct FleetDeviceAccess {
 }
 
 impl FleetDeviceAccess {
+    pub(crate) fn watch_private(parsed: &Parsed) -> Result<bool, String> {
+        if !parsed.has("watch-private") {
+            return Ok(false);
+        }
+        for option in [
+            "share-live",
+            "live-grid",
+            "share-verified-flows",
+            "physical",
+        ] {
+            if parsed.has(option) {
+                return Err(format!("--watch-private cannot be used with --{option}"));
+            }
+        }
+        Ok(true)
+    }
+
     /// The folder `--allow-files` names, resolved.
     pub fn folder(parsed: &Parsed) -> Result<Option<std::path::PathBuf>, String> {
         let Some(folder) = parsed.value("allow-files") else {
@@ -118,6 +137,7 @@ impl FleetDeviceAccess {
                 "allow-private-downloads",
                 "allow-clear-state",
                 "share-live",
+                "watch-private",
                 "live-grid",
                 "share-verified-flows",
                 "allow-files",
@@ -163,7 +183,8 @@ impl FleetDeviceAccess {
             clear_state: parsed.has("allow-clear-state"),
             installs: parsed.has("allow-installs"),
             private_downloads: parsed.has("allow-private-downloads"),
-            share_live: parsed.has("share-live"),
+            share_live: parsed.has("share-live") || parsed.has("watch-private"),
+            watch_private: Self::watch_private(parsed)?,
             live_grid: parsed.has("live-grid"),
             share_verified_flows: parsed.has("share-verified-flows"),
             physical: parsed.has("physical"),

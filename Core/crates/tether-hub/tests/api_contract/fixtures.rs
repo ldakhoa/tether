@@ -45,20 +45,3 @@ pub fn apk() -> Vec<u8> {
     entry.finish(description).unwrap();
     archive.finish().unwrap()
 }
-
-/// A multipart body with one file part named `file` and the other fields.
-pub fn multipart(name: &str, bytes: &[u8], fields: &[(&str, String)]) -> Vec<u8> {
-    let mut data = format!("--TestBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
-    data.extend_from_slice(bytes);
-    for (key, value) in fields {
-        write!(
-            data,
-            "\r\n--TestBoundary\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}"
-        )
-        .unwrap();
-    }
-    data.extend_from_slice(b"\r\n--TestBoundary--\r\n");
-    data
-}
-
-pub const FORM: &str = "multipart/form-data; boundary=TestBoundary";

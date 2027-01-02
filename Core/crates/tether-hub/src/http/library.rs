@@ -404,13 +404,22 @@ async fn execute(
         )?;
         let mut saved = None;
         if let Some((file, asset)) = prepared {
-            if let Some(digest) = archive_digest
+            if let Some(ref digest) = archive_digest
                 && transaction.execute(
                     "UPDATE builds SET archive_sha256=?1 WHERE file=?2",
                     rusqlite::params![digest, asset.file],
                 )? != 1
             {
                 return Err(unavailable());
+            }
+            if let Some(record) = request.fields.get("builder") {
+                let (Some(digest), Reply::Json(_, build)) = (archive_digest.as_deref(), &reply)
+                else {
+                    return Err(invalid(
+                        "Use the builder record only with a simulator build.",
+                    ));
+                };
+                super::builders::complete(&transaction, &team, &headers, record, build, digest)?;
             }
             let path = folder.join(asset.file);
             file.persist_noclobber(&path)

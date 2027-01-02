@@ -39,7 +39,7 @@ const HELP: &str =
     "Usage: tether-fleet setup agent <claude-code|codex|antigravity|cursor|vscode|json> [options]
 Shows the change to the agent's MCP configuration and skill folder, and makes it with --write.
 No token is written: the entry names the variable or the file that holds it.
-The device switches are those of `tether-fleet mcp`. Without them the server only reads.";
+Use the switches of `tether-fleet mcp`. Build requests need --build-project. Device access needs --allow-devices.";
 
 const OWN: &[Opt] = &[
     Opt::value(
@@ -227,6 +227,7 @@ struct Server {
 
 fn server(parsed: &Parsed, given: &Given) -> Result<Server, String> {
     FleetDeviceAccess::parse(parsed)?;
+    fleet_mcp::build_project(parsed)?;
     if parsed.value("agent-label").is_some() {
         caller::label(parsed)?;
     }

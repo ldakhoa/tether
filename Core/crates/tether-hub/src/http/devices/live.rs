@@ -51,23 +51,25 @@ impl Watch {
                 if self.feed.is_none()
                     && (request.arguments.is_empty()
                         || (request.arguments.len() == 1
-                            && request.arguments.get("dashboard")
-                                == Some(&serde_json::Value::Bool(true)))) =>
+                            && ["dashboard", "ownerOnly"].iter().any(|key| {
+                                request.arguments.get(*key) == Some(&serde_json::Value::Bool(true))
+                            }))) =>
             {
                 if summary["watching"] == false {
                     return Ok(Some(Reply::Failed {
                         message: tether_hub_link::agent::WATCHING_OFF.into(),
                     }));
                 }
-                let listed = !request.arguments.is_empty();
+                let listed = request.arguments.contains_key("dashboard");
+                let private = request.arguments.contains_key("ownerOnly");
                 let session = summary["sessionId"].as_str().expect("validated target");
-                let Some(publication) = Publication::device(shared, hash, session) else {
+                let Some(publication) = Publication::device(shared, hash, session, private) else {
                     return Ok(Some(Reply::Failed {
                         message: "Cannot start another watch.".into(),
                     }));
                 };
                 let response: Reply = timeout(Duration::from_secs(5), async {
-                    // Dashboard discovery is a hub decision. The Mac receives
+                    // The hub enforces the audience. The Mac receives
                     // the same explicit, read-only Watch request as before.
                     let start = Request {
                         tool: SHARE.into(),
@@ -91,9 +93,11 @@ impl Watch {
                 let mut ticks = interval(Duration::from_millis(200));
                 ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
                 self.feed = Some((publication, ticks));
-                Reply::Watching {
-                    id,
-                    origin: shared.policy.public().map(|origin| origin.serialized()),
+                let origin = shared.policy.public().map(|origin| origin.serialized());
+                if private {
+                    Reply::WatchingPrivate { id, origin }
+                } else {
+                    Reply::Watching { id, origin }
                 }
             }
             ACTIVITY

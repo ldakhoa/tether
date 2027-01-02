@@ -277,6 +277,280 @@ list items `list[].child`. A reply that is only a file is written
 `**Reply `200` (`type`)**`; after the table of the same status, that line says the route can
 answer such a file instead.
 
+## Build requests
+
+A [personal Mac](fleet-cloud-ios.md) accepts one device token's requests through a separate
+write token of the same account. Check for `ios-builder` in the hub features. Use bearer
+tokens without cookies or an Origin header. Keep both credentials private. The project
+address contains the Mac's public token ID. Only the Mac chooses a repository, branch and
+Xcode scheme. No action takes commands or a source URL.
+
+The hub keeps requests for 24 hours. A queued request expires after ten minutes. A claimed
+one has 30 minutes including upload and expires after 90 seconds without a heartbeat.
+A failure has one of `offline`, `timeout`, `cancelled`, `revoked`, `revision`, `fetch`, `checkout`,
+`dependencies`, `compile`, `package`, `upload` or `capacity`. Compiler text is optional.
+Treat it as untrusted project data. Only `ready` identifies a build. Compare the project,
+commit and request ID before using the returned build number.
+
+To finish, the claiming Mac uploads the simulator app to [Builds](#post-apiv1builds)
+with its write token, the commit as `label` and the `builder` part. The hub inspects and
+hashes the file and saves the result with the new build in one transaction. A stale claim,
+different commit or cancelled request cannot add a build this way. If the reply is lost,
+use `pulse` to check the outcome before taking any other action. The build stays in the
+team library under its usual access and deletion rules.
+
+### `POST /api/v1/builders` action `check`
+
+Read recent activity for this project and agent without requesting a build. The Mac checks
+in by polling. A restart forgets polls. A current job can still show `busy` until it expires.
+Pass the intended revision to detect a different approval. A recent poll neither reserves a
+slot nor proves the Mac can fetch the revision.
+
+**Callers:** device token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Recent availability for this agent. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| action | string | `check`. |
+| commit | string? | Full lowercase Git commit ID. |
+| project | string | Name followed by `@` and the public write token ID. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| agentId | string | Public ID of the caller's device token. |
+| availability | string | `ready`, `busy`, `otherRevision` or `notSeen`. The last means no poll in the last 15 seconds and no current build for this agent. |
+| project | string | Full project address. |
+
+### `POST /api/v1/builders` action `request`
+
+Queue one revision. Keep the ID before sending. Repeating the same ID and inputs with the same token returns the original request while retained.
+
+**Callers:** device token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Current result. |
+| 400 | Invalid fields or revision. |
+| 409 | That ID is in use or the request already ended. |
+| 429 | Eight pending for this agent, 512 for this account or 8,192 for the hub in 24 hours. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| action | string | `request`. |
+| commit | string | Full lowercase Git commit, 40 or 64 hexadecimal digits. |
+| id | string | Request ID, 32 lowercase hexadecimal digits. |
+| project | string | Name followed by `@` and the public write token ID. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| job | object | The current request. |
+| job.build | integer? | New simulator build number. |
+| job.bundle | string? | Bundle ID read from the upload. |
+| job.commit | string | Requested Git commit. |
+| job.errors | array? | Compiler messages if shared. |
+| job.id | string | Request ID. |
+| job.project | string | Full project address. |
+| job.reason | string? | Why the request failed. |
+| job.scheme | string? | Scheme the Mac used. |
+| job.sha256 | string? | SHA-256 of the stored archive in lowercase hexadecimal. |
+| job.state | string | `queued`, `building`, `ready` or `failed`. |
+| job.xcode | string? | Xcode version on the Mac. |
+
+### `POST /api/v1/builders` action `status`
+
+Read the original result after a disconnect. Use the requesting device token.
+
+**Callers:** device token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Current result. |
+| 404 | No matching request for this token and selection. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| action | string | `status`. |
+| id | string | Request ID, 32 lowercase hexadecimal digits. |
+| project | string? | Require a matching project address when given. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| job | object | The current request. |
+| job.build | integer? | New simulator build number. |
+| job.bundle | string? | Bundle ID read from the upload. |
+| job.commit | string | Requested Git commit. |
+| job.errors | array? | Compiler messages if shared. |
+| job.id | string | Request ID. |
+| job.project | string | Full project address. |
+| job.reason | string? | Why the request failed. |
+| job.scheme | string? | Scheme the Mac used. |
+| job.sha256 | string? | SHA-256 of the stored archive in lowercase hexadecimal. |
+| job.state | string | `queued`, `building`, `ready` or `failed`. |
+| job.xcode | string? | Xcode version on the Mac. |
+
+### `POST /api/v1/builders` action `next`
+
+Claim the oldest matching request for the permitted agent. A restricted Mac sends the approved commit on every poll. A Mac with no available slot reports that it is busy without claiming work. Retry a lost reply with the same claim. Use a fresh claim for the next job.
+
+**Callers:** write token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Current result. |
+| 409 | This claim has ended. Check the original request before starting another. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| action | string | `next`. |
+| agent | string | Public ID of the device token the Mac accepts. |
+| busy | boolean? | True to report a busy slot without claiming. Defaults to false. |
+| claim | string | Random pickup ID, 32 lowercase hexadecimal digits. Keep it on the Mac. |
+| commit | string? | When the Mac approves one revision, its full Git commit ID. |
+| project | string | Local project name without the writer ID. |
+| recover | boolean? | True after a lost pickup to recover an active claim without taking new work. Defaults to false. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| job | null\|object | A claimed request, or `null` if none is available. |
+| job.commit | string | Requested Git commit. |
+| job.id | string | Request ID. |
+| job.project | string | Full project address. |
+| job.state | string | `building`. |
+
+### `POST /api/v1/builders` action `pulse`
+
+Refresh a live claim or read its final result. Stop work as soon as the state leaves `building`.
+
+**Callers:** write token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Current result. |
+| 404 | No matching request for this token and selection. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| action | string | `pulse`. |
+| claim | string | Random pickup ID, 32 lowercase hexadecimal digits. Keep it on the Mac. |
+| id | string | Request ID, 32 lowercase hexadecimal digits. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| job | object | The current request. |
+| job.build | integer? | New simulator build number. |
+| job.bundle | string? | Bundle ID read from the upload. |
+| job.commit | string | Requested Git commit. |
+| job.errors | array? | Compiler messages if shared. |
+| job.id | string | Request ID. |
+| job.project | string | Full project address. |
+| job.reason | string? | Why the request failed. |
+| job.scheme | string? | Scheme the Mac used. |
+| job.sha256 | string? | SHA-256 of the stored archive in lowercase hexadecimal. |
+| job.state | string | `queued`, `building`, `ready` or `failed`. |
+| job.xcode | string? | Xcode version on the Mac. |
+
+### `POST /api/v1/builders` action `fail`
+
+End the claimed request without a build. An identical failure can be sent again.
+
+**Callers:** write token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Current result. |
+| 404 | No matching request for this token and selection. |
+| 409 | That ID is in use or the request already ended. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| action | string | `fail`. |
+| claim | string | Random pickup ID, 32 lowercase hexadecimal digits. Keep it on the Mac. |
+| errors | array? | Only with explicit permission for a compile failure. Up to five one-line messages, 320 bytes each. |
+| id | string | Request ID, 32 lowercase hexadecimal digits. |
+| reason | string | One of the failure reasons above. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| job | object | The current request. |
+| job.commit | string | Requested Git commit. |
+| job.errors | array? | Compiler messages if shared. |
+| job.id | string | Request ID. |
+| job.project | string | Full project address. |
+| job.reason | string | Why the request failed. |
+| job.state | string | `failed`. |
+
+### `POST /api/v1/builders` action `cancel`
+
+Stop an unfinished request. A repeated cancellation returns the same result. Device connections are separate.
+
+**Callers:** device token.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Current result. |
+| 404 | No matching request for this token and selection. |
+| 409 | That ID is in use or the request already ended. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| action | string | `cancel`. |
+| id | string | Request ID, 32 lowercase hexadecimal digits. |
+| project | string? | Require a matching project address when given. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| job | object | The current request. |
+| job.commit | string | Requested Git commit. |
+| job.id | string | Request ID. |
+| job.project | string | Full project address. |
+| job.reason | string | Why the request failed. |
+| job.state | string | `failed` with reason `cancelled`. |
+
 ## Builds
 
 Names, labels and version numbers take up to 100 characters on one line.
@@ -305,7 +579,8 @@ unless set). Sending the same file again adds another build.
 | file | file | The build file. Leave it out with `url`. |
 | url | string | Instead of `file`: a public HTTPS link the hub downloads the build from, without cookies or a sign-in. A signed `.ipa` works here too. |
 | app_id | integer | The app to add it to when no app has the file's bundle id and the app has none for this platform. |
-| label | string | A display label for the build. |
+| label | string | A display label for the build. Use the full commit when completing a build request. |
+| builder | string | Only for a new requested simulator build. Send JSON containing `id`, `claim`, `commit`, `scheme` and `xcode` as one text part with the file. See [Build requests](#build-requests). |
 | comment | string | A first comment, kept with the build. |
 | version_name | string | Overrides the version the file declares. |
 | build_number | string | Overrides the build number the file declares. |
@@ -3442,6 +3717,7 @@ no other token.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
+| id | string | Public ID of this token, safe to give the other end of a build request. |
 | kind | "device"\|"library" | Whether it controls devices. |
 | scope | string | `devices`, `library`, `library changes` or `devices and library changes`. |
 | label | string | Its name. |
@@ -4414,6 +4690,7 @@ booking.
 | items[].device.kind | string | Its kind. |
 | items[].device.osVersion | string\|null | Its system version. |
 | items[].device.model | string\|null | Its model. |
+| items[].device.modelKey | string? | The model key measured by the Mac, when available. |
 | items[].device.metro | Metro | The granted device's route, as in a receipt. |
 | items[].expiresAt | integer\|null | As in a receipt. |
 | items[].code | string\|null | As in a receipt. |
@@ -4496,6 +4773,7 @@ What other people hold is not here, for an administrator either: they have
 | items[].device.kind | string | Its kind. |
 | items[].device.osVersion | string\|null | Its system version. |
 | items[].device.model | string\|null | Its model. |
+| items[].device.modelKey | string? | The model key measured by the Mac, when available. |
 | items[].device.metro | Metro | The granted device's route, as in a receipt. |
 | items[].expiresAt | integer\|null | As in a receipt. |
 | items[].code | string\|null | As in a receipt. |
@@ -7634,6 +7912,7 @@ If the slot shows `save_needs_inspection`, [inspect it before recovery](fleet-op
 | device.kind | string | `simulator`, `emulator` or `physical`. |
 | device.osVersion | string\|null | Its system version. |
 | device.model | string\|null | Its model. |
+| device.modelKey | string? | The model key measured by the Mac, when available. |
 | device.metro | Metro | The granted device's route. A guest without port rights sees `unavailable`. |
 | serviceTier | object | The services of the device. |
 | serviceTier.asked | object\|null | What the booking asked for. |

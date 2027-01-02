@@ -16,7 +16,7 @@ use tether_hub_link::watch::socket_config;
 use tether_hub_link::{Connector, HostActions, HubAddress, LinkStatus, WsByteStream};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-use super::fixtures::{FORM, multipart};
+use super::archives::{FORM, multipart};
 use super::mac::{LinuxWorker, ScriptedMac};
 use super::proxy::Signer;
 use super::routes::{Body, Call, Route, UPGRADE, Who};
@@ -536,9 +536,11 @@ impl World {
                 headers.push(("content-type".into(), FORM.into()));
                 let fields: Vec<(&str, String)> =
                     fields.iter().map(|(k, v)| (*k, self.fill(v))).collect();
+                let borrowed: Vec<_> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                let data = multipart(name, bytes, &borrowed);
                 parts.push(("file".to_owned(), "file".to_owned()));
-                parts.extend(fields.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
-                multipart(name, bytes, &fields)
+                parts.extend(fields.into_iter().map(|(k, v)| (k.to_owned(), v)));
+                data
             }
             Body::Raw(kind, bytes) => {
                 headers.push(("content-type".into(), (*kind).into()));

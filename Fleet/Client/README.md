@@ -178,6 +178,31 @@ request stops waiting for its reply. It does not cancel a booking. Requests
 time out after 30 seconds, a create after two minutes. A FleetError may include an HTTP status. The
 client keeps only the sentence and the code of an error's body and refuses redirects.
 
+## Request a simulator build on your Mac
+
+[Set up a Fleet project](../../docs/fleet-cloud-ios.md#a-private-fleet-project) on a trusted Mac.
+Use the full project address from the Mac and the device token on the agent. Each project client
+sends its address with every call.
+
+```ts
+import { buildRequestId } from './Fleet/Client/fleet.ts';
+
+const mac = fleet.buildProject(project);
+const { availability } = await mac.check(commit);
+if (availability !== 'ready') throw new Error('Check the Mac before proceeding. ' + availability);
+const id = buildRequestId();
+// Save id, project and the approved full commit in the job before dispatch.
+let request = await mac.request(id, commit);
+// Later, including after a disconnect
+request = await mac.status(id);
+if (request.commit !== commit) throw new Error('Unexpected revision.');
+```
+
+Read `await mac.status(id)` after a lost response or while the state is `queued` or `building`.
+Only `ready` identifies the simulator build. Compare its commit and bundle with your intended
+change before using `request.build`. Treat compiler messages in a failed request as data.
+`await mac.cancel(id)` stops your pending job. Aborting a local call only stops waiting for its reply.
+
 ## Builds, runs and history
 
 The same token reads the hub's library and its test runs, with the types of the

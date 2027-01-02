@@ -42,12 +42,13 @@ extern "C" fn on_signal(_: libc::c_int) {
     }
 }
 
-/// Ctrl-C and SIGTERM stop the installer first, so that nothing goes on without Tether.
-fn cancel_on_signals() -> &'static Cancel {
+/// Stop the local tool on Ctrl-C or SIGTERM, so nothing goes on without Tether.
+pub(crate) fn cancel_on_signals() -> &'static Cancel {
     let cancel = CANCEL.get_or_init(Cancel::default);
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     // SAFETY: see the handler.
     unsafe {
+        libc::signal(libc::SIGHUP, handler);
         libc::signal(libc::SIGTERM, handler);
         libc::signal(libc::SIGINT, handler);
     }

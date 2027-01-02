@@ -68,6 +68,8 @@ Every guide, grouped by what you want to do. For an overview and installation, s
 
 ### Connect agents and CI
 
+- [Use your Mac from a cloud agent](fleet-cloud-ios.md) to build a specific change, check it on a
+  disposable iPhone and watch privately.
 - [Connect agents and CI to a fleet](fleet-agents.md): the short path from a working fleet to an
   agent or a CI job.
 - [The `tether-fleet` command](fleet-cli.md): use a fleet from Linux or macOS without installing

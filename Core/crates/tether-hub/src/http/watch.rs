@@ -123,6 +123,8 @@ enum Source {
         hash: String,
         session: String,
         writer: Option<String>,
+        /// Restrict the unlisted feed to this account, even with its URL.
+        owner_only: Option<String>,
     },
 }
 
@@ -247,6 +249,7 @@ impl Watches {
             hash,
             session,
             writer,
+            owner_only: None,
         } = &mut feed.source
         else {
             return None;
@@ -268,6 +271,15 @@ impl Watches {
     fn subscribe(&self, id: Uuid, person: &str) -> std::result::Result<Subscription, &'static str> {
         let feeds = self.feeds();
         let feed = feeds.get(&id).ok_or("ended")?;
+        if let Source::Device {
+            owner_only: Some(owner),
+            ..
+        } = &feed.source
+            && owner != person
+        {
+            // As for a missing feed, before reserving a viewer or accessing a frame.
+            return Err("ended");
+        }
         feed.viewers.sweep();
         Ok(Subscription {
             ended: feed.ended.clone(),
@@ -326,7 +338,12 @@ pub(super) struct Publication {
 }
 
 impl Publication {
-    pub(super) fn device(shared: &Arc<Shared>, hash: &str, session: &str) -> Option<Self> {
+    pub(super) fn device(
+        shared: &Arc<Shared>,
+        hash: &str,
+        session: &str,
+        private: bool,
+    ) -> Option<Self> {
         let owner = shared.device_owner(hash)?;
         let (id, _) = shared
             .watches
@@ -337,6 +354,7 @@ impl Publication {
                     hash: hash.into(),
                     session: session.into(),
                     writer: None,
+                    owner_only: private.then(|| owner.clone()),
                 },
                 &owner,
             )
@@ -359,6 +377,15 @@ impl Publication {
         let Some(feed) = feeds.get_mut(&self.id) else {
             return false;
         };
+        if matches!(
+            &feed.source,
+            Source::Device {
+                owner_only: Some(_),
+                ..
+            }
+        ) {
+            return false;
+        }
         feed.preview = Some(Preview {
             id: Uuid::new_v4(),
             started: tokio::time::Instant::now(),

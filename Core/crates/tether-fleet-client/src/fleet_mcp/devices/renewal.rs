@@ -593,6 +593,7 @@ mod tests {
                 .with_booking(client.clone(), None),
         );
         let fleet = Fleet {
+            build_project: None,
             client,
             devices: Some(devices.clone()),
             permits: Arc::new(tokio::sync::Semaphore::new(2)),

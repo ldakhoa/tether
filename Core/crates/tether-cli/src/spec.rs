@@ -106,6 +106,7 @@ pub enum Action {
         origin: String,
         screenshots: bool,
         devices: Option<FleetDeviceAccess>,
+        build_project: Option<String>,
     },
     ReplayMcp(String),
     /// `tether headless`: becomes Tether, headless, in this terminal.

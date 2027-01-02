@@ -708,6 +708,17 @@ pub fn run(
         .iter()
         .map(|flow| {
             let mut case = Case::new(flow);
+            if !flow.skip && parsed.positionals[0] == "check" {
+                case.assertions = Some(
+                    flow.steps
+                        .iter()
+                        .filter(|step| {
+                            matches!(step.action, format::Action::Assert(_))
+                                || step.expect.is_some()
+                        })
+                        .count(),
+                );
+            }
             if flow.skip && selected(parsed, &flow.tags) {
                 case.skip_reason = "build-mismatch";
             }

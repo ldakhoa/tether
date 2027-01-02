@@ -1280,11 +1280,17 @@ struct Place {
 
 /// What a client needs to know of the device it got, without its ids on the Mac.
 fn about(summary: &Value, lease: &crate::fleet::AgentLease<'_>) -> Value {
-    json!({
+    let mut device = json!({
         "name": summary["displayName"], "host": summary["host"], "platform": summary["platform"],
         "kind": summary["kind"], "osVersion": summary["osVersion"], "model": summary["model"],
         "metro": metro::offer(summary, lease.reserved_metro()),
-    })
+    });
+    // A caller may have selected this device by its key. The display name
+    // alone cannot confirm that choice across Macs or languages.
+    if let Some(key) = summary["traits"]["modelKey"].as_str() {
+        device["modelKey"] = key.into();
+    }
+    device
 }
 
 impl Entry {

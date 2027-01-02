@@ -409,6 +409,7 @@ fn execute(
         origin,
         screenshots,
         devices,
+        build_project,
     } = &plan.action
     {
         let token = match hub_token.resolve_for(parsed.value("token-file"), Some(origin)) {
@@ -425,6 +426,7 @@ fn execute(
             token.as_deref(),
             *screenshots,
             devices.clone(),
+            build_project.clone(),
             caller,
         );
     }

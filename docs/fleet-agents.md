@@ -4,6 +4,9 @@ A short path from a working [fleet](team-simulators.md) to an agent or a CI job 
 devices. [Flow runs](fleet-runs.md#flow-runs) and [Flows](flows.md) have the details and the security
 limits behind each step.
 
+To [build a change on your own Mac](fleet-cloud-ios.md), start with the cloud agent guide.
+It covers a connected Mac and Fleet clients that need a native build before they borrow a simulator.
+
 ## 1. Let agents use a Mac
 
 Fleet agents are off until the person running the Mac turns them on. In the app, enable

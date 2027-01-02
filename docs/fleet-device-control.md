@@ -748,6 +748,27 @@ not save the results. The response can still reveal anything on the screen.
 
 ### Watch a fleet agent
 
+For a private, view-only link to **your own account**, use `--watch-private`. The agent
+must use a device token issued to the account you sign in with. For example,
+
+```sh
+tether-fleet mcp --hub https://hub.example.com --allow-devices --watch-private
+```
+
+This also works with `tether-fleet device connect` and `tether-fleet borrow`. A successful
+connection returns `watchUrl` with `watchAudience` set to `owner`. Sign in to the hub
+before opening it. The screen is unredacted. Another account, including an administrator,
+cannot use the link. It cannot appear in Live Grid or be attached to a shared report.
+The link ends with the hold. This limits the audience for this live feed only. The
+build library and normal booking records have their own access rules.
+
+Connect before installing, check the audience and send the link privately to the viewer.
+Do not use this with physical devices, no-retention sessions, preloading, `--share-live`,
+`--live-grid` or shared verified flows. An older hub must be upgraded to support private
+viewing. The client will not fall back to team viewing.
+
+#### Share with teammates who have the link
+
 Only on a device safe to show to the entire team, start the MCP server with:
 
 ```sh

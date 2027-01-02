@@ -993,7 +993,7 @@ Never enable it without explicit permission to share the full screen.
 Where the network has a proxy of its own, it is used as `HTTPS_PROXY` and `NO_PROXY` say.
 Its tools are separate from the Mac's device tools:
 
-- `get_testing_guide`: optional `topic` of `testing` (default), `migration`, `flows` (how to write or repair a flow someone else can replay) or `ci`. Read before testing, converting a suite or writing a flow. Without this server, `tether-fleet instructions [topic]` prints the same text; it needs no hub and no token.
+- `get_testing_guide`: optional `topic` of `testing` (default), `migration`, `flows` (how to write or repair a flow someone else can replay), `cloud` (build on your Mac) or `ci`. Read before testing, converting a suite or writing a flow. Without this server, `tether-fleet instructions [topic]` prints the same text; it needs no hub and no token.
 - `list_builds`: `appId`, `platform`, `page` (zero-based), `limit`.
 - `list_runs`: `buildId`, `flow`, `context` (part of the branch, commit, app name, author or run ID), `ci`, `status`, `failureKind` (`product` or `environment`), `flowFailureKind` (a failed flow of that kind), `flaky`, `hasSelectorPatch`, `limit`, `before` or `after`.
 - `get_run`: `id`* (the run UUID).
@@ -1005,6 +1005,24 @@ flow. A delivered gesture alone does not prove the expected effect. Never enable
 Request progress on a long Fleet call with an opaque progress token in MCP
 request metadata. Keep private data out of the token. A progress message
 does not confirm action delivery. Wait for the result before continuing.
+
+For a cloud build, read `get_testing_guide` with `topic: "cloud"`. A Fleet MCP server started
+with `--build-project NAME@ID` has four additional tools. They work independently of device
+control. Use the full commit from the editing checkout. Do not publish edits without approval.
+
+- `get_build_access`: optional `commit`. Check the project and recent Mac availability,
+  keep the fresh request ID and give only the public agent ID to the Mac owner. Resolve a different
+  approval before submitting anything.
+- `request_build`: `id`* and `commit`*. The Mac selects the repository and scheme. A successful
+  upload adds an app to the team library. No simulator is held by a build.
+- `get_build_request`: `id`*. On a lost reply read the original job. Check project, revision,
+  bundle, archive digest and `state: ready` before installing the returned build number.
+- `cancel_build`: `id`*. Use it only on your own pending request.
+
+An owner-only browser requires `--watch-private`. On connection require `watchAudience: "owner"`.
+Share `watchUrl` privately with the signed-in token owner and wait for them before installing.
+The link is view-only and ends with the hold. Team links and Live Grid have a wider audience.
+Never widen the audience on failure or offer watching with no retention.
 
 Only when authorized, `--allow-devices` and a device control token enable remote tests on
 Macs that permit them. Use `list_devices` without arguments. Pass the same session ID to every

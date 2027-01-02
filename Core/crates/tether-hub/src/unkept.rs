@@ -118,6 +118,10 @@ pub const ROUTES: &[(&str, Decision)] = &[
     // The library.
     ("POST /api/v1/recordings/upload", PERSON),
     ("POST /api/v1/builds", LIBRARY),
+    (
+        "POST /api/v1/builders",
+        Taken("Build metadata and optional compiler errors only. No device data."),
+    ),
     ("PATCH /api/v1/builds/:id", LIBRARY),
     ("DELETE /api/v1/builds/:id", LIBRARY),
     ("POST /api/v1/builds/:id/schedule-deletion", LIBRARY),

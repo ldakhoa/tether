@@ -199,6 +199,7 @@ pub const OPTIONS: &[Opt] = &[
         "allow-adb",
         "Allow device adb (single-use Android emulators). adb can install and change anything on the emulator.",
     ),
+    crate::fleet_mcp::WATCH_PRIVATE,
     Opt::flag(
         "share-live",
         "Share a live view of this hold with the team.",
@@ -629,6 +630,16 @@ pub(super) fn clean(text: &str) -> String {
 
 pub(super) fn summary(record: &Record) -> Value {
     let mut value = serde_json::to_value(record).unwrap_or_default();
+    if record.watch_url.is_some() {
+        let allowed = |name| record.permissions.iter().any(|arg| arg == name);
+        value["watchAudience"] = json!(if allowed("watch-private") {
+            "owner"
+        } else if allowed("live-grid") {
+            "grid"
+        } else {
+            "team"
+        });
+    }
     value["timeLeftSeconds"] = json!(time_left(record));
     value
 }
@@ -1876,6 +1887,7 @@ fn connect(
             "allow-guest-commands",
             "allow-save-baseline",
             "share-live",
+            "watch-private",
             "live-grid",
             "share-verified-flows",
             "typing",
@@ -1995,7 +2007,7 @@ fn connect(
         return Err(usage(tether_hub_link::choice::LABEL_RULE));
     }
     let unkept = choosing::keeps_nothing(parsed).map_err(usage)?;
-    for option in ["share-live", "allow-recordings"] {
+    for option in ["share-live", "watch-private", "allow-recordings"] {
         if unkept && parsed.has(option) {
             return Err(usage(format!(
                 "--{option} keeps or shows something of the device, which --retention none rules out"
@@ -2219,6 +2231,9 @@ fn connect(
     if !record.permissions.is_empty() {
         println!("  allowed {}", record.permissions.join(", "));
     }
+    if let Some(url) = &record.watch_url {
+        println!("  watch {url}");
+    }
     println!("Run tether-fleet device disconnect {name} when you are done.");
     Ok(exit::OK)
 }
@@ -2395,6 +2410,7 @@ pub(super) fn permissions(parsed: &Parsed) -> Result<Permissions, Problem> {
         clear_state: parsed.has("allow-clear-state"),
         recordings: parsed.has("allow-recordings"),
         share_live: parsed.has("share-live"),
+        watch_private: spec::FleetDeviceAccess::watch_private(parsed).map_err(usage)?,
         live_grid: parsed.has("live-grid"),
         share_verified_flows: parsed.has("share-verified-flows"),
     };
@@ -2787,6 +2803,19 @@ mod tests {
         assert_eq!(queue_wait(Some(0), &waiting), 0);
         assert_eq!(queue_wait(Some(30), &waiting), 30);
         assert!(permissions(&parse(&["--live-grid"])).is_err());
+        assert!(
+            permissions(&parse(&["--watch-private"]))
+                .unwrap()
+                .watch_private
+        );
+        for conflict in [
+            "--share-live",
+            "--live-grid",
+            "--share-verified-flows",
+            "--physical",
+        ] {
+            assert!(permissions(&parse(&["--watch-private", conflict])).is_err());
+        }
         assert!(permissions(&parse(&["--share-verified-flows", "--share-live"])).is_err());
         assert_eq!(point("10, 20.5").unwrap(), (10.0, 20.5));
         assert!(point("10").is_err());

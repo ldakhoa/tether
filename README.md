@@ -88,7 +88,7 @@ An independent implementation of SwiftUI draws the app, not Apple’s, and it co
 
 That Mac runs Fleet, iOS simulators and Android emulators. Anyone you invite can pick a device in their browser and test your app, even from Windows or Linux.
 
-**[Set up Fleet](docs/team-simulators.md#set-up-a-fleet)** · [Try a sample build](https://tethercli.space/fleet/#testing) (no sign-in)
+**[Set up Fleet](docs/team-simulators.md#set-up-a-fleet)** · [Build on your Mac from a cloud agent](docs/fleet-cloud-ios.md) · [Try a sample build](https://tethercli.space/fleet/#testing) (no sign-in)
 
 <a href="https://tethercli.space/fleet/#how-it-works">
   <picture>

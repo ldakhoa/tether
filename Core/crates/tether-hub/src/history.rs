@@ -156,6 +156,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
      ALTER TABLE usage_grants ADD COLUMN cleanup_generation TEXT;",
     // An earlier booking says nothing about the worker's actual preparation.
     "ALTER TABLE usage_grants ADD COLUMN worker_start TEXT;",
+    include_str!("build-requests.sql"),
 ];
 
 /// One report, as the hub records it.
@@ -383,6 +384,15 @@ impl History {
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&mut connection)?;
+        // A worker must poll again after a restart. Keep these short-lived
+        // observations out of the durable request log and its backups.
+        connection.execute_batch(
+            "CREATE TEMP TABLE builder_polls (
+                project TEXT NOT NULL, agent TEXT NOT NULL, revision TEXT,
+                busy INTEGER NOT NULL, seen INTEGER NOT NULL,
+                PRIMARY KEY (project, agent)
+            ) WITHOUT ROWID;",
+        )?;
         let last_seen = read_last_seen(&connection)?;
         let holding = read_holding(&connection)?;
         let history = Self {
@@ -646,6 +656,10 @@ impl History {
         lock(&self.connection).execute(
             "DELETE FROM booking_requests WHERE created < ?1",
             params![now - BOOKING_ROWS_KEPT],
+        )?;
+        lock(&self.connection).execute(
+            "DELETE FROM build_requests WHERE created <= ?1",
+            params![now - 86_400],
         )?;
         crate::unkept::prune(&lock(&self.connection), now)?;
         crate::saves::prune(&lock(&self.connection), now)?;

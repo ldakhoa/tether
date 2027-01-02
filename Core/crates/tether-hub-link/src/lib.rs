@@ -17,6 +17,7 @@ pub mod agent;
 pub mod agent_label;
 pub mod axml;
 pub mod baseline;
+pub mod builder;
 pub mod byte_stream;
 pub mod capacity;
 pub mod choice;

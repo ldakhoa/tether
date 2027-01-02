@@ -1429,6 +1429,16 @@ impl Team {
         self.scoped_key(hash, write, false)
     }
 
+    /// A project address pins one writer. A different CI token of the same
+    /// account must not be able to claim its requests.
+    pub(crate) fn owns_builder(&self, key: &str, id: &str) -> bool {
+        self.person(key).is_ok_and(|owner| {
+            owner.tokens.iter().any(|t| {
+                t.id == id && !t.devices && self.api_key_hash(&t.hash, true) == Some((key, id))
+            })
+        })
+    }
+
     pub(crate) fn own_device_token(&self, key: &str, id: &str) -> Option<&str> {
         let token = self.person(key).ok()?.tokens.iter().find(|t| t.id == id)?;
         (self.device_key(&token.hash)? == key).then_some(token.hash.as_str())

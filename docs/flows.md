@@ -1,7 +1,11 @@
 # Running a flow
 
 A flow is a YAML file containing an ordered set of Tether actions and checks. `tether flow check`
-validates it locally. By default, `tether flow run` uses the same MCP connection, device holds and
+validates it locally. With `--json`, the `assertions` count on each checked flow tells you
+how many steps assert a condition or include `expect`. A count above zero only means the checks
+are present. Run the flow to see whether they pass.
+
+By default, `tether flow run` uses the same MCP connection, device holds and
 approval prompts as `tether tap`. Start with a booted device and the app already installed, or
 [run on a fleet](#run-on-a-fleet) to select a device and install a library build. Tether doesn't
 reset the device or clear app data automatically.

@@ -1,0 +1,20 @@
+{
+  "name": "tether-cloud",
+  "version": "0.1.0",
+  "description": "Use a connected Mac or a private Tether Fleet project to build an approved revision and verify it on a disposable iOS simulator.",
+  "author": {
+    "name": "Tether contributors",
+    "url": "https://github.com/ldakhoa/tether"
+  },
+  "homepage": "https://tethercli.space/",
+  "repository": "https://github.com/ldakhoa/tether",
+  "license": "GPL-3.0-only",
+  "keywords": [
+    "ios",
+    "mac",
+    "simulator",
+    "xcode",
+    "fleet",
+    "cloud"
+  ]
+}

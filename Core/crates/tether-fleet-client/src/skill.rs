@@ -5,6 +5,8 @@
 //! SHA-256. The manifest is how a later install knows a folder is its own, and how a removal
 //! knows which files are still as they were written.
 
+pub mod cloud;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;

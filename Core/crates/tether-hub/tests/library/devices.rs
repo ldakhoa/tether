@@ -3171,3 +3171,157 @@ async fn ending_a_hold_with_disconnect_device_lets_the_accounts_waiting_request_
     mac.stop().await;
     fleet.stop().await;
 }
+
+#[tokio::test]
+async fn private_watch_only_reaches_the_device_owner_including_after_reconnect_and_revocation() {
+    let mut fleet = Fleet::start("private-device-watch").await;
+    let admin_cookie = admin(&fleet).await;
+    let owner = colleague(&fleet, &admin_cookie, "developer").await;
+    let token = ok(send(
+        &fleet,
+        &owner,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Device","host":false,"write":false,"devices":true}),
+    )
+    .await);
+    let key = token["token"].as_str().unwrap();
+    let writer = ok(send(
+        &fleet,
+        &owner,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"CI","host":false,"write":true,"devices":false}),
+    )
+    .await);
+    let auth = format!("Bearer {key}");
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let page = PageServer::start("mac").await;
+    let actions = Arc::new(TestMac::default());
+    let mac = fleet
+        .connect_actions(&fleet.add_mac("Agents"), &page, actions.clone(), true)
+        .await;
+    let list = async || {
+        ok(fleet
+            .send("GET", "/api/v1/devices", &[("authorization", &auth)], "")
+            .await)
+    };
+    eventually("device ready", async || {
+        list().await["items"][0]["sessionId"].is_string()
+    })
+    .await;
+    let session = list().await["items"][0]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut stream = WsByteStream::new(
+        dial.open(&format!("/api/v1/devices/{session}"), key)
+            .await
+            .unwrap(),
+    );
+    assert!(matches!(
+        agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
+        Reply::Ready
+    ));
+    let mut share = async |arguments: Value| {
+        agent::send(
+            &mut stream,
+            &Request {
+                tool: agent::SHARE.into(),
+                arguments: arguments.as_object().unwrap().clone(),
+            },
+            MAX_REQUEST,
+        )
+        .await
+        .unwrap();
+        agent::receive::<Reply>(&mut stream, MAX_REPLY)
+            .await
+            .unwrap()
+    };
+    for wrong in [
+        json!({"ownerOnly":true,"dashboard":true}),
+        json!({"ownerOnly":false}),
+    ] {
+        assert!(matches!(share(wrong).await, Reply::Failed { .. }));
+    }
+    let Reply::WatchingPrivate { id, .. } = share(json!({"ownerOnly":true})).await else {
+        panic!("missing confirmation")
+    };
+    let path = format!("/api/watch/{id}");
+    let ended = Message::text(r#"{"state":"ended"}"#);
+    for who in [&admin_cookie, &owner] {
+        assert_eq!(
+            ok(fleet.get("/api/account/live", who).await)["items"],
+            json!([])
+        );
+    }
+    let post = async |route: &str, body: Value| {
+        ok(fleet
+            .send(
+                "POST",
+                route,
+                &[
+                    (
+                        "authorization",
+                        &format!("Bearer {}", writer["token"].as_str().unwrap()),
+                    ),
+                    ("content-type", "application/json"),
+                ],
+                body.to_string(),
+            )
+            .await)
+    };
+    let run = post(
+        "/api/v1/runs",
+        json!({"client":"test","flows":[{"name":"One"}]}),
+    )
+    .await;
+    let run = run["id"].as_str().unwrap();
+    let attach = post(
+        &format!("/api/v1/runs/{run}/device"),
+        json!({"watchId":id,"deviceId":session,"sessionId":format!("{run}-0")}),
+    )
+    .await;
+    assert_eq!(attach["watchLinked"], false);
+    let mut denied = fleet
+        .socket(&path, Some(&admin_cookie), None)
+        .await
+        .unwrap();
+    assert_eq!(watch_message(&mut denied).await, ended);
+    assert_eq!(actions.captures.load(Ordering::SeqCst), 0);
+    let watch = async || {
+        let mut viewer = fleet.socket(&path, Some(&owner), None).await.unwrap();
+        assert_eq!(
+            watch_message(&mut viewer).await,
+            Message::text(r#"{"state":"live"}"#)
+        );
+        assert_eq!(
+            watch_message(&mut viewer).await,
+            Message::Binary(super::png().into())
+        );
+        viewer
+    };
+    drop(watch().await);
+    let mut viewer = watch().await;
+    // Even with a cached frame and a valid administrator session there is no way in.
+    let mut denied = fleet
+        .socket(&path, Some(&admin_cookie), None)
+        .await
+        .unwrap();
+    assert_eq!(watch_message(&mut denied).await, ended);
+    let account = ok(fleet.get("/api/account", &owner).await);
+    ok(send(
+        &fleet,
+        &owner,
+        "POST",
+        "/api/account",
+        json!({"action":"revoke","id":account["tokens"][0]["id"]}),
+    )
+    .await);
+    assert_eq!(watch_message(&mut viewer).await, ended);
+    let mut late = fleet.socket(&path, Some(&owner), None).await.unwrap();
+    assert_eq!(watch_message(&mut late).await, ended);
+    eventually("hold ended", async || !actions.held.load(Ordering::SeqCst)).await;
+    mac.stop().await;
+    fleet.stop().await;
+}

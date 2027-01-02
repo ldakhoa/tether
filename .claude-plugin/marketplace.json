@@ -15,6 +15,11 @@
       "name": "tether-preview",
       "source": "./Tools/tether-preview/claude-plugin",
       "description": "Try the SwiftUI app you are working on inside Tether, from a Claude Code cloud session and without a Mac."
+    },
+    {
+      "name": "tether-cloud",
+      "source": "./Tools/tether-cloud",
+      "description": "Use a connected Mac or a private Tether Fleet project to build an approved revision and verify it on a disposable iOS simulator."
     }
   ]
 }

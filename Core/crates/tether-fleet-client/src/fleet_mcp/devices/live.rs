@@ -102,20 +102,31 @@ impl Connection {
         &mut self,
         dialer: &Dialer,
         dashboard: bool,
+        private: bool,
     ) -> Result<(String, String), &'static str> {
         let mut start = Request {
             tool: SHARE.into(),
             arguments: Default::default(),
         };
-        if dashboard {
+        if private {
+            start
+                .arguments
+                .insert("ownerOnly".into(), Value::Bool(true));
+        } else if dashboard {
             start
                 .arguments
                 .insert("dashboard".into(), Value::Bool(true));
         }
         let (id, origin) = match self.request(&start).await? {
-            Reply::Watching { id, origin } => (id, origin),
+            Reply::Watching { id, origin } if !private => (id, origin),
+            Reply::WatchingPrivate { id, origin } if private => (id, origin),
             Reply::Failed { message } if message == tether_hub_link::agent::NOTHING_KEPT => {
                 return Err(tether_hub_link::agent::NOTHING_KEPT);
+            }
+            _ if private => {
+                return Err(
+                    "Private Watch requires a hub with owner-only viewing and a Mac that permits watching. The device was disconnected.",
+                );
             }
             _ => {
                 return Err(

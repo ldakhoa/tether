@@ -6,6 +6,8 @@
 
 mod support;
 
+#[path = "library/archives.rs"]
+mod archives;
 #[path = "api_contract/fixtures.rs"]
 mod fixtures;
 #[path = "api_contract/guide.rs"]
