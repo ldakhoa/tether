@@ -53,6 +53,8 @@ export interface DraftReviewNote {
   shapes: ReviewShape[];
   elements: ReviewElementAnchor[];
   linkedNotes: number[];
+  /** The view that it marks and its place in the app's source, which Tether Preview knows. */
+  code?: string;
 }
 
 export interface PendingReviewRequest {
@@ -117,6 +119,7 @@ export interface SavedReviewNote {
   shapes: ReviewShape[];
   elements: ReviewElementAnchor[];
   linkedNotes: number[];
+  code?: string;
   cropFile?: string | null;
   status: ReviewNoteStatus;
   resolution?: {
@@ -142,6 +145,8 @@ export interface SavedReviewRecord {
   notes: SavedReviewNote[];
   /** Inline PNG data URLs keyed by filename (`screen-1-marked.png`, `note-1.png`, etc.). */
   imagesByFile?: Record<string, string>;
+  /** What to say about where it went, if it is not only saved. */
+  sent?: string;
 }
 
 export const NOTE_KIND_LABEL: Record<ReviewNoteKind, string> = {
@@ -257,6 +262,7 @@ export function savedNoteToDraft(note: SavedReviewNote, reviewId: string): Draft
     shapes: Array.isArray(note.shapes) ? note.shapes : [],
     elements: Array.isArray(note.elements) ? note.elements.map(normalizeElementAnchor) : [],
     linkedNotes: Array.isArray(note.linkedNotes) ? [...note.linkedNotes] : [],
+    ...(note.code && { code: note.code }),
   };
 }
 
@@ -404,6 +410,17 @@ export function shapeBounds(shape: ReviewShape): Rect | null {
     case 'text':
       return { x: shape.at.x - 16, y: shape.at.y - 16, width: 32, height: 32 };
   }
+}
+
+/** The end of an arrow, as an SVG polyline. */
+export function arrowHeadPoints(from: Point, to: Point, head = 12): string {
+  const angle = Math.atan2(to.y - from.y, to.x - from.x);
+  const spread = 0.5;
+  const p1x = to.x - head * Math.cos(angle - spread);
+  const p1y = to.y - head * Math.sin(angle - spread);
+  const p2x = to.x - head * Math.cos(angle + spread);
+  const p2y = to.y - head * Math.sin(angle + spread);
+  return `${p1x},${p1y} ${to.x},${to.y} ${p2x},${p2y}`;
 }
 
 export function shapeAnchor(shape: ReviewShape): Point | null {
@@ -1528,7 +1545,8 @@ export function formatCopyPrompt(options: {
     const linkSuffix = note.linkedNotes.length
       ? ` · linked to ${note.linkedNotes.map(circledNumber).join(', ')}`
       : '';
-    lines.push(`${circledNumber(note.number)} ${note.kind}  ${anchor}${linkSuffix}`);
+    const place = note.code ? ` · ${note.code}` : '';
+    lines.push(`${circledNumber(note.number)} ${note.kind}  ${anchor}${place}${linkSuffix}`);
     if (note.text.trim()) {
       lines.push(`   "${note.text.trim()}"`);
     }

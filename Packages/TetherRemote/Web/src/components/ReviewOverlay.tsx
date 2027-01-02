@@ -27,6 +27,7 @@ import {
   NOTE_KIND_LABEL,
   REVIEW_COLORS,
   elementAtPoint,
+  arrowHeadPoints,
   elementChipTitle,
   elementKey,
   pendingRequesterName,
@@ -74,6 +75,8 @@ interface ReviewOverlayProps {
   onCancelAddRegion: () => void;
   onCloseEditor: () => void;
   onDone: () => void;
+  /** Whether to have a Save button, because the one in the inspector is not on the screen. */
+  savesHere?: boolean;
   onApprove: () => void;
   onSend: () => void;
   onDecline: () => void;
@@ -98,16 +101,6 @@ const KINDS: Array<{ value: ReviewNoteKind; label: string }> = [
   { value: 'change', label: 'Change' },
   { value: 'question', label: 'Question' },
 ];
-
-function arrowHeadPoints(from: Point, to: Point, head = 12): string {
-  const angle = Math.atan2(to.y - from.y, to.x - from.x);
-  const spread = 0.5;
-  const p1x = to.x - head * Math.cos(angle - spread);
-  const p1y = to.y - head * Math.sin(angle - spread);
-  const p2x = to.x - head * Math.cos(angle + spread);
-  const p2y = to.y - head * Math.sin(angle + spread);
-  return `${p1x},${p1y} ${to.x},${to.y} ${p2x},${p2y}`;
-}
 
 function polylinePoints(points: readonly Point[]): string {
   return points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
@@ -158,6 +151,7 @@ export function ReviewOverlay({
   onCancelAddRegion,
   onCloseEditor,
   onDone,
+  savesHere = false,
   onApprove,
   onSend,
   onDecline,
@@ -801,15 +795,28 @@ export function ReviewOverlay({
                   </MacTooltip>
                 </>
               ) : (
-                <MacTooltip label="Exit Review Mode" shortcut="Esc" side="top">
-                  <button
-                    type="button"
-                    className="capsule px-3.5 h-[38px] text-[12px] font-medium text-primary hover:bg-hover"
-                    onClick={onDone}
-                  >
-                    Done
-                  </button>
-                </MacTooltip>
+                <>
+                  <MacTooltip label="Exit Review Mode" shortcut="Esc" side="top">
+                    <button
+                      type="button"
+                      className="capsule px-3.5 h-[38px] text-[12px] font-medium text-primary hover:bg-hover"
+                      onClick={onDone}
+                    >
+                      Done
+                    </button>
+                  </MacTooltip>
+                  {savesHere && notes.length > 0 && !pendingRequest && (
+                    <button
+                      type="button"
+                      aria-label="Save Notes"
+                      className="px-4 h-[38px] rounded-full bg-accent text-white text-[12px] font-semibold hover:brightness-110 disabled:opacity-45 transition"
+                      disabled={submitting}
+                      onClick={onSend}
+                    >
+                      {submitting ? 'Saving…' : 'Save'}
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>

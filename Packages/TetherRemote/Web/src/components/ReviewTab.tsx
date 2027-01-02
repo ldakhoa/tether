@@ -1187,6 +1187,7 @@ function SavedNoteRow({
               ))}
             </div>
           )}
+          {note.code && <div className="font-mono text-[9.5px] text-secondary break-words">{note.code}</div>}
         </div>
       </div>
 
