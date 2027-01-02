@@ -20,17 +20,23 @@ let screen: Screen | undefined;
 let last: Promise<unknown> = Promise.resolve();
 let idle: ReturnType<typeof setTimeout> | undefined;
 
+export function closePictures() {
+  screen?.close();
+  screen = undefined;
+}
+
 /** One after the other, as they share the screen. */
 function onOwnScreen<T>(run: (screen: Screen) => Promise<T>): Promise<T> {
   const result = last.then(() => {
     clearTimeout(idle);
     return run(screen ??= new Screen(source, new ScreenNetwork()));
+  }).catch(error => {
+    // The next one starts without what stopped this one.
+    closePictures();
+    throw error;
   }).finally(() => {
     clearTimeout(idle);
-    idle = setTimeout(() => {
-      screen?.close();
-      screen = undefined;
-    }, IDLE_MS);
+    idle = setTimeout(closePictures, IDLE_MS);
   });
   last = result.catch(() => {});
   return result;
@@ -64,5 +70,3 @@ export function pictureOf(id: string, size: Size, preferences: Preferences): Pro
     return new Uint8Array(await image.arrayBuffer());
   });
 }
-
-export const closePictures = () => screen?.close();
