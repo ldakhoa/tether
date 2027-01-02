@@ -304,6 +304,7 @@ export function startScreen() {
           query.matches = matches;
           query.dispatchEvent(Object.assign(new Event('change'), { media, matches }));
         }
+        await window.tetherLook?.(command);
         break;
       default:
         // The type check stops here when an action has no case above.

@@ -161,7 +161,7 @@ Fleet では通常、Mac で iOS シミュレータを実行します。別途�
 - **複数のデバイスを同時に操作する。** iOS と Android でのログインを頼むと、エージェントが両方で同時に実行します。
 - **テストを繰り返す。** CI で `tether` CLI を使ってアプリをビルドし、ラベルを指定してタップし、スクリーンショットを保存できます。
 - **リモートビルドを確認する。** 手元でビルドし直さずに、ブラウザからクラウド Mac のデバイスを操作できます。
-- **Mac なしで SwiftUI をプレビューする。** クラウドの Claude Code や Codex に頼んで、アプリを [Tether Preview](#tether-preview) で開けます。ブラウザでタップ、入力、折りたたみを試せます。Claude Code のほか、Codex Cloud や Linux で Tether のコンパイラを使う場合は、ホットリロードで変更が実行中のアプリに読み込まれます。[Previews タブ](Tools/tether-preview/swiftui/README.md#open-one-screen-from-its-preview)からは、どの `#Preview` も直接開けます。
+- **Mac なしで SwiftUI をプレビューする。** クラウドの Claude Code や Codex に頼んで、アプリを [Tether Preview](#tether-preview) で開けます。ブラウザでタップ、入力、折りたたみを試せます。Claude Code のほか、Codex Cloud や Linux で Tether のコンパイラを使う場合は、ホットリロードで変更が実行中のアプリに読み込まれます。[Previews タブ](Tools/tether-preview/swiftui/README.md#open-one-screen-from-its-preview)からは、どの `#Preview` も直接開け、1 つの画面を各ディスプレイ、ダークモード、大きな文字、別の言語でまとめて確認できます。
 
 <details open>
 <summary>タップの結果を確認するまでの時間</summary>

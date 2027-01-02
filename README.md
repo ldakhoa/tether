@@ -161,7 +161,7 @@ Ask your agent to reproduce a checkout bug. Watch each tap in the mirror and fol
 - **Use several devices at once.** Ask your agent to log in on iOS and Android. It runs the steps on both at the same time.
 - **Repeat a test.** Use the `tether` CLI to build your app, tap by label and save a screenshot in CI.
 - **Check a remote build.** Control devices on a cloud Mac from your browser without rebuilding the app locally.
-- **Preview SwiftUI without a Mac.** Ask Claude Code or Codex in the cloud to open your app in [Tether Preview](#tether-preview). Tap, type and fold it in a browser. With hot reload, in Claude Code or with Tether’s own compiler in Codex Cloud and on Linux, each edit loads into the running app, and the [Previews tab](Tools/tether-preview/swiftui/README.md#open-one-screen-from-its-preview) opens any `#Preview` directly.
+- **Preview SwiftUI without a Mac.** Ask Claude Code or Codex in the cloud to open your app in [Tether Preview](#tether-preview). Tap, type and fold it in a browser. With hot reload, in Claude Code or with Tether’s own compiler in Codex Cloud and on Linux, each edit loads into the running app, and the [Previews tab](Tools/tether-preview/swiftui/README.md#open-one-screen-from-its-preview) opens any `#Preview` directly and shows a screen on every display, in dark, with large text and in another language.
 
 <details open>
 <summary>How fast is a confirmed tap?</summary>

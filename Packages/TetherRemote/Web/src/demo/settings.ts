@@ -7,11 +7,13 @@ import { refused, said } from './memory.ts';
 import type { DeviceSpec } from './screens.ts';
 import type { ToolDevice } from './tools.ts';
 
+export const TEXT_SIZES = ['extra-small', 'small', 'medium', 'large', 'extra-large', 'extra-extra-large',
+  'extra-extra-extra-large', 'accessibility-medium', 'accessibility-large', 'accessibility-extra-large',
+  'accessibility-extra-extra-large', 'accessibility-extra-extra-extra-large'];
+
 const CHOICES: Record<string, string[]> = {
   appearance: ['light', 'dark'],
-  text_size: ['extra-small', 'small', 'medium', 'large', 'extra-large', 'extra-extra-large',
-    'extra-extra-extra-large', 'accessibility-medium', 'accessibility-large', 'accessibility-extra-large',
-    'accessibility-extra-extra-large', 'accessibility-extra-extra-extra-large'],
+  text_size: TEXT_SIZES,
   increase_contrast: [],
   reduce_motion: [],
   reduce_transparency: [],

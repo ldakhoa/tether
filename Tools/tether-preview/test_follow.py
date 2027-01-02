@@ -12,7 +12,8 @@ import render
 BUILD = "a" * 64
 TAB = "1" * 32
 FRAME = dict(action="frame", width=951, height=669, build=BUILD, screen=TAB, tab=TAB)
-SETTINGS = dict(FRAME, action="settings", appearance="dark", reduceMotion=False, contrast=False)
+LOOK = dict(action="settings", appearance="dark", reduceMotion=False, contrast=False, textSize="accessibility-large", language="ar")
+SETTINGS = dict(FRAME, **LOOK)
 
 
 def answer(version, *parts, starts=1, status="ready", message=""):
@@ -106,7 +107,7 @@ class ScreensTests(unittest.TestCase):
         made = self.dispatch(screen, lambda: self.host.restart([first]), FRAME,
                              lambda: self.host.change([first, second], [second]), dict(FRAME, screen="2" * 32))
         self.assertEqual([call.args[0] for call in made[0].load.call_args_list], [[first], [second]])
-        made[1].load.assert_called_once_with([first, second], None)
+        made[1].load.assert_called_once_with([first, second], None, None)
 
     @patch("render.Screen")
     def test_a_preview_is_shown_again_when_the_app_opens_again(self, screen):
@@ -157,12 +158,35 @@ class ScreensTests(unittest.TestCase):
         self.assertEqual([reply.exception() for reply in replies], [None, None])
 
     @patch("render.Screen")
+    def test_an_app_whose_language_cannot_change_is_opened_again_with_it(self, screen):
+        def opened(*_):
+            made.append(Mock(tab=TAB, touched=time.monotonic()))
+            made[0].run.side_effect = [(b"", "text/plain"), RuntimeError("Open the app again.")]
+            if len(made) == 3:
+                made[2].run.side_effect = RuntimeError("The app stopped.")
+            return made[-1]
+
+        made, screen.side_effect = [], opened
+        results = [render.Future() for _ in range(3)]
+        self.host.tasks.put(lambda _: self.host.parts.append(dict(code="1")))
+        self.host.tasks.put((FRAME, results[0]))
+        self.host.tasks.put((SETTINGS, results[1]))
+        self.host.tasks.put(lambda _: setattr(made[1].run, "side_effect", RuntimeError("The app stopped.")))
+        # It stops in this language, so the settings wait for the edit that fixes it.
+        self.host.tasks.put((SETTINGS, results[2]))
+        self.host.tasks.put(None)
+        self.host.dispatch(Mock())
+        self.assertEqual([item.load.call_args.args[2] for item in made], [None, LOOK, LOOK])
+        self.assertEqual(results[1].result(0), made[1].run.return_value)
+        self.assertEqual(results[2].result(0), (b"", "text/plain"))
+
+    @patch("render.Screen")
     def test_a_restart_opens_the_app_again_with_its_settings(self, screen):
         made = self.dispatch(screen, FRAME, SETTINGS, lambda: self.host.restart([]), FRAME)
         made[0].context.close.assert_called_once()
         ran = [call.args[0] for call in made[1].run.call_args_list]
         self.assertEqual([command["action"] for command in ran], ["settings", "frame"])
-        self.assertEqual(ran[0]["appearance"], "dark")
+        self.assertEqual({name: ran[0][name] for name in LOOK}, LOOK)
 
     def test_news_ends_the_wait_for_a_tab(self):
         news = dict(version=2, status="ready", message="")

@@ -182,6 +182,21 @@ An [agent](../README.md#give-an-agent-access) has the same with `list_previews`,
 `capture_preview`, which takes the picture without changing what the device shows. There is no
 **Previews** tab with `--browser` and `--direct`, or in a page from `build` or `export`.
 
+## See one screen in every look
+
+Choose **Looks** in the **Previews** tab. It shows the preview that is open, or the first screen of
+the app, on an iPhone, an iPad and both displays of iPhone Duo: in light, in dark, with large text
+and in another language of the app, which you can choose. Click a picture to use the app that way. The
+device folds if it has to, and a look on another device opens its simulator. The pictures change with
+each edit.
+
+**Text Size** and **Language & Region** in the device's settings change one thing at a time, and the
+app keeps its state. An agent asks for one look with the `display`, `appearance`, `text_size` and `language` of
+`capture_preview`, and changes the app itself with `set_device_setting` and `set_device_language`.
+
+An app with an application delegate or a UIKit start is opened again for another language. Its
+previews take a text size, and so do its UIKit views, but not the SwiftUI views inside those.
+
 ## Share the page without a server
 
 ```sh

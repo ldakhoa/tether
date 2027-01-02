@@ -4,7 +4,7 @@
 // The types of what passes through here are in Tether's preview/appScreen.ts, for both sides.
 /** @import { AppAnswer, AppCommand, AppMessage, AppRequest, AppScreen, ChosenPreview, CloseCommand, PageMessage, Picture, PictureRequest } from '../../../Packages/TetherRemote/Web/src/preview/appScreen.ts' */
 /** @import { EditsAnswer } from '../../../Packages/TetherRemote/Web/src/preview/followEdits.ts' */
-/** @typedef {{ frame: HTMLIFrameElement, state: 'loading' | 'running' | 'failed', message: string, settings: AppCommand | null, preview: ChosenPreview, opened: Set<() => void>, waiting: Set<() => void> }} Shown */
+/** @typedef {{ frame: HTMLIFrameElement, state: 'loading' | 'running' | 'failed', message: string, settings: (AppCommand & { action: 'settings' }) | null, preview: ChosenPreview, opened: Set<() => void>, waiting: Set<() => void> }} Shown */
 {
   const source = JSON.parse(/** @type {HTMLElement} */ (document.getElementById('source')).textContent);
   /** @type {Map<string, Shown>} */
@@ -50,7 +50,8 @@
     if (data?.type === 'tether:waiting') {
       // The app comes in parts (followEdits.ts), which are sent after this.
       loading(screen);
-      /** @type {Window} */ (sender).postMessage(/** @satisfies {PageMessage} */ ({ type: 'tether:preview', preview: screen.preview }), '*');
+      const { textSize = '', language = '' } = screen.settings ?? {};
+      /** @type {Window} */ (sender).postMessage(/** @satisfies {PageMessage} */ ({ type: 'tether:open', preview: screen.preview, look: { textSize, language } }), '*');
       return;
     }
     if (data?.type !== 'tether:app') return;
@@ -62,13 +63,12 @@
   });
 
   /**
-   * Shows one of the app's previews. An app that has stopped, or that only runs as its page opens, is
-   * opened again for it.
+   * Shows one of the app's previews, or another language. An app that has stopped, or that only runs as
+   * its page opens, is opened again for it.
    * @param {Shown} screen
-   * @param {AppCommand & { action: 'preview' }} command
+   * @param {AppCommand} command
    */
-  async function show(screen, command) {
-    screen.preview = { id: command.id, line: command.line };
+  async function change(screen, command) {
     if (screen.state === 'running') {
       try { return await ask(screen, command); } catch { /* Opened again below. */ }
     }
@@ -179,8 +179,14 @@
       return new Blob([]);
     }
     const screen = place(command);
-    if (command.action === 'settings') screen.settings = command;
-    if (command.action === 'preview') return show(screen, command);
+    if (command.action === 'settings') {
+      screen.settings = command;
+      if (screen.state === 'running') return change(screen, command);
+    }
+    if (command.action === 'preview') {
+      screen.preview = { id: command.id, line: command.line };
+      return change(screen, command);
+    }
     // What these say about the app has to be about the last edit, which may be opening it again.
     if (command.action === 'previews') return ask(screen, command);
     if (screen.state === 'running') return send(screen, command);

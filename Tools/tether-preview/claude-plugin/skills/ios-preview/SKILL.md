@@ -46,7 +46,9 @@ Swift source. The page stays as it was.
 Open `http://127.0.0.1:3000` in the installed Chromium and wait until the device shows the app
 instead of "Loading". Then use it through Tether's picture of the device: the first tap changes the state
 exactly once, the main action works, typing reaches a text field, and the state survives Rotate or,
-on an iPhone Duo, Closed, Partially Open and Open. Look at a screenshot. Stop only the servers you started.
+on an iPhone Duo, Closed, Partially Open and Open. Look at a screenshot. Then choose **Previews** and
+**Looks** beside the device, which shows the screen on every display, in dark, with large text and in
+the app's other languages, and fix what is cut off or hard to read. Stop only the servers you started.
 
 ## Give it to the user
 
